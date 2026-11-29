@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpDir } from './helpers/tmp.mjs';
-import { GUARD_MATCHER, decodeGuardArg, encodeGuardArg, guardCommand, guardDecision, guardHooks, hookOutput, readStdin, windowsPath } from '../lib/lane-guard.mjs';
+import { BROWSER_MATCHER, GUARD_MATCHER, decodeGuardArg, encodeGuardArg, guardCommand, guardDecision, guardHooks, hookOutput, readStdin, windowsPath } from '../lib/lane-guard.mjs';
 import { GUARD_SCRIPT, buildBgArgs } from '../lib/claude.mjs';
 
 // Smoke F2: GSD executors in lanes wrote TDD captures into the folder above the slots (the owner's Desktop); the write
@@ -123,6 +123,30 @@ test('nothing to decide allows: another tool, no path, no roots; the hook prints
   for (const [stdin, a] of [['not json', arg], [call('/etc/x'), 'not base64 json'], [call('/etc/x'), undefined]]) assert.equal(hookOutput(stdin, a, posix), '', String(a));
 });
 
+// v0.10.2 item 1: a lane role must never open a browser window on the owner's desktop. Browser MCP servers (Playwright,
+// chrome-devtools, Claude in Chrome — the owner's real Chrome —, Puppeteer, computer use) default to a headed browser, so
+// their tools are denied in every lane session and its subagents; other MCP tools pass.
+test('the browser guard: browser MCP tools are denied with the headless way named, other tools pass', () => {
+  const denied = ['mcp__playwright__browser_navigate', 'mcp__plugin_chrome-devtools-mcp_chrome-devtools__new_page', 'mcp__claude-in-chrome__navigate',
+    'mcp__Claude_Browser__click', 'mcp__puppeteer__puppeteer_click', 'mcp__computer-use__screenshot', 'mcp__plugin_playwright_playwright__browser_click'];
+  for (const tool of denied) {
+    for (const roots of [[], ['/w/slot']]) {
+      const d = guardDecision({ tool, input: {}, roots, platform: 'linux' });
+      assert.equal(d.allow, false, tool);
+      assert.match(d.reason, /gsd-turbo lane guard: .* drives a browser .* unattended\..*chromium\.launch\(\{ headless: true \}\)/, tool);
+    }
+  }
+  for (const tool of ['mcp__plugin_context7_context7__query-docs', 'mcp__claude_ai_Supabase__list_tables', 'mcp__brave-search__web', 'Bash', 'Read', 'WebFetch']) {
+    assert.equal(guardDecision({ tool, input: {}, roots: ['/w/slot'], platform: 'linux' }).allow, true, tool);
+  }
+  const out = JSON.parse(hookOutput(JSON.stringify({ tool_name: 'mcp__playwright__browser_navigate', tool_input: { url: 'http://localhost:3000' } }), encodeGuardArg({ roots: [], tmp: '' })));
+  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+  const h = guardHooks({ script: '/x/lane-guard-hook.mjs', roots: ['/a'], tmp: '/t', platform: 'linux' });
+  assert.deepEqual(h.PreToolUse.map((e) => e.matcher), [GUARD_MATCHER, BROWSER_MATCHER]);
+  assert.equal(h.PreToolUse[1].hooks[0].command, h.PreToolUse[0].hooks[0].command);
+  assert.deepEqual(guardHooks({ script: '/x/lane-guard-hook.mjs', roots: [], tmp: '', platform: 'linux', writes: false }).PreToolUse.map((e) => e.matcher), [BROWSER_MATCHER]);
+});
+
 test('the hook command: the script quoted for every shell, the settings in one base64url argument', () => {
   const settings = { roots: ['C:\\Users\\dev\\demo app.turbo\\lane-1', "C:\\Users\\dev's\\tmp"], tmp: "C:\\Users\\dev's\\tmp" };
   assert.deepEqual(decodeGuardArg(encodeGuardArg(settings)), settings);
@@ -190,8 +214,9 @@ test('a lane launch gets the guard over its checkout, temp directory and control
   const cmd = s.hooks.PreToolUse[0].hooks[0].command;
   assert.deepEqual(decodeGuardArg(cmd.split(' ').at(-1)), { roots: [slot, tmp, path.join(control, '.planning', 'turbo')], tmp });
   assert.deepEqual(decodeGuardArg(settings({ tmpDir: tmp, cwd: slot }).hooks.PreToolUse[0].hooks[0].command.split(' ').at(-1)).roots, [slot, tmp], 'a v0.3 lane: its checkout and temp directory');
-  assert.equal(settings({ tmpDir: tmp, cwd: slot, guard: false }).hooks, undefined);
-  assert.equal(settings({ cwd: slot }).hooks, undefined);
-  assert.equal(settings({ tmpDir: tmp }).hooks, undefined);
+  // v0.10.2: without the write guard a lane still gets the browser guard (no window on the owner's desktop)
+  const matchers = (more) => settings(more).hooks.PreToolUse.map((e) => e.matcher);
+  assert.deepEqual(matchers({ tmpDir: tmp, controlRoot: control, cwd: slot }), [GUARD_MATCHER, BROWSER_MATCHER]);
+  for (const more of [{ tmpDir: tmp, cwd: slot, guard: false }, { cwd: slot }, { tmpDir: tmp }]) assert.deepEqual(matchers(more), [BROWSER_MATCHER], JSON.stringify(more));
   assert.deepEqual(s.env, { TURBO_LANE: '1', TMP: tmp, TEMP: tmp, TMPDIR: tmp, TURBO_CONTROL_ROOT: control });
 });

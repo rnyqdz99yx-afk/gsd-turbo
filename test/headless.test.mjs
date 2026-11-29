@@ -8,7 +8,7 @@ import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { SESSION } from './helpers/transcripts.mjs';
 import { buildHeadlessArgs, headlessEnv, sessionSettings, removeSessionSettings, killTree, parseStreamLine, newStreamState, foldEvent, usageOf, messagesOf, transcriptPath, parseOwnerQuestion, OWNER_CONTEXT_MAX, OWNER_OPTIONS_MAX } from '../lib/headless.mjs';
 import { projectKey } from '../lib/transcripts.mjs';
-import { decodeGuardArg, GUARD_MATCHER } from '../lib/lane-guard.mjs';
+import { BROWSER_MATCHER, decodeGuardArg, GUARD_MATCHER } from '../lib/lane-guard.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
 
 test('buildHeadlessArgs: the exact flag order', () => {
@@ -51,7 +51,8 @@ test('sessionSettings writes the lane settings with the worktree as an allowed r
   assert.equal(s.hooks.PreToolUse[0].matcher, GUARD_MATCHER);
   const arg = s.hooks.PreToolUse[0].hooks[0].command.split(' ').at(-1);
   assert.deepEqual(decodeGuardArg(arg).roots, [path.resolve(worktree), dir, path.join(root, '.planning', 'turbo')]);
-  assert.equal('hooks' in JSON.parse(fs.readFileSync(sessionSettings({ root, key: '3-s03', cwd: worktree, guard: false }).settingsFile, 'utf8')), false);
+  // v0.10.2: without the write guard the session still gets the browser guard
+  assert.deepEqual(JSON.parse(fs.readFileSync(sessionSettings({ root, key: '3-s03', cwd: worktree, guard: false }).settingsFile, 'utf8')).hooks.PreToolUse.map((e) => e.matcher), [BROWSER_MATCHER]);
   assert.throws(() => sessionSettings({ root, key: '../x', cwd: worktree }), /key/);
   // a lane's key would empty a running lane's temp directory
   for (const key of ['3', '3.1', '12A', 'prep-3', 'annotate']) assert.throws(() => sessionSettings({ root, key, cwd: worktree }), /lane's/);

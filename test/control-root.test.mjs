@@ -75,7 +75,7 @@ test('the lane session gets TURBO_CONTROL_ROOT in its --settings env only when t
     return JSON.parse(args[args.indexOf('--settings') + 1]);
   };
   const control = path.resolve('/projects/app');
-  assert.deepEqual(settings({}), { worktree: { bgIsolation: 'none' }, env: { TURBO_LANE: '1' } });
+  { const { hooks, ...s } = JSON.parse(JSON.stringify(settings({}))); assert.deepEqual(s, { worktree: { bgIsolation: 'none' }, env: { TURBO_LANE: '1' } }); assert.deepEqual(hooks.PreToolUse.map((e) => e.matcher), ['mcp__.*']); } // v0.10.2: the browser guard
   assert.deepEqual(settings({ controlRoot: control }).env, { TURBO_LANE: '1', TURBO_CONTROL_ROOT: control });
 });
 

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { BUILD_STEPS, HALT_KINDS, BuildFailed, adoptRound, distinctTests, envSign, haltQuestion, openBuild, ownerAsk, runStep, setStep, stepSession, takeAnswer } from '../lib/build.mjs';
+import { BUILD_STEPS, HALT_KINDS, BuildFailed, adoptRound, distinctTests, envSign, haltQuestion, logTail, openBuild, ownerAsk, runStep, setStep, stepSession, takeAnswer } from '../lib/build.mjs';
 import { loadBuildState, reconcileBuildState, saveBuildState } from '../lib/build-queue.mjs';
 import { runDir } from '../lib/paths.mjs';
 import { askOwner, laneQuestion, liveAnswer, markDelivered, readAnswers, readQuestions } from '../lib/questions.mjs';
@@ -248,6 +248,31 @@ test('the red card: the same red, another red or a part of it; an environment si
   // a module that is a path is a broken import, the code's own fault: never called a fault of the machine
   for (const text of ["Error: Cannot find module './lib/a.js'", "Cannot find module '../b'", "Cannot find module '/srv/app/c.js'", "Cannot find module 'D:\\home\\dev\\d.js'", "code: 'MODULE_NOT_FOUND'"]) assert.equal(envSign(text), null, text);
   assert.equal(envSign("Cannot find package '@scope/pkg' imported from x")?.sign, "Cannot find package '@scope/pkg'");
+});
+
+test('v0.11.0: a test NAME that mentions a machine fault is no signature; its error text still is', () => {
+  // a passing test named after the fault it guards, in the spec reporter, in TAP, and as a subtest header
+  const passing = [
+    '▶ port guard',
+    '  ✔ P1 (tracer): a port held by another program (EADDRINUSE) is reported (4.1ms)',
+    'ok 7 - P2: the disk is full (ENOSPC) is named',
+    '# Subtest: P3: a bad port is refused',
+    'ℹ tests 3',
+  ].join('\n');
+  assert.equal(envSign(passing), null);
+  // the summary repeats a failed test's title with its mark; the error under it is what counts
+  assert.equal(envSign('✖ failing tests:\n\n✖ Q1: answers 413 on a big body (EADDRINUSE guard) (2ms)\n  AssertionError: 500 !== 413'), null);
+  assert.equal(envSign('✖ Q2: boots (3ms)\n  Error: listen EADDRINUSE: address already in use :::4100')?.sign, 'EADDRINUSE');
+  assert.equal(envSign('not ok 3 - Q3\n  ---\n  error: \'ENOSPC: no space left on device\'')?.sign, 'ENOSPC');
+  // a log cut to its tail starts at a whole line: the head of a cut test name loses no mark
+  const name = '  ✔ P4: a port held by another program (EADDRINUSE) is reported (1ms)';
+  const log = `${'x'.repeat(50)}\n${name}\n  AssertionError: 1 !== 2\n`;
+  const at = log.indexOf('P4:');
+  assert.equal(envSign(log.slice(at))?.sign, 'EADDRINUSE'); // a plain character cut right after the mark
+  const tail = logTail(log, log.length - at);
+  assert.equal(tail, '  AssertionError: 1 !== 2\n');
+  assert.equal(envSign(tail), null);
+  assert.equal(logTail('short'), 'short');
 });
 
 test('v0.9.2: a halt card asked without facts states none, for every kind: it says where the details are', () => {

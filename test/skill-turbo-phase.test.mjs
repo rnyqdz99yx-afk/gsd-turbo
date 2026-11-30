@@ -485,3 +485,14 @@ test('turbo-phase skill: the prologue writes the validation strategy itself only
   const p6 = section(s, 'prologue').split('\n').find((l) => l.startsWith('6. '));
   for (const n of ['older than 1.21', '`<gsd-core>/VERSION`', 'from 1.21 plan-phase runs its §5.5 itself', 'skip this point', '(G2)', '`*-VALIDATION.md`']) assert.ok(p6.includes(n), n);
 });
+
+// v0.11.0 (GSD 1.24 #6796/#6798): a pause without a role writes the project's own .continue-here.md (in a project whose
+// owner keeps a journal there, the lane branch would overwrite it); with --role turbo-pN the pause files are the lane's
+test('turbo-phase skill: the context pause names its role on GSD 1.24 and later, so its files are the lane\'s own', () => {
+  const s = fs.readFileSync('skills/turbo-phase/SKILL.md', 'utf8');
+  const loop = s.slice(s.indexOf('## The step loop'), s.indexOf('### Stopping early'));
+  const point = loop.split('\n').find((l) => l.startsWith('2. '));
+  for (const n of ['`--role turbo-pN`', '1.24 or later', '`HANDOFF.latest.turbo-pN.json`', '`.continue-here.latest.turbo-pN.md`', 'never the project\'s `.continue-here.md`']) assert.ok(point.includes(n), n);
+  assert.equal(point.split('gsd-pause-work').length - 1, 2, 'both pauses');
+  assert.equal(point.split('--role turbo-pN').length - 1, 2, 'both pauses name the role');
+});

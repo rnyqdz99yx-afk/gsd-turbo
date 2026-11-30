@@ -115,6 +115,9 @@ test('standard reserves deploying for the owner; max deploys with safeguards', (
 test('user prompt runs gsd-autonomous --only N; resume variant mentions handoff', () => {
   assert.match(laneUserPrompt({ phase: '3' }), /gsd-autonomous.*--only 3/);
   assert.match(laneUserPrompt({ phase: '3', resume: true }), /HANDOFF/);
+  // v0.11.0: on GSD 1.24 and later the lane's own pause files (gsd-pause-work --role turbo-pN)
+  for (const n of ['HANDOFF.latest.turbo-p3.json', '.continue-here.latest.turbo-p3.md', 'on GSD 1.24 and later']) assert.ok(laneUserPrompt({ phase: '3', resume: true }).includes(n), n);
+  assert.ok(!/[<>%]/.test(laneUserPrompt({ phase: '3', resume: true })), 'a plain argv value');
   assert.ok(!laneUserPrompt({ phase: '3', resume: true }).includes('"'));
 });
 

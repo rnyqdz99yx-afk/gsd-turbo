@@ -77,6 +77,25 @@ test('buildPathFor: the refusals of spec §6.8, each with its reason', () => {
   assert.match(cycle.why, /^depends_on cycle/);
 });
 
+// v0.11.0: GSD 1.22+ resolves commit_docs (a gitignored .planning/ with no value of the project's turns it off); the
+// build path would commit plans GSD itself keeps out of git
+test('buildPathFor: the commit_docs GSD resolves counts, not only the config file\'s own false', () => {
+  const p = buildProject();
+  const tools = path.join(gsdCoreDir(p.root), 'bin', 'gsd-tools.cjs');
+  const says = (value) => fs.writeFileSync(tools, `const a = process.argv.slice(2);\nif (a[0] === 'config-get' && a[1] === 'commit_docs') process.stdout.write(${JSON.stringify(value)});\n`);
+  says('false\n');
+  assert.deepEqual(buildPathFor(p.root, '5'), { build: false, why: 'GSD commit_docs is false: the build path commits plans and summaries' });
+  says('"false"');
+  assert.equal(buildPathFor(p.root, '5').build, false, 'a quoted value too');
+  says('true\n');
+  assert.deepEqual(buildPathFor(p.root, '5'), { build: true, why: '' });
+  // a config-get that fails, or a core without gsd-tools, changes nothing
+  fs.writeFileSync(tools, 'process.exit(3);\n');
+  assert.deepEqual(buildPathFor(p.root, '5'), { build: true, why: '' });
+  fs.rmSync(tools);
+  assert.deepEqual(buildPathFor(p.root, '5'), { build: true, why: '' });
+});
+
 test('buildPathFor: a phase /turbo-phase began finishes there', () => {
   const p = buildProject();
   completeStep(p.root, '5', 'freshness');

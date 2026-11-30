@@ -477,3 +477,11 @@ test('turbo-phase skill (lean): the lean text stays under 9000 bytes', () => {
   const size = Buffer.byteLength(s) - Buffer.byteLength(stripLean(s));
   assert.ok(size > 0 && size < 9000, `${size} bytes`);
 });
+
+// v0.11.0 (GSD 1.21 #5982): plan-phase runs its §5.5 Validation Strategy itself even when research exists, so the
+// prologue's own §5.5 (G2) is for a GSD core older than 1.21 only
+test('turbo-phase skill: the prologue writes the validation strategy itself only on a GSD core older than 1.21', () => {
+  const s = fs.readFileSync('skills/turbo-phase/SKILL.md', 'utf8');
+  const p6 = section(s, 'prologue').split('\n').find((l) => l.startsWith('6. '));
+  for (const n of ['older than 1.21', '`<gsd-core>/VERSION`', 'from 1.21 plan-phase runs its §5.5 itself', 'skip this point', '(G2)', '`*-VALIDATION.md`']) assert.ok(p6.includes(n), n);
+});

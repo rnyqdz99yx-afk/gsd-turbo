@@ -41,6 +41,10 @@ const SINCE_STAGE5 = {
     // v0.11.0: the lane skips verify-work's deep-verify step (GSD 1.23 #3858; its browser is denied in a lane)
     ' Of its verify:pre steps, skip the `deep-verify` step (on only when the project sets `workflow.deep_verify`, GSD 1.23 and later): its gsd-behavior-verifier drives a browser, which the lane guard denies, and turbo-uat has already run the browser checks on the loopback stand.',
     '',
+  ], [
+    // v0.11.0: the prologue's own §5.5 only on a GSD core older than 1.21 (GSD 1.21 #5982)
+    '6. Validation strategy, on a GSD core older than 1.21 only (read `<gsd-core>/VERSION`; from 1.21 plan-phase runs its §5.5 itself even when research exists: skip this point): plan-phase',
+    '6. Validation strategy: plan-phase',
   ]],
 };
 // The same for the lane prompts (rule 7, the temporary-files rule), [now, stage-5's].

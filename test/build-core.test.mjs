@@ -182,6 +182,10 @@ test('a card refused twice for the language alone is asked as it is, with a warn
 test('haltQuestion scope: try again, keep the fix, stop', () => {
   assert.deepEqual(haltQuestion('scope', { phase: '5', lang: 'en' }).options.map((o) => [o.label, o.description]), [['Try again', 'the build runs this step once more'], ['Go on', 'keep that fix as it is and test again'], ['Stop here', 'the phase waits; `turbo-run resume 5` starts it again']]);
   assert.deepEqual(haltQuestion('scope', { phase: '5', lang: 'ru' }).options.map((o) => o.label), ['Ещё раз', 'Дальше', 'Остановить']);
+  // v0.11.0: the red of the phase as a whole (no slice left to clear it) is never told as one part's
+  const whole = haltQuestion('scope', { phase: '5', lang: 'ru', facts: { slice: null, outside: ['x.js'], aside: true, variant: 'phase' } });
+  assert.equal(whole.question, 'Фаза 5: чтобы починить тесты, которые части работы фазы сломали вместе, понадобились правки за пределами их файлов. Что делать сборке?');
+  assert.ok(!whole.details.some((d) => d.startsWith('slice ')), whole.details.join(' | '));
 });
 
 // v0.8.1 (live runs 2026-11-11..13: «the known empty halt card»): every halt card says what the build knows

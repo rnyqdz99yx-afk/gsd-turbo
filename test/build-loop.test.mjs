@@ -260,7 +260,11 @@ test('a green run of an unrelated merge does not clear the deferred red: the pha
   const fixer = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
   assert.equal(fixer.length, 2, 'the first red\'s fixer, and one more when no slice was left to fix it');
   assert.match(fixer[1].stdin, /tests-retest-\d+\.log is the output of tests that failed after a merge/);
-  assert.ok(fixer[1].stdin.includes('Change only the files of slice 05-02: src/a.js.'), fixer[1].stdin);
+  // v0.11.0: no slice was left to clear it, so the red is the phase's: the fixer works within every merged slice's files
+  assert.ok(fixer[1].stdin.includes("The phase's slices, merged together, turned these tests red"), fixer[1].stdin);
+  const scope = fixer[1].stdin.split("Change only the files of the phase's slices: ")[1]?.split('. Code checks')[0] ?? '';
+  assert.deepEqual(scope.split(', ').sort(), ['src/a.js', 'src/b.js', 'src/c.js', 'src/z.js', 'test/b.test.js', 'test/c.test.js', 'test/z.test.js'], scope);
+  assert.match(logOf(r), /the red after 05-02 is fixed now, within the files of the phase's slices/);
   assert.equal(read(r, 'src/a.js'), 'module.exports = () => 1;\n');
   assert.deepEqual(Object.values(r.ctx.state.slices).map((x) => [x.state, x.tests]), Array(4).fill(['merged', 'green']));
   assert.deepEqual([r.ctx.state.red, r.ctx.state.pendingRed ?? null], [null, null]);

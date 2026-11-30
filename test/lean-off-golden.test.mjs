@@ -45,6 +45,13 @@ const SINCE_STAGE5 = {
     // v0.11.0: the prologue's own §5.5 only on a GSD core older than 1.21 (GSD 1.21 #5982)
     '6. Validation strategy, on a GSD core older than 1.21 only (read `<gsd-core>/VERSION`; from 1.21 plan-phase runs its §5.5 itself even when research exists: skip this point): plan-phase',
     '6. Validation strategy: plan-phase',
+  ], [
+    // v0.11.0: the context pause names its role on GSD 1.24 and later (#6796/#6798)
+    "run the `gsd-pause-work` skill (on a GSD core 1.24 or later, `<gsd-core>/VERSION`, with the argument `--role turbo-pN`: its pause files are then the lane's own, `HANDOFF.latest.turbo-pN.json` and `.continue-here.latest.turbo-pN.md`, never the project's `.continue-here.md`), run",
+    'run the `gsd-pause-work` skill, run',
+  ], [
+    'run `gsd-pause-work` (`--role turbo-pN` as above), `turbo-run state-sync N`',
+    'run `gsd-pause-work`, `turbo-run state-sync N`',
   ]],
 };
 // The same for the lane prompts (rule 7, the temporary-files rule), [now, stage-5's].

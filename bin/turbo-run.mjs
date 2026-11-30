@@ -28,6 +28,7 @@ import { notify } from '../lib/notify.mjs';
 import { PHASE_COMMANDS, VALUE_FLAGS as PHASE_VALUE_FLAGS, runPhaseCommand } from '../lib/cli-phase.mjs';
 import { ownerRequestFiles } from '../lib/uat.mjs';
 import { nextStep, readProgress } from '../lib/phase-progress.mjs';
+import { indexRepairHint } from '../lib/git-repair.mjs';
 import { gatesLeftovers } from '../lib/gates.mjs';
 import { measureContext } from '../lib/context.mjs';
 import { buildView, clean, formatView, openQuestions, runLineFor, withRunLine } from '../lib/view.mjs';
@@ -37,7 +38,9 @@ import { ANSWERS_IGNORE_REL, answersRel, deliveryState, readQuestions } from '..
 import { commitAnswerPaths } from '../lib/answers.mjs';
 import { attendFile, attendGates, attendedPhases, sweepLateLanes, clearResumeRequest, handBack, openPlans, releaseStops, requestResume, resumeRequests, writeAttend } from '../lib/attend.mjs';
 import { runLanesCommand } from '../lib/cli-lanes.mjs';
-import { listSlots, maxLanes, prepareSlot, releaseSlot, setupSlots, slotForPhase, slotsDir } from '../lib/slots.mjs';
+import { listSlots, maxLanes, prepareSlot, releaseSlot, setupSlots, slotForPhase, slotPath, slotPaths, slotsDir } from '../lib/slots.mjs';
+import { clearInstallFailures, failedInstallFor, installState, launchInstall, stopInstalls } from '../lib/slot-install.mjs';
+import { runInstallHost } from '../lib/install-host.mjs';
 import { trustLine, trustState } from '../lib/trust.mjs';
 import { laneForPhase, laneLabel, lanesSummary, setupLines, supervisorLanes } from '../lib/lanes-state.mjs';
 import { loadLanePlugins } from '../lib/lane-plugins.mjs';
@@ -77,7 +80,8 @@ const EXEC_TIMEOUT_MS = 30000;
 // POSIX single quotes; a ' inside becomes '\''.
 const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
-function die(text, code = 1) { process.stderr.write(text + '\n'); process.exit(code); }
+// v0.10.2: a refusal over a damaged git index says how to repair it (autostart after a power cut)
+function die(text, code = 1) { process.stderr.write(text + indexRepairHint(text) + '\n'); process.exit(code); }
 function flag(args, name, fallback = '') { const i = args.indexOf(name); return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback; }
 function positional(args) {
   const out = [];
@@ -366,6 +370,7 @@ function printLanes(sup, { root = null, attended, questions, lang, resumes = [],
     else if (l.job === 'phase' && held.has(l.phase)) out(`  attended in the owner's session: cd "${l.slotPath}" && claude (hand it back: turbo-run attend ${l.phase} --done)`);
     else if (l.halted) out(`  stopped (${l.halted.why}): try again with turbo-run resume ${l.phase}`);
     else if (l.forceRelaunch) out('  relaunch pending (resume)');
+    else if (l.installing) out(`  installing dependencies (${(l.installing.dirs || []).map((d) => d || 'the project root').join(', ')}; pid ${l.installing.pid}) since ${l.installing.since}; the session starts after it`);
     else if (!l.sessionId) out('  launch pending');
     else out(`  watch: claude attach ${l.sessionId}`);
   }
@@ -480,10 +485,24 @@ function slotDeps(root, config) {
     list: () => listSlots(root, config),
     free: ({ skip = [] } = {}) => listSlots(root, config).find((x) => x.state === 'free' && !skip.includes(x.k) && trusted(x)) || null,
     untrusted: () => listSlots(root, config).filter((x) => x.state === 'free' && !trusted(x)).map((x) => ({ k: x.k, path: x.path, line: trustLine(x.path, config.lang) })),
-    prepare: (slot, job) => prepareSlot(root, slot, job),
+    // v0.10.2: an install the slot needs runs detached (lib/slot-install.mjs); a lockfile that failed lately is refused
+    prepare: (slot, job) => prepareSlot(root, slot, job, {
+      background: (o) => launchInstall({ root, ...o, script: SELF, logFile: path.join(logsDir(root), `install-slot${o.k}.log`) }),
+      failedInstall: (shas) => failedInstallFor(slotPaths(root, config), shas),
+    }),
+    installState: (k) => installState(slotPath(root, config, k)),
     release: (k, outcome) => releaseSlot(root, k, { outcome, config }),
     forJob: (phase, kind) => slotForPhase(root, config, phase, { kind }),
   };
+}
+
+// v0.10.2: the owner's start or resume lets a failed dependency install run again
+function clearFailedInstalls(root, config) {
+  try {
+    for (const k of clearInstallFailures(slotPaths(root, config))) out(`slot ${k}: the failed dependency install is forgotten; turbo runs it again`);
+  } catch (e) {
+    process.stderr.write(`warn: failed dependency installs not cleared: ${String(e?.message ?? e).split(/\r?\n/)[0]}\n`);
+  }
 }
 
 // Last lines of the supervisor log (read from its end: the log only grows).
@@ -509,6 +528,7 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
   // reconcile R10: /turbo-plan-milestone runs start --plan-only: prep and lane markup jobs in slots, no phase
   if (planOnly && lanesSettings(config.lanes).mode !== 'slots') die(`start --plan-only needs lanes.mode slots (this project runs lanes.mode ${lanesSettings(config.lanes).mode}); nothing was started`);
   fullEntries(config.test?.full, root); // an invalid test.full list too, not at every test gate of the lanes
+  if (!logon) clearFailedInstalls(root, config);
   const running = () => { const sup = readJson(supPath(root), null); return supAlive(sup, config.poll_seconds) ? sup : null; };
   const already = (sup) => {
     // range flags never change a run that is going: the owner stops it first
@@ -880,6 +900,9 @@ function readView(root) {
 // with andStart starts the supervisor. F5 (Stage 4 §9): a slots-mode supervisor that runs is never stopped for it: the
 // resume is handed to it (requestResume) and it does the same between its lane steps, while the other lanes go on.
 async function resumePhase(root, id, andStart) {
+  try {
+    clearFailedInstalls(root, loadConfig(root));
+  } catch { /* a broken config: start reports it */ }
   if (andStart) {
     // start would keep this range and never resume a phase outside it: refuse before anything changes
     const prev = readJson(supPath(root), null);
@@ -1250,6 +1273,12 @@ async function main() {
       // supervisor.json may be missing (never started) or unreadable for any reason: this
       // project's lane sessions are swept either way
       const code = stopLanes(root, sup, { prevStop });
+      // v0.10.2: a slot's dependency install ends with its process tree (lib/slot-install.mjs)
+      try {
+        for (const r of stopInstalls(slotPaths(root, loadConfig(root)))) out(`slot ${r.k}: dependency install pid ${r.pid} ended`);
+      } catch (e) {
+        process.stderr.write(`warn: dependency installs not stopped: ${String(e?.message ?? e).split(/\r?\n/)[0]}\n`);
+      }
       printLeftovers(gatesLeftovers(root));
       const damaged = readSupervisor(root).damaged;
       if (damaged) out(damaged.unreadable ? `supervisor.json cannot be read (${damaged.why}): kept as it is` : `supervisor.json is damaged (${damaged.why}): kept as it is; turbo-run start keeps it aside and rebuilds the lanes`);
@@ -1501,6 +1530,13 @@ async function main() {
       // spec §4, §4.1 (Stage 4 L0): the slots of this project: setup, trust, remove
       if (!root) die('no .planning directory found');
       return runLanesCommand(args, { root });
+    }
+    case 'install-host': {
+      // v0.10.2: the supervisor's detached child that installs slot <k>'s dependencies (lib/install-host.mjs)
+      const [k] = pos;
+      if (!root || !/^[1-9]\d*$/.test(k ?? '')) die('install-host <k> --project <root>');
+      if (process.env.TURBO_LANE) die("refused: install-host is the supervisor's: a lane never runs it");
+      return runInstallHost(root, Number(k));
     }
     case 'lock':
     case 'unlock': {

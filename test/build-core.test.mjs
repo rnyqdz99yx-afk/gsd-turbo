@@ -224,6 +224,16 @@ test('the slice card: the slice, its reason, its Blocked lines and its own numbe
   assert.equal(haltQuestion('slice', { phase: '5', lang: 'ru', facts: { slice: '05-01', reason: 'the builder timed out', tries: 1 } }).question, 'Фаза 5: одна часть работы не собралась (попыток: 1). Что делать сборке?');
 });
 
+// v0.10.2 item 3: a leftover folder that Windows still held stopped the slice; the card names it in plain words
+test('the slice card names a working folder that could not be deleted yet', () => {
+  for (const lang of ['en', 'ru']) {
+    const h = haltQuestion('slice', { phase: '5', lang, facts: { slice: '05-03', reason: 'the builder wrote status: blocked', tries: 1, leftover: '/w/app.turbo/b/05-03' } });
+    assert.match(h.context, lang === 'en' ? /could not be deleted yet: a program on this computer still holds a file in it\. Nothing is lost: Try again/ : /пока нельзя удалить: программа на этом компьютере ещё держит в ней файл/);
+    assert.ok(!h.context.includes('/w/app.turbo'), 'no path in the context');
+    assert.ok(h.details.includes('worktree left: /w/app.turbo/b/05-03'));
+  }
+});
+
 test('the red card: the same red, another red or a part of it; an environment signature is named as one', () => {
   const ctx = (facts, lang = 'en') => haltQuestion('red', { phase: '5', lang, facts }).context;
   assert.equal(ctx({ now: ['f.js > a', 'a'], before: ['f.js > a', 'a'] }), 'Red tests now: 1. They are the same tests as before the fix: it did not help.');

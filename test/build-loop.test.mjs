@@ -844,29 +844,52 @@ const scopeRig = (t, ask = SCOPE_ASK) => loopRig(t, {
   script: { fixes: [{ ask, files: { 'src/a.js': 'module.exports = () => 2;\n', 'src/shared.js': 'module.exports = 1;\n' }, message: 'fix(05): the red test', result: 'fixed' }] },
 });
 
+// v0.11.0 (live run 2026-11-30): the owner's assistant answers for the owner; its «yes» is the same one decision
 test('a fixer that asked the owner during its round keeps its changes outside the slice: no second card', async (t) => {
   const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'] }) };
   const ask = SCOPE_ASK;
-  const r = await loopRig(t, {
-    plans,
-    config: { build: { max_builders: 1 } },
-    slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) }, '05-02': { files: files('b') } },
-    script: { fixes: [{ ask, files: { 'src/a.js': 'module.exports = () => 2;\n', 'src/shared.js': 'module.exports = 1;\n' }, message: 'fix(05): the red test', result: 'fixed' }] },
-  });
-  const asked = [];
-  every(t, () => {
-    const q = openCard(r.root);
-    if (!q) return false;
-    asked.push(q.question);
-    answer(r.root, q.id, 1);
-    return true;
-  });
-  assert.equal(await runStep(r.ctx, 'build'), 'done');
-  assert.deepEqual(asked, ['May I update the shared inventory test outside this slice?'], 'only the fixer\'s own question');
-  assert.equal(r.ctx.state.red, null);
-  assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n');
-  const log = fs.readFileSync(path.join(r.root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8');
-  assert.match(log, /the fixer changed files outside slice 05-01 \(src\/shared\.js\), as the owner allowed in ask-\d+: kept/);
+  for (const by of ['pane', 'agent']) {
+    const r = await loopRig(t, {
+      plans,
+      config: { build: { max_builders: 1 } },
+      slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) }, '05-02': { files: files('b') } },
+      script: { fixes: [{ ask, files: { 'src/a.js': 'module.exports = () => 2;\n', 'src/shared.js': 'module.exports = 1;\n' }, message: 'fix(05): the red test', result: 'fixed' }] },
+    });
+    const asked = [];
+    every(t, () => {
+      const q = openCard(r.root);
+      if (!q) return false;
+      asked.push(q.question);
+      answerQuestion({ root: r.root, phase: '5', id: q.id, option: 1, by, laneRunning: true });
+      return true;
+    });
+    assert.equal(await runStep(r.ctx, 'build'), 'done', by);
+    assert.deepEqual(asked, ['May I update the shared inventory test outside this slice?'], `${by}: only the fixer's own question`);
+    assert.equal(r.ctx.state.red, null, by);
+    assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n', by);
+    const log = fs.readFileSync(path.join(r.root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8');
+    assert.match(log, /the fixer changed files outside slice 05-01 \(src\/shared\.js\), as the owner allowed in ask-\d+: kept/, by);
+  }
+});
+
+// turbo's own answers never widen a fixer's scope: the guard's card follows, as for a «no»
+test('turbo\'s automatic answer or a standing rule choosing the allowing option allows nothing: the fix goes aside', async (t) => {
+  for (const by of ['auto', 'standing-rule']) {
+    const r = await scopeRig(t);
+    const asked = [];
+    every(t, () => {
+      const q = openCard(r.root);
+      if (!q) return false;
+      asked.push(q.question);
+      if (asked.length === 1) answerQuestion({ root: r.root, phase: '5', id: q.id, option: 1, by, laneRunning: true });
+      else answer(r.root, q.id, 3);
+      return asked.length >= 2;
+    });
+    assert.equal(await runStep(r.ctx, 'build'), 'stopped', by);
+    assert.equal(asked.length, 2, `${by}: the guard asked after the fixer's question`);
+    assert.deepEqual(r.ctx.state.red.scope, ['src/shared.js'], by);
+    assert.equal(fs.existsSync(path.join(r.root, 'src', 'shared.js')), false, `${by}: the fix is off the phase branch`);
+  }
 });
 
 // the side check of 2026-11-11: only the option that allows the change counts, and only for the files it names

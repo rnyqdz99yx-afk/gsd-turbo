@@ -620,6 +620,36 @@ test('a usage limit that does not reset in the waits allowed, and an expired log
   assert.ok(!auth.r.lines.some((l) => /usage limit stopped/.test(l)), 'an expired login waits for no reset');
 });
 
+// v0.11.0 (journal 2026-11-30 night, defect 4): a slice added a dependency; the lane never installed it, and every
+// later round was red on MODULE_NOT_FOUND. A merge that changed a lockfile gets the install before its tests, while no
+// builder runs (their worktrees link the lane's node_modules, and npm ci empties it first).
+test('a lockfile a merge changed is installed before the next tests, only while no builder runs', async (t) => {
+  const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') };
+  const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a') }, '05-02': { files: files('b'), delayMs: 1500 } } });
+  fs.writeFileSync(path.join(r.root, '.git', 'turbo-deps.json'), '{"v":1,"entries":{}}');
+  const installs = [];
+  const s = r.ctx.state.slices;
+  Object.assign(r.ctx.deps, {
+    depsPlan: () => [{ dir: 'backend', action: s['05-01'].state === 'merged' && !installs.length ? 'install' : 'unchanged' }],
+    ensureDeps: () => {
+      installs.push({ builders: Object.values(s).filter((x) => x.pid).length, tested: s['05-01'].tests });
+      return [{ dir: 'backend', action: 'installed' }];
+    },
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.deepEqual(installs, [{ builders: 0, tested: null }], 'one install, with no builder running, before 05-01 was tested');
+  assert.deepEqual([s['05-01'].tests, s['05-02'].tests], ['green', 'green']);
+  assert.ok(r.lines.some((l) => /a merged slice changed a lockfile: the install waits until no builder runs/.test(l)), r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => /installed backend after a lockfile change, before the tests/.test(l)), r.lines.join('\n'));
+
+  // a checkout whose installs turbo does not record (a run by hand): its dependencies are never touched
+  const h = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a') } } });
+  let asked = 0;
+  Object.assign(h.ctx.deps, { depsPlan: () => { asked++; return [{ dir: '', action: 'install' }]; }, ensureDeps: () => assert.fail('no install by hand') });
+  assert.equal(await runStep(h.ctx, 'build'), 'done');
+  assert.equal(asked, 0);
+});
+
 test('a builder blocked for a file no unmerged slice lists: the slice takes it and is built again, once (B5 A/B)', async (t) => {
   const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') };
   const shared = { ...files('a'), 'src/shared.js': 'module.exports = 2;\n' };

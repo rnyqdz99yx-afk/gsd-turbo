@@ -332,3 +332,51 @@ test('a parked phase holds no phase after it: the next one starts beside its lan
   assert.match(notes[0].text, /^Phase 1 is parked by the owner/);
   assert.ok(h.logs.some((l) => l === 'phase 2: started without parked phase 1; told in its inbox'), h.logs.join('\n'));
 });
+
+test('v0.10.2: a slot that installs its dependencies holds its phase without a session; done → prepared again and launched; failed → refused once; a restart adopts a running install', async () => {
+  const h = lanesHarness({ phases: [P('1')] });
+  const st = { 1: { state: 'running' } };
+  const real = h.ctx.deps.slots.prepare;
+  let installs = 1;
+  h.ctx.deps.slots.prepare = (slot, job) => {
+    if (installs > 0) {
+      installs--;
+      h.prepared.push([slot.k, job.kind, job.phase]);
+      return { k: slot.k, path: h.slots[slot.k - 1].path, branch: 'turbo/p1', base: { branch: 'main', sha: 'a'.repeat(40) }, installing: { pid: 4242, dirs: ['agent'] } };
+    }
+    return real(slot, job);
+  };
+  h.ctx.deps.slots.installState = (k) => st[k] || { state: 'none' };
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual([Object.keys(s.lanes), s.lanes['1'].installing.pid, s.lanes['1'].installing.dirs, s.lanes['1'].sessionId, h.launched.length], [['1'], 4242, ['agent'], null, 0]);
+  assert.ok(h.logs.includes('phase 1: slot 1 installs its dependencies first (agent; pid 4242); the session starts after it'), h.logs.join('\n'));
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([h.launched.length, h.prepared.length], [0, 1], 'no session and no second slot while it installs');
+  st[1] = { state: 'done' };
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lanes['1'].installing, s.lanes['1'].sessionId, h.launched.length, h.prepared.length], [undefined, 's1', 1, 2]);
+  assert.ok(h.logs.includes('phase 1: slot 1 prepared on turbo/p1 (dependencies installed)'), h.logs.join('\n'));
+
+  const f = lanesHarness({ phases: [P('1')] });
+  const fst = { 1: { state: 'running' } };
+  f.ctx.deps.slots.prepare = (slot) => ({ k: slot.k, path: f.slots[0].path, branch: 'turbo/p1', base: { branch: 'main', sha: 'a'.repeat(40) }, installing: { pid: 7, dirs: [''] } });
+  f.ctx.deps.slots.installState = (k) => fst[k] || { state: 'none' };
+  s = await tick(freshLanes(), f.ctx);
+  fst[1] = { state: 'failed', rec: { failed: { dir: '', command: 'npm ci', code: 1, tail: 'made no progress: no output for 10 min' } } };
+  f.advance(1);
+  s = await tick(s, f.ctx);
+  assert.equal(s.lanes['1']?.installing?.pid ?? null, null, 'the failed lane is dropped');
+  assert.match(s.slotRefused[1].why, /the dependency install in slot 1 failed: npm ci in the project root \(made no progress: no output for 10 min\); turbo does not run it again/);
+  assert.deepEqual(f.notes.filter((x) => x.key === 'slotRefused').map((x) => x.vars.k), [1]);
+
+  const { resumableLanes } = await import('../lib/supervisor.mjs');
+  const r = lanesHarness({ phases: [P('1')] });
+  const prev = { lanes: { 1: { key: '1', job: 'phase', phase: '1', slot: 1, slotPath: r.slots[0].path, branch: 'turbo/p1', sessionId: null, installing: { pid: 9, dirs: [''], since: r.at() } } } };
+  r.ctx.deps.slots.installState = () => ({ state: 'running' });
+  assert.deepEqual(Object.keys(resumableLanes(prev, null, r.ctx)), ['1']);
+  r.ctx.deps.slots.installState = () => ({ state: 'gone' });
+  assert.deepEqual(Object.keys(resumableLanes(prev, null, r.ctx)), []);
+  assert.ok(r.logs.some((l) => /lane 1: the dependency install in slot 1 did not finish \(gone\); not resumed/.test(l)), r.logs.join('\n'));
+});

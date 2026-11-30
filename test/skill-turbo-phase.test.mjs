@@ -241,6 +241,9 @@ test('turbo-phase skill: one verifier pass per uat step — every UAT write firs
   const verify = p5.indexOf('Skill(skill="gsd-verify-work"');
   assert.ok(settle > 0 && settle < complete && complete < stale && stale < verify, p5);
   assert.ok(p5.includes('core.autocrlf'), 'the reason is named');
+  // GSD 1.23 #3858: verify-work's verify:pre deep-verify step drives a browser the lane guard denies; the lane skips it
+  const deep = p5.slice(verify);
+  for (const n of ['`deep-verify` step', '`workflow.deep_verify`', 'gsd-behavior-verifier', 'the lane guard denies', 'turbo-uat']) assert.ok(deep.includes(n), n);
   // the fresh report is read again before verify-work: new human items go back to turbo-uat, gaps or anything else fail
   const after = p5.slice(stale, verify);
   for (const n of ['human item', 'back to point 2', '`passed`', '**fail**']) assert.ok(after.includes(n), n);

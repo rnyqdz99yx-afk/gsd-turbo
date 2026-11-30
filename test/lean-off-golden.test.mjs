@@ -37,6 +37,10 @@ const SINCE_STAGE5 = {
     // v0.11.0: the TDD RED evidence record goes where GSD's tdd.md says (GSD 1.22 #5879 names .gsd/tdd-evidence/)
     "and that GSD's TDD RED evidence record goes where GSD's `references/tdd.md` says (`.gsd/tdd-evidence/` from GSD 1.22 on; only when it names no place, `.planning/turbo/run/tdd/` in the checkout).",
     "and that GSD's TDD RED evidence record goes under `.planning/turbo/run/tdd/` in the checkout.",
+  ], [
+    // v0.11.0: the lane skips verify-work's deep-verify step (GSD 1.23 #3858; its browser is denied in a lane)
+    ' Of its verify:pre steps, skip the `deep-verify` step (on only when the project sets `workflow.deep_verify`, GSD 1.23 and later): its gsd-behavior-verifier drives a browser, which the lane guard denies, and turbo-uat has already run the browser checks on the loopback stand.',
+    '',
   ]],
 };
 // The same for the lane prompts (rule 7, the temporary-files rule), [now, stage-5's].

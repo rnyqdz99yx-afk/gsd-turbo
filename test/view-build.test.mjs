@@ -17,7 +17,7 @@ const SR = 'b4000000-0000-4000-8000-000000000009';
 
 // A checkout whose supervisor runs phase 5 on the build path: 05-01 merged, 05-02 building (its session edits
 // src/b.js, started 6 min ago), 05-03 waiting for the owner's card ask-1, 05-04 waiting.
-function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {} } = {}) {
+function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined } = {}) {
   const root = tmpDir('view-build');
   const run = path.join(root, '.planning', 'turbo', 'run');
   fs.mkdirSync(run, { recursive: true });
@@ -29,7 +29,7 @@ function buildLaneProject({ step = 'build', red = null, pendingRed = null, path:
   const slice = (st, fields = {}) => ({ state: st, plan: '', summary: '', base: null, sessions: [], pid: null, worktree: null, branch: null, links: [], merge: null, tests: null, question: null, ownerQuestion: null, reason: null, retries: 0, rebuilds: 0, salvage: [], leftover: null, at: {}, ...fields });
   if (state) {
     fs.writeFileSync(path.join(run, 'build-p5.json'), JSON.stringify({
-      v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, edges: [], order: ['05-01', '05-02', '05-03', '05-04'], red, pendingRed, hold: null,
+      v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, edges: [], order: ['05-01', '05-02', '05-03', '05-04'], red, pendingRed, hold: null, ...(limitWaits ? { limitWaits } : {}),
       slices: {
         '05-01': slice('merged', { tests: 'green' }),
         '05-02': slice('running', { worktree: wt, pid: 777, sessions: [{ id: S2, role: 'builder', at: ago(6), transcript: t2 }] }),
@@ -114,7 +114,7 @@ test('v0.9.2: a build lane merged into the main branch whose close is still owed
 test("a build lane's view: step, active slices with their last action, the counts", () => {
   const v = viewOf(buildLaneProject());
   assert.deepEqual(v.lanes[0].build, {
-    step: 'build', round: 0, red: false, redOff: 0, hold: null, merged: 1, total: 4, waiting: 1, fixRound: 0,
+    step: 'build', round: 0, red: false, redOff: 0, limitAt: null, hold: null, merged: 1, total: 4, waiting: 1, fixRound: 0,
     slices: [
       { id: '05-02', state: 'running', question: null, action: { tool: 'Edit', detail: 'src/b.js' }, elapsedMs: 360000, lastAt: ago(1) },
       { id: '05-03', state: 'owner', question: 'ask-1', action: null, elapsedMs: null, lastAt: null },
@@ -151,6 +151,16 @@ test('the text view and the pane print the same build lines', async () => {
   assert.ok(formatView(off).split('\n').includes('  Build: building slices · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you · 2 tests red on purpose until a later part updates them'), formatView(off));
   assert.deepEqual(buildRows(off.lanes[0].build, 'ru')[0], 'Сборка: собираю куски · куски: слито 1 из 4 · собираются 1 · в очереди 1 · ждут вас 1 · красных по плану тестов: 2 (их обновит одна из следующих частей)');
   assert.deepEqual(pane.buildRows(off.lanes[0].build, 'ru')[0], buildRows(off.lanes[0].build, 'ru')[0]);
+  // v0.11.0: a session waits out the account's usage limit: the latest reset still ahead, at this machine's clock
+  const hhmm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const ahead = NOW.getTime() + 90 * 60000;
+  const lim = viewOf(buildLaneProject({ limitWaits: { 'slice 05-02': new Date(ahead).toISOString(), 'step review': new Date(NOW.getTime() + 60000).toISOString(), 'slice 05-04': new Date(NOW.getTime() - 60000).toISOString() } }));
+  assert.equal(lim.lanes[0].build.limitAt, hhmm(ahead));
+  assert.ok(formatView(lim).split('\n').includes(`  Build: building slices · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you · waits for the account's usage limit to reset (about ${hhmm(ahead)})`), formatView(lim));
+  assert.deepEqual(buildRows(lim.lanes[0].build, 'ru')[0], `Сборка: собираю куски · куски: слито 1 из 4 · собираются 1 · в очереди 1 · ждут вас 1 · ждёт сброса лимита подписки (около ${hhmm(ahead)})`);
+  assert.deepEqual(pane.buildRows(lim.lanes[0].build, 'ru')[0], buildRows(lim.lanes[0].build, 'ru')[0]);
+  assert.deepEqual(pane.buildRows(lim.lanes[0].build, 'en')[0], buildRows(lim.lanes[0].build, 'en')[0]);
+  assert.equal(viewOf(buildLaneProject({ limitWaits: { 'slice 05-02': new Date(NOW.getTime() - 1000).toISOString() } })).lanes[0].build.limitAt, null, 'a wait already over is not shown');
   // a step of its own session (review): the build line, then what it does now
   const review = viewOf(buildLaneProject({ step: 'review' }));
   const reviewLines = formatView(review).split('\n');

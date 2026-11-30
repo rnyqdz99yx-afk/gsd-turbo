@@ -51,6 +51,24 @@ test('uat stand prepare/cleanup never prints the credentials', async () => {
   assert.ok(!fs.existsSync(s.credsFile));
 });
 
+test('uat stand start runs uat.boot or --command through startStand and prints pid and log', async () => {
+  const p = project();
+  const seen = [];
+  const run = (...a) => runPhaseCommand('uat', a, { root: p.root, out: (l) => p.lines.push(l), err: (l) => p.lines.push(l), deps: { startStand: (root, phase, o) => { seen.push([phase, o.command]); return { pid: 77, log: 'L', dataDir: 'D' }; } } });
+  assert.equal(await run('stand', '3', 'start', '--command', 'npm run dev'), 0);
+  assert.deepEqual(JSON.parse(p.lines.at(-1)), { pid: 77, log: 'L', dataDir: 'D' });
+  const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
+  fs.writeFileSync(cfg, JSON.stringify({ lang: 'en', uat: { base_url: 'http://localhost:3000', boot: 'npm start' } }));
+  assert.equal(await run('stand', '3', 'start'), 0);
+  assert.deepEqual(seen, [['3', 'npm run dev'], ['3', 'npm start']]);
+});
+
+test('uat stand start refuses an unprepared stand with the reason', async () => {
+  const p = project();
+  assert.equal(await p.run('stand', '3', 'start', '--command', 'npm run dev'), 1);
+  assert.match(p.lines.join('\n'), /not prepared/);
+});
+
 test('uat net-check fails on a request outside the allowlist', async () => {
   const p = project();
   const log = path.join(p.root, 'req.log');

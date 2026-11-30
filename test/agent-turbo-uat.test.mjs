@@ -25,7 +25,10 @@ test('turbo-uat agent: owner-only list, refusal handling, isolation and record o
     'Never edit the UAT file', 'new record line', 'At most 3 record attempts', 'live part, split from test',
     'Record before cleanup', 'only after step 4', '.planning/turbo/run/uat-pN/',
     'the value never reaches command output, evidence or your reply', 'when unsure between C and D, D',
-    'A proposal may raise A, B, `null` or C to D', 'only a Node Playwright script', '`chromium.launch()` and `browser.newContext()`',
+    'A proposal may raise A, B, `null` or C to D', 'only a Node Playwright script', '`chromium.launch({ headless: true })` and `browser.newContext()`',
+    // v0.10.2: nothing the role starts opens a window on the owner's desktop
+    'Never `headless: false`, `--headed`, `--ui` or `devtools`', 'turbo-run uat stand N start', 'turbo-run uat stand N start --command "<command>"',
+    'Never start the stand or any other long-running process another way',
     'Never use a browser MCP tool for stand checks', 'B items checked over HTTP or sockets still run',
     'capture clean evidence again or record that item `deferred` C', 'A refusal is atomic', 'the whole results array',
     'an `owner` D entry stays `owner` D, never `deferred` C',
@@ -34,9 +37,10 @@ test('turbo-uat agent: owner-only list, refusal handling, isolation and record o
     "context.on('request')",
     // a stale or bogus stand.pid kills nothing; the spawn never holds the Bash call open
     'a positive integer above 1', 'process.kill(pid, 0)', 'process.kill(pid,0)', 'delete `stand.pid` at once',
-    'detached: true', "never `'inherit'` or pipes", 'child.unref()',
   ];
   for (const n of needles) assert.ok(s.includes(n), n);
+  // the role's own detached shell gave the app a visible console window on Windows (v0.10.2)
+  for (const gone of ['detached: true', 'child.unref()', 'shell: true']) assert.ok(!s.includes(gone), gone);
   assert.ok(!s.includes('playwright-mcp'), 'the agent never names the MCP harness');
   assert.ok(!/\bnpx\b/.test(s), 'no npx: it may download a package');
   assert.ok(!s.includes("page.on('request')"), 'a page listener misses popups and new pages');

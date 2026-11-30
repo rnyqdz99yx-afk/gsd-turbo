@@ -192,3 +192,36 @@ test('a removal Windows refuses leaves a leftover', () => {
   assert.equal(branchExists(l.root, 'turbo-build/33-02'), true);
   assert.equal(fs.readFileSync(path.join(l.root, 'node_modules', 'dep', 'index.js'), 'utf8'), 'module.exports = 1;\n');
 });
+
+// v0.10.2 item 3: Windows releases a handle late (an indexer, an antivirus, a builder that just exited), so a slice's
+// leftover folder that refuses its delete with EPERM is tried again with a back-off before the slice halts for the owner.
+test('removeSliceWorktree retries a refused delete of the leftover folder with a back-off', () => {
+  const l = lane();
+  const wt = path.join(l.lanesDir, 'b', '33-09');
+  fs.mkdirSync(wt, { recursive: true });
+  fs.writeFileSync(path.join(wt, 'held.txt'), 'x');
+  const sleeps = [];
+  let calls = 0;
+  const rm = (p) => { calls++; if (calls <= 2) { const e = new Error('operation not permitted'); e.code = 'EPERM'; throw e; } fs.rmSync(p, { recursive: true, force: true }); };
+  const r = removeSliceWorktree(l.root, { path: wt, branch: null, deleteBranch: false }, { rm, sleep: (ms) => sleeps.push(ms) });
+  assert.deepEqual([r.removed, r.leftover, calls], [true, null, 3]);
+  assert.equal(exists(wt), false);
+  assert.deepEqual(sleeps, [250, 500]);
+});
+
+test('removeSliceWorktree names the refusal and the tries when the delete never goes through; another error is not retried', () => {
+  const l = lane();
+  const wt = path.join(l.lanesDir, 'b', '33-10');
+  fs.mkdirSync(wt, { recursive: true });
+  const sleeps = [];
+  const eperm = () => { const e = new Error('operation not permitted'); e.code = 'EPERM'; throw e; };
+  const r = removeSliceWorktree(l.root, { path: wt, branch: null, deleteBranch: false }, { rm: eperm, sleep: (ms) => sleeps.push(ms) });
+  assert.equal(r.leftover, wt);
+  assert.match(r.why, /cannot be deleted yet \(EPERM, 7 tries over 16 s: a process still holds a file in it\)/);
+  assert.deepEqual(sleeps, [250, 500, 1000, 2000, 4000, 8000]);
+  const other = [];
+  const einval = () => { const e = new Error('bad'); e.code = 'EINVAL'; throw e; };
+  const r2 = removeSliceWorktree(l.root, { path: wt, branch: null, deleteBranch: false }, { rm: einval, sleep: (ms) => other.push(ms) });
+  assert.match(r2.why, /\(EINVAL\)/);
+  assert.deepEqual(other, []);
+});

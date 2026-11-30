@@ -33,8 +33,19 @@ const SINCE_STAGE5 = {
     // v0.8.1: the phase's name in single quotes (a ROADMAP name with `$`, a backtick or `"` broke the command)
     "--name '<phase_name from init phase-op>' --plans <the plan count>",
     '--name "<phase_name from init phase-op>" --plans <the plan count>',
+  ], [
+    // v0.11.0: the TDD RED evidence record goes where GSD's tdd.md says (GSD 1.22 #5879 names .gsd/tdd-evidence/)
+    "and that GSD's TDD RED evidence record goes where GSD's `references/tdd.md` says (`.gsd/tdd-evidence/` from GSD 1.22 on; only when it names no place, `.planning/turbo/run/tdd/` in the checkout).",
+    "and that GSD's TDD RED evidence record goes under `.planning/turbo/run/tdd/` in the checkout.",
   ]],
 };
+// The same for the lane prompts (rule 7, the temporary-files rule), [now, stage-5's].
+const PROMPT_SINCE_STAGE5 = [[
+  // v0.11.0: as the turbo-phase pair above
+  "GSD's TDD RED evidence record goes where GSD's references/tdd.md says (from GSD 1.22 on: under .gsd/tdd-evidence/ at the root of the checkout you work in, a folder that ignores itself, and nowhere else); only when tdd.md names no place for it, under .planning/turbo/run/tdd/ in the checkout (git ignores that folder);",
+  "GSD's TDD RED evidence record, which its classifier reads only from inside the project, goes under .planning/turbo/run/tdd/ in the checkout (git ignores that folder);",
+]];
+const promptText = (opts) => PROMPT_SINCE_STAGE5.reduce((s, [now, was]) => s.split(now).join(was), laneSystemPrompt(opts));
 const skill = (name) => {
   let text = stripLean(fs.readFileSync(`skills/${name}/SKILL.md`, 'utf8'));
   for (const [now, was] of SINCE_STAGE5[name] ?? []) {
@@ -43,7 +54,7 @@ const skill = (name) => {
   }
   return sha256(text);
 };
-const prompts = (extra) => Object.fromEntries(Object.entries(PROMPTS).map(([k, v]) => [k, sha256(laneSystemPrompt({ ...v, ...extra }))]));
+const prompts = (extra) => Object.fromEntries(Object.entries(PROMPTS).map(([k, v]) => [k, sha256(promptText({ ...v, ...extra }))]));
 const current = () => ({ turboPhase: skill('turbo-phase'), turboPrep: skill('turbo-prep'), lanePrompts: prompts({}), prologue: prologueJobs(P), fanout: fanoutJobs(F) });
 
 test('lean-off golden: the skills without their Lean text, the lane prompts and the job lists are stage-5 byte for byte', () => {

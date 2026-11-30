@@ -159,6 +159,9 @@ function actMain({ argv, stdin, cwd, resume }) {
     if (cfg.ask && !resume) return answer({ result: cfg.ask });
     // failExit: the exit status of those failing calls (1 when not given)
     if (n <= times(cfg.fail)) return answer({ result: 'failed', isError: true, exitCode: cfg.failExit || 1 });
+    // limit: the first n calls end as Claude Code ends a run the account stopped (limitText, else the usage limit
+    // with limitResets), nothing written
+    if (n <= times(cfg.limit)) return answer({ result: cfg.limitText || `You've hit your 5-hour limit · resets ${cfg.limitResets || '1:20am (Asia/Bangkok)'}`, isError: true, exitCode: 1 });
     // blocked: the builder stops for a file outside its list (B3's blocked SUMMARY), the first blockedTimes calls
     if (cfg.blocked && n <= (cfg.blockedTimes || 1)) {
       const rel = who.summaryPath || `${script.phaseDir || '.planning/phases/05-demo'}/${who.plan}-SUMMARY.md`;
@@ -226,6 +229,7 @@ function actMain({ argv, stdin, cwd, resume }) {
 // prompt's start (slicer, builder with its plan, fixer, discuss, verify-work, integrate), else other. script:
 //   plans { rel: text } (the slicer writes them); slices { <id>: { files { rel: text } committed as feat(<id>): build,
 //   ask (the result of the first call, nothing written), delayMs (before every call's work), firstDelayMs (the first only), fail (the first n calls end with exit 1; true = 1),
+//   limit (the first n calls end as an account stop: limitText, else the usage limit resetting at limitResets),
 //   waitFor (an absolute path: every call waits until that file is there, at most waitCapMs, then writes <path>.capped),
 //   noSummary (the first n calls write no SUMMARY), extra { rel: text } written, never staged } }; summaries { <id>:
 //   text } (else summaryText); fixes [{ files, message, result }]; reviews / verifications [{ path, text }]; audits

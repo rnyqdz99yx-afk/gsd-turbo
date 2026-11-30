@@ -5,7 +5,7 @@ import path from 'node:path';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { adoptRound, endedByShutdown, neededPaths, openBuild, runStep } from '../lib/build.mjs';
+import { adoptRound, endedByShutdown, neededPaths, openBuild, resetTime, runStep } from '../lib/build.mjs';
 import { askOwner, markDelivered, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
@@ -565,6 +565,59 @@ test('a builder ended by a shutdown of the machine is no try of its slice and ra
   // (the answer to the card puts the slice back in the queue: the second counted retry)
   assert.deepEqual([r2.ctx.state.slices['05-01'].interrupts, r2.ctx.state.slices['05-01'].retries], [2, 2]);
   assert.equal(r2.a.acts().filter((x) => x.role === 'builder').length, 4);
+});
+
+// v0.11.0 (journal 2026-11-30 night): a slice whose builder hit the account's usage limit ended three times with
+// «the builder ended with exit 1», a retry spent on a limit that could not clear, and a card that did not name it.
+test('resetTime: the reset Claude Code names, in its zone, as the next such moment', () => {
+  const now = Date.parse('2026-11-30T16:51:36Z');
+  const at = (x) => new Date(resetTime(x, now)).toISOString();
+  assert.equal(at('1:20am (Asia/Bangkok)'), '2026-11-30T18:20:00.000Z');
+  assert.equal(at('9pm (UTC)'), '2026-11-30T21:00:00.000Z');
+  assert.equal(at('4pm (UTC)'), '2026-12-01T16:00:00.000Z', 'a time already past today is tomorrow\'s');
+  assert.equal(at('12:05pm (UTC)'), '2026-12-01T12:05:00.000Z');
+  assert.equal(at('12am (UTC)'), '2026-12-01T00:00:00.000Z');
+  assert.equal(at('Dec 3, 9am (Europe/Berlin)'), '2026-12-03T08:00:00.000Z');
+  for (const x of ['soon', '', null, undefined, '1:20am (Mars/Olympus)', '13pm (UTC)', '9:75am (UTC)', 'Foo 3, 9am (UTC)']) assert.equal(resetTime(x, now), null, String(x));
+});
+
+test('a builder the account\'s usage limit stopped waits for the reset and goes on in the same session: no try, no card', async (t) => {
+  const plans = { '05-01': plan('05-01', 'a') };
+  const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a'), limit: 2, limitResets: 'soon' } } });
+  r.ctx.deps.limitRetryMs = 30;
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const s = r.ctx.state.slices['05-01'];
+  assert.deepEqual([s.state, s.retries, s.salvage ?? []], ['merged', 0, []]);
+  assert.ok(!openCard(r.root));
+  const b = r.a.acts().filter((x) => x.role === 'builder');
+  assert.deepEqual(b.map((x) => Boolean(x.resume)), [false, true, true], 'the same session goes on after each reset');
+  assert.equal(r.lines.filter((l) => / slice 05-01: the account's usage limit stopped its session \(resets soon\)/.test(l)).length, 2, r.lines.join('\n'));
+  assert.deepEqual(r.ctx.state.limitWaits ?? {}, {});
+});
+
+test('a usage limit that does not reset in the waits allowed, and an expired login, end in the card that names them', async (t) => {
+  const plans = { '05-01': plan('05-01', 'a') };
+  const cardOf = async (slice) => {
+    const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a'), ...slice } } });
+    Object.assign(r.ctx.deps, { limitRetryMs: 20, limitMaxWaits: 2 });
+    let seen = null;
+    every(t, () => {
+      const q = openCard(r.root);
+      if (!q) return false;
+      seen = q;
+      answer(r.root, q.id, 2);
+      return true;
+    });
+    assert.equal(await runStep(r.ctx, 'build'), 'stopped');
+    return { r, q: seen };
+  };
+  const usage = await cardOf({ limit: 99, limitResets: 'soon' });
+  assert.match(usage.q.context, /usage limit/);
+  assert.match(usage.r.ctx.state.slices['05-01'].reason, /usage limit of the account did not reset/);
+  const auth = await cardOf({ limit: 99, limitText: 'Failed to authenticate: this login reached its time limit' });
+  assert.match(auth.q.context, /`\/login`/);
+  assert.match(auth.r.ctx.state.slices['05-01'].reason, /login of the account expired/);
+  assert.ok(!auth.r.lines.some((l) => /usage limit stopped/.test(l)), 'an expired login waits for no reset');
 });
 
 test('a builder blocked for a file no unmerged slice lists: the slice takes it and is built again, once (B5 A/B)', async (t) => {

@@ -392,7 +392,7 @@ test('turbo-phase skill: the lane hands its temporary-files rule (rule 7) to eve
   const conv = s.slice(s.indexOf('\n## Conventions\n'), s.indexOf('\n## The step loop\n')).split('\n');
   const line = conv.find((l) => l.startsWith('- Temporary files'));
   assert.ok(line, 'a Conventions bullet');
-  for (const n of ['rule 7', 'unchanged', 'every subagent prompt', 'executors', 'continuation agents', 'planners', 'turbo-uat', 'by hand', 'nothing else goes outside the checkout', '`.planning/turbo/run/tdd/`']) assert.ok(line.includes(n), n);
+  for (const n of ['rule 7', 'unchanged', 'every subagent prompt', 'executors', 'continuation agents', 'planners', 'turbo-uat', 'by hand', 'nothing else goes outside the checkout', "where GSD's `references/tdd.md` says", '`.gsd/tdd-evidence/` from GSD 1.22 on', 'only when it names no place, `.planning/turbo/run/tdd/`']) assert.ok(line.includes(n), n);
 });
 
 test('turbo-phase skill: the watchdog\'s line makes the lane go on and never start the supervisor itself', () => {

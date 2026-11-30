@@ -173,3 +173,16 @@ test('a session the tree kill misses is killed alone and finished after killGrac
   assert.equal(seen.length, 1);
   assert.ok(await gone(seen[0]), 'claude survived child.kill');
 });
+
+test('runSession names an account stop of a failed run (usage limit, expired login); a plain fault has none', async (t) => {
+  const { cwd, f, env, deps } = setup(t);
+  f.set({ isError: true, exitCode: 1, result: "You've hit your 5-hour limit · resets 1:20am (Asia/Bangkok)" });
+  let r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.deepEqual(r.accountStop, { kind: 'usage', limit: '5-hour', resets: '1:20am (Asia/Bangkok)' });
+  f.set({ isError: true, exitCode: 1, result: 'Error: something broke' });
+  r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.equal(r.accountStop, null);
+  f.set({ result: "Done. Note: you've hit your limit of three retries." });
+  r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.equal(r.accountStop, null, 'a successful run is never an account stop');
+});

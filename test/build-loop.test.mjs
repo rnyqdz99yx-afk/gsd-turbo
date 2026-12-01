@@ -868,7 +868,8 @@ test('a fixer that asked the owner during its round keeps its changes outside th
     assert.equal(r.ctx.state.red, null, by);
     assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n', by);
     const log = fs.readFileSync(path.join(r.root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8');
-    assert.match(log, /the fixer changed files outside slice 05-01 \(src\/shared\.js\), as the owner allowed in ask-\d+: kept/, by);
+    const who = by === 'agent' ? "by the owner's assistant, not by the owner" : 'by the owner';
+    assert.ok(new RegExp(`the fixer changed files outside slice 05-01 \\(src/shared\\.js\\), as allowed in ask-\\d+ \\(${who}\\): kept`).test(log), `${by}: ${log}`);
   }
 });
 

@@ -77,11 +77,11 @@ That's it. The run shows up on the right of any Claude Code session in the proje
 | `/turbo-autonomous stop` | stop the supervisor and its sessions |
 | `/turbo-adopt` | move a milestone already running on plain GSD onto turbo: where it stands, the closed phases turbo skips, all questions at once, one commit; then `/turbo-autonomous` ([details](docs/reference.md#adopting-a-running-milestone)) |
 | `/turbo-update` | install the newest turbo: shows both versions and what changed, never replaces turbo while it runs ([details](docs/reference.md#update-turbo-update)) |
-| `/turbo-controller` | how your Claude Code session works with turbo (below); your session loads it by itself |
+| `/turbo-controller` | how your Claude Code session works with turbo (below); your session loads it when it works with turbo |
 
 ## Your session is the controller, turbo is the worker
 
-turbo does the phase work in the background; your own Claude Code session runs it. The `turbo-controller` skill, installed with turbo, tells that session how, and each new session in a turbo project is pointed to it:
+turbo does the phase work in the background; your own Claude Code session runs it. The `turbo-controller` skill, installed with turbo, tells that session how; `/turbo-autonomous` and the turbo page a new session gets in a turbo project point to it:
 
 - **Turbo first.** It checks where turbo stands before any phase work, routes phase work through turbo and names turbo's state in every report.
 - **Every question judged.** It reads the logs and tests behind each turbo question before you see it, rewrites vague or technical ones in plain words with a recommendation, and asks you only what needs you, as click choices with a short "what worked / what did not / what to decide" first. It answers technical questions itself only when you told it to, and records them as its own answers, never as yours.

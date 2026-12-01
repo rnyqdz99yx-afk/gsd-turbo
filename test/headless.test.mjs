@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { SESSION } from './helpers/transcripts.mjs';
-import { buildHeadlessArgs, headlessEnv, sessionSettings, removeSessionSettings, killTree, parseStreamLine, newStreamState, foldEvent, usageOf, messagesOf, transcriptPath, parseOwnerQuestion, OWNER_CONTEXT_MAX, OWNER_OPTIONS_MAX } from '../lib/headless.mjs';
+import { accountStop, buildHeadlessArgs, headlessEnv, sessionSettings, removeSessionSettings, killTree, parseStreamLine, newStreamState, foldEvent, usageOf, messagesOf, transcriptPath, parseOwnerQuestion, OWNER_CONTEXT_MAX, OWNER_OPTIONS_MAX } from '../lib/headless.mjs';
 import { projectKey } from '../lib/transcripts.mjs';
 import { BROWSER_MATCHER, decodeGuardArg, GUARD_MATCHER } from '../lib/lane-guard.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
@@ -227,4 +227,17 @@ test('foldEvent keeps the text of every assistant message, in order (messagesOf)
   );
   assert.deepEqual(messagesOf(s), ['## OPEN_THREATS\n\nthreats_open: 0', 'first part\nsecond part']);
   assert.deepEqual(messagesOf(newStreamState()), []);
+});
+
+// v0.11.0 (journal 2026-11-30 night): slice 38-26 ended three times with this text and cost 0; the slicer of 11:42Z
+// with the auth one. Neither is the session's fault.
+test('accountStop: a subscription limit and an expired login are told apart from a session fault', () => {
+  assert.deepEqual(accountStop(['You’ve hit your 5-hour limit · resets 1:20am (Asia/Bangkok)']), { kind: 'usage', limit: '5-hour', resets: '1:20am (Asia/Bangkok)' });
+  assert.deepEqual(accountStop([null, "You've hit your weekly limit · resets Dec 3, 9am (UTC)"]), { kind: 'usage', limit: 'weekly', resets: 'Dec 3, 9am (UTC)' });
+  assert.deepEqual(accountStop(["You've hit your limit"]), { kind: 'usage', limit: null, resets: null });
+  assert.deepEqual(accountStop(['Failed to authenticate: this login reached its time limit']), { kind: 'auth', limit: null, resets: null });
+  assert.deepEqual(accountStop(['Please run /login · API Error: 401']), { kind: 'auth', limit: null, resets: null });
+  for (const t of ['the builder ended with exit 1', 'The hub has a rate limit of 30 a minute; tests hit the limit at 31.', '']) assert.equal(accountStop([t]), null, t);
+  assert.equal(accountStop([]), null);
+  assert.equal(accountStop(undefined), null);
 });

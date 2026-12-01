@@ -241,6 +241,9 @@ test('turbo-phase skill: one verifier pass per uat step — every UAT write firs
   const verify = p5.indexOf('Skill(skill="gsd-verify-work"');
   assert.ok(settle > 0 && settle < complete && complete < stale && stale < verify, p5);
   assert.ok(p5.includes('core.autocrlf'), 'the reason is named');
+  // GSD 1.23 #3858: verify-work's verify:pre deep-verify step drives a browser the lane guard denies; the lane skips it
+  const deep = p5.slice(verify);
+  for (const n of ['`deep-verify` step', '`workflow.deep_verify`', 'gsd-behavior-verifier', 'the lane guard denies', 'turbo-uat']) assert.ok(deep.includes(n), n);
   // the fresh report is read again before verify-work: new human items go back to turbo-uat, gaps or anything else fail
   const after = p5.slice(stale, verify);
   for (const n of ['human item', 'back to point 2', '`passed`', '**fail**']) assert.ok(after.includes(n), n);
@@ -392,7 +395,7 @@ test('turbo-phase skill: the lane hands its temporary-files rule (rule 7) to eve
   const conv = s.slice(s.indexOf('\n## Conventions\n'), s.indexOf('\n## The step loop\n')).split('\n');
   const line = conv.find((l) => l.startsWith('- Temporary files'));
   assert.ok(line, 'a Conventions bullet');
-  for (const n of ['rule 7', 'unchanged', 'every subagent prompt', 'executors', 'continuation agents', 'planners', 'turbo-uat', 'by hand', 'nothing else goes outside the checkout', '`.planning/turbo/run/tdd/`']) assert.ok(line.includes(n), n);
+  for (const n of ['rule 7', 'unchanged', 'every subagent prompt', 'executors', 'continuation agents', 'planners', 'turbo-uat', 'by hand', 'nothing else goes outside the checkout', "where GSD's `references/tdd.md` says", '`.gsd/tdd-evidence/` from GSD 1.22 on', 'only when it names no place, `.planning/turbo/run/tdd/`']) assert.ok(line.includes(n), n);
 });
 
 test('turbo-phase skill: the watchdog\'s line makes the lane go on and never start the supervisor itself', () => {
@@ -473,4 +476,23 @@ test('turbo-phase skill (lean): the lean text stays under 9000 bytes', () => {
   const s = skillText();
   const size = Buffer.byteLength(s) - Buffer.byteLength(stripLean(s));
   assert.ok(size > 0 && size < 9000, `${size} bytes`);
+});
+
+// v0.11.0 (GSD 1.21 #5982): plan-phase runs its §5.5 Validation Strategy itself even when research exists, so the
+// prologue's own §5.5 (G2) is for a GSD core older than 1.21 only
+test('turbo-phase skill: the prologue writes the validation strategy itself only on a GSD core older than 1.21', () => {
+  const s = fs.readFileSync('skills/turbo-phase/SKILL.md', 'utf8');
+  const p6 = section(s, 'prologue').split('\n').find((l) => l.startsWith('6. '));
+  for (const n of ['older than 1.21', '`<gsd-core>/VERSION`', 'from 1.21 plan-phase runs its §5.5 itself', 'skip this point', '(G2)', '`*-VALIDATION.md`']) assert.ok(p6.includes(n), n);
+});
+
+// v0.11.0 (GSD 1.24 #6796/#6798): a pause without a role writes the project's own .continue-here.md (in a project whose
+// owner keeps a journal there, the lane branch would overwrite it); with --role turbo-pN the pause files are the lane's
+test('turbo-phase skill: the context pause names its role on GSD 1.24 and later, so its files are the lane\'s own', () => {
+  const s = fs.readFileSync('skills/turbo-phase/SKILL.md', 'utf8');
+  const loop = s.slice(s.indexOf('## The step loop'), s.indexOf('### Stopping early'));
+  const point = loop.split('\n').find((l) => l.startsWith('2. '));
+  for (const n of ['`--role turbo-pN`', '1.24 or later', '`HANDOFF.latest.turbo-pN.json`', '`.continue-here.latest.turbo-pN.md`', 'never the project\'s `.continue-here.md`']) assert.ok(point.includes(n), n);
+  assert.equal(point.split('gsd-pause-work').length - 1, 2, 'both pauses');
+  assert.equal(point.split('--role turbo-pN').length - 1, 2, 'both pauses name the role');
 });

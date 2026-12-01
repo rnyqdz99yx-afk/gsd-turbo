@@ -244,6 +244,19 @@ test('fixer prompt: review findings, the diff in question, within 6144 bytes', (
   for (const s of ['{{', '\\']) assert.ok(!p.includes(s), s);
 });
 
+test('v0.11.0: the fixer of a red the phase owns works within the files of all its slices, not the first slice\'s', () => {
+  const red = { findingsPath: '.planning/turbo/run/tests-retest-1.log', diffRange: undefined, redSlice: '05-01', redTests: ['T1: answers 413 on a big body'], allowedFiles: ['src/a.js', 'src/b.js'] };
+  const one = rolePrompt('fixer', fixerCtx(red));
+  assert.ok(one.includes('The merge of slice 05-01 turned these tests red: "T1: answers 413 on a big body".'), one);
+  assert.ok(one.includes('Change only the files of slice 05-01: src/a.js, src/b.js.'), one);
+  assert.ok(one.includes('naming every file outside the slice you would change'), one);
+  const all = rolePrompt('fixer', fixerCtx({ ...red, redPhase: true }));
+  assert.ok(all.includes('The phase\'s slices, merged together, turned these tests red: "T1: answers 413 on a big body".'), all);
+  assert.ok(all.includes('Change only the files of the phase\'s slices: src/a.js, src/b.js.'), all);
+  assert.ok(all.includes('naming every file outside that list you would change'), all);
+  assert.ok(!all.includes('slice 05-01'), 'the first slice is not named as the red\'s owner');
+});
+
 test('fixer prompt: a security audit, failing tests, named findings', () => {
   const sec = rolePrompt('fixer', fixerCtx({ findingsPath: '.planning/phases/05-x/05-SECURITY.md' }));
   assert.ok(sec.includes('.planning/phases/05-x/05-SECURITY.md is a GSD security audit. Fix every threat in its Threat Register whose Status is open, Severity critical or high, and Disposition mitigate.'), sec);

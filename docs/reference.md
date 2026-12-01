@@ -10,7 +10,7 @@ This is v0.11.0 (stage 7 of the [roadmap](#roadmap): turbo's own failures as [re
 
 - Node.js ≥ 20 and git.
 - Claude Code ≥ 2.1.234 (background sessions: `claude --bg`, `claude agents --json --all`).
-- For the live view in Claude Code (the `turbo-view` mod): Claude Code ≥ 2.1.290. With an older version the installer leaves the mod out, and `turbo-run status --watch` shows the run in any terminal.
+- For the live view in Claude Code (the `turbo-view` mod): Claude Code ≥ 2.1.290. When `claude --version` names an older version the installer leaves the mod out (update Claude Code, then run `node install.mjs` again), and `turbo-run status --watch` shows the run in any terminal. When the installer cannot run `claude --version` (for example `claude` is not on that terminal's PATH), it installs the mod and says so. The skills and the mod load when a Claude Code session starts: open a new session after installing.
 - GSD core 1.16.x to 1.24.x, installed with `npx @opengsd/gsd-core@latest` (or `npx @opengsd/gsd-core@1.24` to stay inside the tested range). `turbo-run doctor` is tested against `>=1.16.0 <1.25.0`. A GSD newer than that range, in the same major version, is not judged by its number: doctor checks what turbo reads from it and stays in full mode with a `warn gsd-version …` line when the checks pass (see [A GSD newer than the tested range](#a-gsd-newer-than-the-tested-range)). An older GSD, another major version, or a newer one that fails a check runs in safe mode if the other checks pass: doctor prints `FAIL gsd-version …` and then `mode: safe`. If `gsd-tools init manager` changed incompatibly, doctor reports `mode: unsupported` and the run does not start. `/turbo-phase` (whether the supervisor or you start it) needs full mode (see [Full and safe mode](#full-and-safe-mode)).
 - Windows, macOS or Linux.
 - Claude Code must trust the project folder: run `claude` in it once and accept the trust prompt. In a folder it does not trust, every background session fails to start; the supervisor then stops at the first attempt and notifies you.
@@ -28,7 +28,8 @@ The installer copies files into your Claude Code config directory (`~/.claude`, 
 - `skills/turbo-autonomous/`: the `/turbo-autonomous` skill;
 - `skills/turbo-phase/`: the `/turbo-phase` skill, which a full-mode background session runs for its phase;
 - `agents/turbo-uat.md`: the `turbo-uat` agent, which `/turbo-phase` starts for automated UAT.
-- `skills/turbo-view/`: the `turbo-view` mod, the live view in your Claude Code sessions (see [Live view](#live-view)); only with Claude Code ≥ 2.1.290, otherwise the installer prints `turbo-view mod not installed: …`.
+- `skills/turbo-view/`: the `turbo-view` mod, the live view in your Claude Code sessions (see [Live view](#live-view)); left out only when `claude --version` names a Claude Code older than 2.1.290 (the installer then prints `turbo-view mod not installed: …`).
+- `skills/turbo-controller/`: how your own Claude Code session works with turbo, as its controller (see [Your session is the controller](../README.md#your-session-is-the-controller-turbo-is-the-worker)).
 - `skills/turbo-update/`: the `/turbo-update` skill (below); the other `skills/turbo-*/` are `/turbo-adopt`, `/turbo-prep`, `/turbo-plan-milestone` and `/turbo-new-milestone`.
 
 It never writes `gsd-*` paths. `node install.mjs --dry-run` shows only how many files would be installed and where, without writing anything.
@@ -154,7 +155,7 @@ The same hook is also the browser guard, on in every lane session and headless r
 
 ### Live view
 
-With Claude Code 2.1.290 or newer, the installer adds the `turbo-view` mod to `skills/turbo-view/` in your config directory. Claude Code loads it in every session as `turbo-view@skills-dir`, without a marketplace or a settings change. Outside a project with `.planning/turbo/` it does nothing. In such a project it runs `turbo-run view --json` every `view.refresh_seconds` seconds (every 15 seconds in a background session no terminal is attached to; never in `claude -p` runs), starting when a session starts or resumes (in a folder Claude Code trusts), at the first draw of the prompt or at `/turbo-view`, and shows (a session no terminal is attached to gets no pane and no toasts):
+Unless `claude --version` names a Claude Code older than 2.1.290, the installer adds the `turbo-view` mod to `skills/turbo-view/` in your config directory (a Claude Code that loads mods is 2.1.290 or newer). Claude Code loads it in every session as `turbo-view@skills-dir`, without a marketplace or a settings change. Outside a project with `.planning/turbo/` it does nothing. In such a project it runs `turbo-run view --json` every `view.refresh_seconds` seconds (every 15 seconds in a background session no terminal is attached to; never in `claude -p` runs), starting when a session starts or resumes (in a folder Claude Code trusts), at the first draw of the prompt or at `/turbo-view`, and shows (a session no terminal is attached to gets no pane and no toasts):
 
 Everything is in plain words, in `lang` (English or Russian), with the verdict first and coloured by it (your theme's colours: green when all is fine, amber when an answer waits or a phase is silent, red when CI is red or a phase or the supervisor stopped):
 

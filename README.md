@@ -55,7 +55,8 @@ You need Node.js ≥ 20, git, Claude Code ≥ 2.1.290 and GSD core 1.16.x to 1.2
 # 1. Install (copies files into ~/.claude; --dry-run shows what it would do)
 git clone https://github.com/rnyqdz99yx-afk/gsd-turbo && cd gsd-turbo && node install.mjs
 
-# 2. Open your GSD project once and accept the trust prompt
+# 2. Open your GSD project in a NEW Claude Code session and accept the trust prompt
+#    (turbo's skills, /turbo-view and its pane load when a session starts, never into one already open)
 cd /path/to/your-gsd-project && claude
 ```
 
@@ -76,6 +77,20 @@ That's it. The run shows up on the right of any Claude Code session in the proje
 | `/turbo-autonomous stop` | stop the supervisor and its sessions |
 | `/turbo-adopt` | move a milestone already running on plain GSD onto turbo: where it stands, the closed phases turbo skips, all questions at once, one commit; then `/turbo-autonomous` ([details](docs/reference.md#adopting-a-running-milestone)) |
 | `/turbo-update` | install the newest turbo: shows both versions and what changed, never replaces turbo while it runs ([details](docs/reference.md#update-turbo-update)) |
+| `/turbo-controller` | how your Claude Code session works with turbo (below); your session loads it when it works with turbo |
+
+## Your session is the controller, turbo is the worker
+
+turbo does the phase work in the background; your own Claude Code session runs it. The `turbo-controller` skill, installed with turbo, tells that session how; `/turbo-autonomous` and the turbo page a new session gets in a turbo project point to it:
+
+- **Turbo first.** It checks where turbo stands before any phase work, routes phase work through turbo and names turbo's state in every report.
+- **Every question judged.** It reads the logs and tests behind each turbo question before you see it, rewrites vague or technical ones in plain words with a recommendation, and asks you only what needs you, as click choices with a short "what worked / what did not / what to decide" first. It answers technical questions itself only when you told it to, and records them as its own answers, never as yours.
+- **Steering.** It gives a lane a missing fact (`turbo-run note`), lets other phases go on past one that waits for you (`park`), restarts after a crash, and keeps your to-do list to what physically needs you.
+- **turbo's own failures** are written up and offered to you for sending to turbo's author (see Troubleshooting).
+- **Plain reports.** After a phase: what was built and how it works for you, what is live and what is only in code, what is left and who does it; CI checked after every push.
+- **Clean stops.** At about 60–65 % of its context it finishes the step, saves where it stands and stops with the command to go on; the run keeps going.
+
+Tell your session how you want to work differently (for example "decide the technical questions yourself"); what you say wins over these defaults.
 
 ## Before you start
 
@@ -96,6 +111,8 @@ That's it. The run shows up on the right of any Claude Code session in the proje
 - **Build path (v0.6)** — on by default (`build.enabled`): eligible phases run by code — parallel slices in their own worktrees, short headless sessions per role, the same GSD files; `build.enabled: false` keeps the lean path, and a project set up with v0.5.x has `false` in its config until you change it ([how](docs/reference.md#build-path-turbo-run-build)).
 
 ## Troubleshooting
+
+**No `/turbo-view`, no pane.** Open a new Claude Code session: a session that was already open when turbo was installed never gets them. Still missing? Run `node ~/.claude/turbo/bin/turbo-run.mjs doctor` in the project: its `turbo-view-mod` line says why. Claude Code older than 2.1.290 has no mods (update it, then `node install.mjs` again in the gsd-turbo checkout). Missing mod files: `node install.mjs` again (the installer of v0.11.0 and older left the mod out when it could not run `claude --version`, for example from a terminal where `claude` is not on the PATH). `"turbo-view@skills-dir": false` in `enabledPlugins` of your Claude Code settings turns it off.
 
 **After a crash or a reboot.** Come back to your chat with `claude -r` (pick it by its title) or `claude --resume <id>`: `/turbo-autonomous status` prints that line with the id. A bare `claude -c` opens the latest conversation in the folder, which in checkout mode may be a lane's own. The turbo pane comes back by itself. Unless autostart is on, start the supervisor again with `/turbo-autonomous`: lanes whose sessions died with the machine go on where they stopped ([details](docs/reference.md#after-a-crash-or-a-reboot)). A supervisor that dies without a word while you are away is told to you once, on the desktop and in Telegram, by the turbo pane in your session or by a running lane. If the crash left the supervisor's state file damaged, the pane and `/turbo-autonomous status` say so, and `/turbo-autonomous` keeps the file aside and rebuilds the lanes from the slots and their sessions, saying what it recovered and what not.
 

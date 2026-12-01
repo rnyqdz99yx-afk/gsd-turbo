@@ -56,10 +56,16 @@ function turboOwnedDir(home, dir) {
   return rel === 'turbo' || rel.startsWith('turbo/') || /^skills\/turbo-[^/]+(\/|$)/.test(rel);
 }
 
-// claudeVersion: `claude --version` output; the turbo-view mod goes in only when it names 2.1.290 or newer.
-export function install({ repoDir = REPO, claudeHome = defaultHome(), dryRun = false, claudeVersion = null } = {}) {
+// Whether the command line installs the turbo-view mod: unless `claude --version` names a Claude Code older than
+// 2.1.290. A version this shell cannot read (claude not on its PATH, an unrecognized .cmd shim) installs it too:
+// Claude Code itself loads the mod or not, and a mod left out was the one way to lose /turbo-view without a word.
+export const modWanted = (claudeVersion) => supportsMods(claudeVersion) || !/\d+\.\d+\.\d+/.test(String(claudeVersion ?? ''));
+
+// claudeVersion: `claude --version` output; the turbo-view mod goes in when it names 2.1.290 or newer, or when mod
+// says so (the command line passes modWanted).
+export function install({ repoDir = REPO, claudeHome = defaultHome(), dryRun = false, claudeVersion = null, mod = supportsMods(claudeVersion) } = {}) {
   const home = path.resolve(claudeHome);
-  const pairs = plan(repoDir, { mod: supportsMods(claudeVersion) });
+  const pairs = plan(repoDir, { mod });
   for (const [, rel] of pairs) if (/(^|[\\/])gsd-/.test(rel)) throw new Error(`refusing to write a gsd-* path: ${rel}`);
   const version = JSON.parse(fs.readFileSync(path.join(repoDir, 'package.json'), 'utf8')).version;
   const manifest = { version, installedAt: new Date().toISOString(), files: pairs.map(([, rel]) => rel.replace(/\\/g, '/')) };
@@ -150,12 +156,16 @@ function isMain() {
   }
 }
 
-// What install says when it leaves the mod out; null when the mod goes in.
+// What the command line says about the mod beyond the file count; null when claude --version names a Claude Code
+// that loads it.
 export function modNote(claudeVersion) {
   if (supportsMods(claudeVersion)) return null;
-  const why = claudeVersion ? `Claude Code ${claudeVersion} is older than ${MIN_CLAUDE_MODS}` : 'the Claude Code version is unknown (claude --version failed)';
-  return `turbo-view mod not installed: ${why}; turbo-run status --watch shows the run instead`;
+  if (modWanted(claudeVersion)) return `turbo-view mod installed, but the Claude Code version is unknown (claude --version failed in this shell): /turbo-view and the turbo pane need Claude Code ${MIN_CLAUDE_MODS} or newer`;
+  return `turbo-view mod not installed: Claude Code ${claudeVersion} is older than ${MIN_CLAUDE_MODS}; update Claude Code, then run node install.mjs again (until then turbo-run status --watch shows the run)`;
 }
+
+// Printed after a real install: skills and mods load when a Claude Code session starts, never into one already open.
+export const SESSION_NOTE = 'open a new Claude Code session to use it: the turbo skills, /turbo-view and the turbo pane load when a session starts (a session open now keeps what it had)';
 
 function main(args) {
   const unknown = args.filter((a) => a !== '--uninstall' && a !== '--dry-run');
@@ -174,10 +184,11 @@ function main(args) {
     return 0;
   }
   const claudeVersion = claudeVersionText();
-  const m = install({ dryRun, claudeVersion });
+  const m = install({ dryRun, claudeVersion, mod: modWanted(claudeVersion) });
   process.stdout.write(`${dryRun ? 'would install' : 'installed'} gsd-turbo ${m.version}: ${m.files.length} files into ${defaultHome()}\n`);
   const note = modNote(claudeVersion);
   if (note) process.stdout.write(`${note}\n`);
+  if (!dryRun) process.stdout.write(`${SESSION_NOTE}\n`);
   return 0;
 }
 

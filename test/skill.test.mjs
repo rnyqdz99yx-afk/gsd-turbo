@@ -169,3 +169,15 @@ test('Answer the open questions: a live sitting (sitting: true) is never answere
   const three = answer.slice(answer.indexOf('3. Ask them'), answer.indexOf('4. For each answer'));
   for (const n of ['`sitting: true`', 'never answered done', '`turbo-run answer` refuses it', 'do not ask it: show its `question`', '`/turbo-autonomous attend <phase>` in a new Claude Code window']) assert.ok(three.includes(n), n);
 });
+
+test('turbo-controller: the user\'s session is the controller and turbo the worker; workers skip it; the brief, /turbo-autonomous and the installer lead to it', async () => {
+  const s = fs.readFileSync('skills/turbo-controller/SKILL.md', 'utf8');
+  assert.match(s, /^---\nname: turbo-controller\ndescription: .+\n---\n/);
+  for (const n of ['`TURBO_LANE`', '`TURBO_BUILD_LANE`', 'ignore this skill', '`--by agent`', '`--by session`', 'Never record your choice as the user\'s', 'signs nothing', 'turbo-run note', 'turbo-run report', "turbo's own developer", 'AskUserQuestion', '(Recommended)', 'gh run list --commit', 'turbo-run context', 'claude -r', 'Never a bare `claude -c`', '`turbo-view-mod`']) assert.ok(s.includes(n), n);
+  const { SESSION_START_HEAD } = await import('../lib/brief.mjs');
+  assert.ok(SESSION_START_HEAD.includes('load the turbo-controller skill'));
+  const a = fs.readFileSync('skills/turbo-autonomous/SKILL.md', 'utf8');
+  assert.ok(a.slice(0, a.indexOf('## First: back from away mode?')).includes('The `turbo-controller` skill'));
+  const { install } = await import('../install.mjs');
+  assert.ok(install({ repoDir: '.', claudeHome: '/nonexistent-claude-home', dryRun: true }).files.includes('skills/turbo-controller/SKILL.md'));
+});

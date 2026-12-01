@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { tmpDir } from './helpers/tmp.mjs';
-import { install, modNote, uninstall } from '../install.mjs';
+import { SESSION_NOTE, install, modNote, modWanted, uninstall } from '../install.mjs';
 
 const MOD_FILES = ['skills/turbo-view/.claude-plugin/plugin.json', 'skills/turbo-view/hooks/hooks.json', 'skills/turbo-view/hooks/register.mjs', 'skills/turbo-view/hooks/view-model.mjs'];
 const modFiles = (m) => m.files.filter((f) => f.startsWith('skills/turbo-view/')).sort();
@@ -18,14 +19,35 @@ test('on Claude Code 2.1.290 or newer the turbo-view mod goes to skills/turbo-vi
   assert.equal(fs.existsSync(path.join(home, 'skills', 'turbo-view')), false);
 });
 
-test('an older or unknown Claude Code gets no mod, and install says why', () => {
+test('the library installs no mod for an older or unknown Claude Code unless told to (mod), so its callers stay hermetic', () => {
   for (const claudeVersion of ['2.1.289 (Claude Code)', null, 'garbage']) {
     const m = install({ repoDir: path.resolve('.'), claudeHome: tmpDir('home'), dryRun: true, claudeVersion });
     assert.deepEqual(modFiles(m), [], String(claudeVersion));
   }
+  assert.deepEqual(modFiles(install({ repoDir: path.resolve('.'), claudeHome: tmpDir('home'), dryRun: true, claudeVersion: null, mod: true })), MOD_FILES);
+});
+
+test('the command line leaves the mod out only for a Claude Code known to be older than 2.1.290, and says what to do', () => {
+  for (const [claudeVersion, wanted] of [['2.1.290 (Claude Code)', true], ['2.2.0', true], ['2.1.289 (Claude Code)', false], ['2.0.9', false], [null, true], ['', true], ['garbage', true]]) {
+    assert.equal(modWanted(claudeVersion), wanted, String(claudeVersion));
+  }
   assert.equal(modNote('2.1.290 (Claude Code)'), null);
-  assert.equal(modNote('2.1.289 (Claude Code)'), 'turbo-view mod not installed: Claude Code 2.1.289 (Claude Code) is older than 2.1.290; turbo-run status --watch shows the run instead');
-  assert.equal(modNote(null), 'turbo-view mod not installed: the Claude Code version is unknown (claude --version failed); turbo-run status --watch shows the run instead');
+  assert.equal(modNote('2.1.289 (Claude Code)'), 'turbo-view mod not installed: Claude Code 2.1.289 (Claude Code) is older than 2.1.290; update Claude Code, then run node install.mjs again (until then turbo-run status --watch shows the run)');
+  assert.equal(modNote(null), 'turbo-view mod installed, but the Claude Code version is unknown (claude --version failed in this shell): /turbo-view and the turbo pane need Claude Code 2.1.290 or newer');
+});
+
+test('installed from a shell where claude cannot be run, the mod goes in, and the install says a new session loads it', () => {
+  // no PATH at all (Path on Windows): neither where/which nor claude can be found, as in a shell without Claude Code
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'PATH'));
+  env.PATH = tmpDir('no-path');
+  const home = tmpDir('home');
+  const r = spawnSync(process.execPath, [path.resolve('install.mjs')], { env: { ...env, CLAUDE_CONFIG_DIR: home }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.stdout.trim().split(/\r?\n/).slice(1), [modNote(null), SESSION_NOTE]);
+  for (const f of MOD_FILES) assert.ok(fs.existsSync(path.join(home, f)), f);
+  const dry = spawnSync(process.execPath, [path.resolve('install.mjs'), '--dry-run'], { env: { ...env, CLAUDE_CONFIG_DIR: tmpDir('home') }, encoding: 'utf8' });
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.ok(!dry.stdout.includes(SESSION_NOTE), dry.stdout);
 });
 
 // A repository whose mod/ holds the runtime files plus what must never be installed.

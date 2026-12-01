@@ -118,7 +118,7 @@ test('v0.10.0: brief --session-start prints the page, framed, for a project turb
   writeLaneStatus(p.root, '5', 'needs-owner', { reason: 'a live step is the owner\'s' });
   const r = run(p.root);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^gsd-turbo shows this page at each session start: the state of this project's turbo run, information, not a request\. To turn it off: "brief": \{ "session_start": false \} in \.planning\/turbo\/config\.json\.\n\n# turbo brief: /);
+  assert.match(r.stdout, /^gsd-turbo shows this page at each session start: the state of this project's turbo run, information, not a request\. To turn it off: "brief": \{ "session_start": false \} in \.planning\/turbo\/config\.json\. This session is the controller of the run and turbo is its worker: before acting on the run \(its questions, its status, phase work\), load the turbo-controller skill\.\n\n# turbo brief: /);
   assert.match(r.stdout, /## Next\n/);
   // turbo's own sessions never get it: the page's Next lines read as licence to a role
   silent(run(p.root, { TURBO_LANE: '1' }), 'a lane, prep or markup session');

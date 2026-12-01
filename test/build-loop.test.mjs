@@ -5,7 +5,7 @@ import path from 'node:path';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { adoptRound, endedByShutdown, neededPaths, openBuild, runStep } from '../lib/build.mjs';
+import { adoptRound, endedByShutdown, neededPaths, openBuild, resetTime, runStep } from '../lib/build.mjs';
 import { askOwner, markDelivered, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
@@ -260,7 +260,11 @@ test('a green run of an unrelated merge does not clear the deferred red: the pha
   const fixer = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
   assert.equal(fixer.length, 2, 'the first red\'s fixer, and one more when no slice was left to fix it');
   assert.match(fixer[1].stdin, /tests-retest-\d+\.log is the output of tests that failed after a merge/);
-  assert.ok(fixer[1].stdin.includes('Change only the files of slice 05-02: src/a.js.'), fixer[1].stdin);
+  // v0.11.0: no slice was left to clear it, so the red is the phase's: the fixer works within every merged slice's files
+  assert.ok(fixer[1].stdin.includes("The phase's slices, merged together, turned these tests red"), fixer[1].stdin);
+  const scope = fixer[1].stdin.split("Change only the files of the phase's slices: ")[1]?.split('. Code checks')[0] ?? '';
+  assert.deepEqual(scope.split(', ').sort(), ['src/a.js', 'src/b.js', 'src/c.js', 'src/z.js', 'test/b.test.js', 'test/c.test.js', 'test/z.test.js'], scope);
+  assert.match(logOf(r), /the red after 05-02 is fixed now, within the files of the phase's slices/);
   assert.equal(read(r, 'src/a.js'), 'module.exports = () => 1;\n');
   assert.deepEqual(Object.values(r.ctx.state.slices).map((x) => [x.state, x.tests]), Array(4).fill(['merged', 'green']));
   assert.deepEqual([r.ctx.state.red, r.ctx.state.pendingRed ?? null], [null, null]);
@@ -567,6 +571,89 @@ test('a builder ended by a shutdown of the machine is no try of its slice and ra
   assert.equal(r2.a.acts().filter((x) => x.role === 'builder').length, 4);
 });
 
+// v0.11.0 (journal 2026-11-30 night): a slice whose builder hit the account's usage limit ended three times with
+// «the builder ended with exit 1», a retry spent on a limit that could not clear, and a card that did not name it.
+test('resetTime: the reset Claude Code names, in its zone, as the next such moment', () => {
+  const now = Date.parse('2026-11-30T16:51:36Z');
+  const at = (x) => new Date(resetTime(x, now)).toISOString();
+  assert.equal(at('1:20am (Asia/Bangkok)'), '2026-11-30T18:20:00.000Z');
+  assert.equal(at('9pm (UTC)'), '2026-11-30T21:00:00.000Z');
+  assert.equal(at('4pm (UTC)'), '2026-12-01T16:00:00.000Z', 'a time already past today is tomorrow\'s');
+  assert.equal(at('12:05pm (UTC)'), '2026-12-01T12:05:00.000Z');
+  assert.equal(at('12am (UTC)'), '2026-12-01T00:00:00.000Z');
+  assert.equal(at('Dec 3, 9am (Europe/Berlin)'), '2026-12-03T08:00:00.000Z');
+  for (const x of ['soon', '', null, undefined, '1:20am (Mars/Olympus)', '13pm (UTC)', '9:75am (UTC)', 'Foo 3, 9am (UTC)']) assert.equal(resetTime(x, now), null, String(x));
+});
+
+test('a builder the account\'s usage limit stopped waits for the reset and goes on in the same session: no try, no card', async (t) => {
+  const plans = { '05-01': plan('05-01', 'a') };
+  const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a'), limit: 2, limitResets: 'soon' } } });
+  r.ctx.deps.limitRetryMs = 30;
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const s = r.ctx.state.slices['05-01'];
+  assert.deepEqual([s.state, s.retries, s.salvage ?? []], ['merged', 0, []]);
+  assert.ok(!openCard(r.root));
+  const b = r.a.acts().filter((x) => x.role === 'builder');
+  assert.deepEqual(b.map((x) => Boolean(x.resume)), [false, true, true], 'the same session goes on after each reset');
+  assert.equal(r.lines.filter((l) => / slice 05-01: the account's usage limit stopped its session \(resets soon\)/.test(l)).length, 2, r.lines.join('\n'));
+  assert.deepEqual(r.ctx.state.limitWaits ?? {}, {});
+});
+
+test('a usage limit that does not reset in the waits allowed, and an expired login, end in the card that names them', async (t) => {
+  const plans = { '05-01': plan('05-01', 'a') };
+  const cardOf = async (slice) => {
+    const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a'), ...slice } } });
+    Object.assign(r.ctx.deps, { limitRetryMs: 20, limitMaxWaits: 2 });
+    let seen = null;
+    every(t, () => {
+      const q = openCard(r.root);
+      if (!q) return false;
+      seen = q;
+      answer(r.root, q.id, 2);
+      return true;
+    });
+    assert.equal(await runStep(r.ctx, 'build'), 'stopped');
+    return { r, q: seen };
+  };
+  const usage = await cardOf({ limit: 99, limitResets: 'soon' });
+  assert.match(usage.q.context, /usage limit/);
+  assert.match(usage.r.ctx.state.slices['05-01'].reason, /usage limit of the account did not reset/);
+  const auth = await cardOf({ limit: 99, limitText: 'Failed to authenticate: this login reached its time limit' });
+  assert.match(auth.q.context, /`\/login`/);
+  assert.match(auth.r.ctx.state.slices['05-01'].reason, /login of the account expired/);
+  assert.ok(!auth.r.lines.some((l) => /usage limit stopped/.test(l)), 'an expired login waits for no reset');
+});
+
+// v0.11.0 (journal 2026-11-30 night, defect 4): a slice added a dependency; the lane never installed it, and every
+// later round was red on MODULE_NOT_FOUND. A merge that changed a lockfile gets the install before its tests, while no
+// builder runs (their worktrees link the lane's node_modules, and npm ci empties it first).
+test('a lockfile a merge changed is installed before the next tests, only while no builder runs', async (t) => {
+  const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') };
+  const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a') }, '05-02': { files: files('b'), delayMs: 1500 } } });
+  fs.writeFileSync(path.join(r.root, '.git', 'turbo-deps.json'), '{"v":1,"entries":{}}');
+  const installs = [];
+  const s = r.ctx.state.slices;
+  Object.assign(r.ctx.deps, {
+    depsPlan: () => [{ dir: 'backend', action: s['05-01'].state === 'merged' && !installs.length ? 'install' : 'unchanged' }],
+    ensureDeps: () => {
+      installs.push({ builders: Object.values(s).filter((x) => x.pid).length, tested: s['05-01'].tests });
+      return [{ dir: 'backend', action: 'installed' }];
+    },
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.deepEqual(installs, [{ builders: 0, tested: null }], 'one install, with no builder running, before 05-01 was tested');
+  assert.deepEqual([s['05-01'].tests, s['05-02'].tests], ['green', 'green']);
+  assert.ok(r.lines.some((l) => /a merged slice changed a lockfile: the install waits until no builder runs/.test(l)), r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => /installed backend after a lockfile change, before the tests/.test(l)), r.lines.join('\n'));
+
+  // a checkout whose installs turbo does not record (a run by hand): its dependencies are never touched
+  const h = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a') } } });
+  let asked = 0;
+  Object.assign(h.ctx.deps, { depsPlan: () => { asked++; return [{ dir: '', action: 'install' }]; }, ensureDeps: () => assert.fail('no install by hand') });
+  assert.equal(await runStep(h.ctx, 'build'), 'done');
+  assert.equal(asked, 0);
+});
+
 test('a builder blocked for a file no unmerged slice lists: the slice takes it and is built again, once (B5 A/B)', async (t) => {
   const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') };
   const shared = { ...files('a'), 'src/shared.js': 'module.exports = 2;\n' };
@@ -757,29 +844,53 @@ const scopeRig = (t, ask = SCOPE_ASK) => loopRig(t, {
   script: { fixes: [{ ask, files: { 'src/a.js': 'module.exports = () => 2;\n', 'src/shared.js': 'module.exports = 1;\n' }, message: 'fix(05): the red test', result: 'fixed' }] },
 });
 
+// v0.11.0 (live run 2026-11-30): the owner's assistant answers for the owner; its «yes» is the same one decision
 test('a fixer that asked the owner during its round keeps its changes outside the slice: no second card', async (t) => {
   const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'] }) };
   const ask = SCOPE_ASK;
-  const r = await loopRig(t, {
-    plans,
-    config: { build: { max_builders: 1 } },
-    slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) }, '05-02': { files: files('b') } },
-    script: { fixes: [{ ask, files: { 'src/a.js': 'module.exports = () => 2;\n', 'src/shared.js': 'module.exports = 1;\n' }, message: 'fix(05): the red test', result: 'fixed' }] },
-  });
-  const asked = [];
-  every(t, () => {
-    const q = openCard(r.root);
-    if (!q) return false;
-    asked.push(q.question);
-    answer(r.root, q.id, 1);
-    return true;
-  });
-  assert.equal(await runStep(r.ctx, 'build'), 'done');
-  assert.deepEqual(asked, ['May I update the shared inventory test outside this slice?'], 'only the fixer\'s own question');
-  assert.equal(r.ctx.state.red, null);
-  assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n');
-  const log = fs.readFileSync(path.join(r.root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8');
-  assert.match(log, /the fixer changed files outside slice 05-01 \(src\/shared\.js\), as the owner allowed in ask-\d+: kept/);
+  for (const by of ['pane', 'agent']) {
+    const r = await loopRig(t, {
+      plans,
+      config: { build: { max_builders: 1 } },
+      slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) }, '05-02': { files: files('b') } },
+      script: { fixes: [{ ask, files: { 'src/a.js': 'module.exports = () => 2;\n', 'src/shared.js': 'module.exports = 1;\n' }, message: 'fix(05): the red test', result: 'fixed' }] },
+    });
+    const asked = [];
+    every(t, () => {
+      const q = openCard(r.root);
+      if (!q) return false;
+      asked.push(q.question);
+      answerQuestion({ root: r.root, phase: '5', id: q.id, option: 1, by, laneRunning: true });
+      return true;
+    });
+    assert.equal(await runStep(r.ctx, 'build'), 'done', by);
+    assert.deepEqual(asked, ['May I update the shared inventory test outside this slice?'], `${by}: only the fixer's own question`);
+    assert.equal(r.ctx.state.red, null, by);
+    assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n', by);
+    const log = fs.readFileSync(path.join(r.root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8');
+    const who = by === 'agent' ? "by the owner's assistant, not by the owner" : 'by the owner';
+    assert.ok(new RegExp(`the fixer changed files outside slice 05-01 \\(src/shared\\.js\\), as allowed in ask-\\d+ \\(${who}\\): kept`).test(log), `${by}: ${log}`);
+  }
+});
+
+// turbo's own answers never widen a fixer's scope: the guard's card follows, as for a «no»
+test('turbo\'s automatic answer or a standing rule choosing the allowing option allows nothing: the fix goes aside', async (t) => {
+  for (const by of ['auto', 'standing-rule']) {
+    const r = await scopeRig(t);
+    const asked = [];
+    every(t, () => {
+      const q = openCard(r.root);
+      if (!q) return false;
+      asked.push(q.question);
+      if (asked.length === 1) answerQuestion({ root: r.root, phase: '5', id: q.id, option: 1, by, laneRunning: true });
+      else answer(r.root, q.id, 3);
+      return asked.length >= 2;
+    });
+    assert.equal(await runStep(r.ctx, 'build'), 'stopped', by);
+    assert.equal(asked.length, 2, `${by}: the guard asked after the fixer's question`);
+    assert.deepEqual(r.ctx.state.red.scope, ['src/shared.js'], by);
+    assert.equal(fs.existsSync(path.join(r.root, 'src', 'shared.js')), false, `${by}: the fix is off the phase branch`);
+  }
 });
 
 // the side check of 2026-11-11: only the option that allows the change counts, and only for the files it names

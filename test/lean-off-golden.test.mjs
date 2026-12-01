@@ -33,8 +33,34 @@ const SINCE_STAGE5 = {
     // v0.8.1: the phase's name in single quotes (a ROADMAP name with `$`, a backtick or `"` broke the command)
     "--name '<phase_name from init phase-op>' --plans <the plan count>",
     '--name "<phase_name from init phase-op>" --plans <the plan count>',
+  ], [
+    // v0.11.0: the TDD RED evidence record goes where GSD's tdd.md says (GSD 1.22 #5879 names .gsd/tdd-evidence/)
+    "and that GSD's TDD RED evidence record goes where GSD's `references/tdd.md` says (`.gsd/tdd-evidence/` from GSD 1.22 on; only when it names no place, `.planning/turbo/run/tdd/` in the checkout).",
+    "and that GSD's TDD RED evidence record goes under `.planning/turbo/run/tdd/` in the checkout.",
+  ], [
+    // v0.11.0: the lane skips verify-work's deep-verify step (GSD 1.23 #3858; its browser is denied in a lane)
+    ' Of its verify:pre steps, skip the `deep-verify` step (on only when the project sets `workflow.deep_verify`, GSD 1.23 and later): its gsd-behavior-verifier drives a browser, which the lane guard denies, and turbo-uat has already run the browser checks on the loopback stand.',
+    '',
+  ], [
+    // v0.11.0: the prologue's own §5.5 only on a GSD core older than 1.21 (GSD 1.21 #5982)
+    '6. Validation strategy, on a GSD core older than 1.21 only (read `<gsd-core>/VERSION`; from 1.21 plan-phase runs its §5.5 itself even when research exists: skip this point): plan-phase',
+    '6. Validation strategy: plan-phase',
+  ], [
+    // v0.11.0: the context pause names its role on GSD 1.24 and later (#6796/#6798)
+    "run the `gsd-pause-work` skill (on a GSD core 1.24 or later, `<gsd-core>/VERSION`, with the argument `--role turbo-pN`: its pause files are then the lane's own, `HANDOFF.latest.turbo-pN.json` and `.continue-here.latest.turbo-pN.md`, never the project's `.continue-here.md`), run",
+    'run the `gsd-pause-work` skill, run',
+  ], [
+    'run `gsd-pause-work` (`--role turbo-pN` as above), `turbo-run state-sync N`',
+    'run `gsd-pause-work`, `turbo-run state-sync N`',
   ]],
 };
+// The same for the lane prompts (rule 7, the temporary-files rule), [now, stage-5's].
+const PROMPT_SINCE_STAGE5 = [[
+  // v0.11.0: as the turbo-phase pair above
+  "GSD's TDD RED evidence record goes where GSD's references/tdd.md says (from GSD 1.22 on: under .gsd/tdd-evidence/ at the root of the checkout you work in, a folder that ignores itself, and nowhere else); only when tdd.md names no place for it, under .planning/turbo/run/tdd/ in the checkout (git ignores that folder);",
+  "GSD's TDD RED evidence record, which its classifier reads only from inside the project, goes under .planning/turbo/run/tdd/ in the checkout (git ignores that folder);",
+]];
+const promptText = (opts) => PROMPT_SINCE_STAGE5.reduce((s, [now, was]) => s.split(now).join(was), laneSystemPrompt(opts));
 const skill = (name) => {
   let text = stripLean(fs.readFileSync(`skills/${name}/SKILL.md`, 'utf8'));
   for (const [now, was] of SINCE_STAGE5[name] ?? []) {
@@ -43,7 +69,7 @@ const skill = (name) => {
   }
   return sha256(text);
 };
-const prompts = (extra) => Object.fromEntries(Object.entries(PROMPTS).map(([k, v]) => [k, sha256(laneSystemPrompt({ ...v, ...extra }))]));
+const prompts = (extra) => Object.fromEntries(Object.entries(PROMPTS).map(([k, v]) => [k, sha256(promptText({ ...v, ...extra }))]));
 const current = () => ({ turboPhase: skill('turbo-phase'), turboPrep: skill('turbo-prep'), lanePrompts: prompts({}), prologue: prologueJobs(P), fanout: fanoutJobs(F) });
 
 test('lean-off golden: the skills without their Lean text, the lane prompts and the job lists are stage-5 byte for byte', () => {

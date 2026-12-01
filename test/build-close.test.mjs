@@ -95,6 +95,12 @@ test('uat: nothing to check by hand when verification passed', async (t) => {
   setStep(old.ctx.state, 'verify', { state: 'done', accepted: 'ask-1', acceptedOn: createHash('sha256').update(verification('gaps_found')).digest('hex') });
   assert.equal(await runStep(old.ctx, 'uat'), 'skipped');
   assert.match(old.ctx.state.steps.uat.why, /^verification gaps accepted on its card \(0 goal\(s\) stay open/);
+  // v0.11.2: a report written again with the accepted gaps in new words holds here too
+  const said = (words) => `---\nphase: 05-demo\nstatus: gaps_found\nscore: ${words}\ngaps:\n  - truth: "the release is live on the server"\n    status: failed\n    reason: "${words}"\n---\n\n# Verification\n`;
+  const again = await closeRig(t, { setup: (x) => { x.write(`${REL}/05-VERIFICATION.md`, said('second run')); x.commit('docs: v'); } });
+  setStep(again.ctx.state, 'verify', { state: 'done', accepted: 'ask-1', acceptedBy: 'pane', acceptedOn: createHash('sha256').update(said('first run')).digest('hex'), acceptedGaps: [{ status: 'failed', truth: 'the release is live on the server' }] });
+  assert.equal(await runStep(again.ctx, 'uat'), 'skipped');
+  assert.match(again.ctx.state.steps.uat.why, /^verification gaps accepted by the owner \(1 goal\(s\) stay open/);
 });
 
 test('uat: human_needed runs turbo-uat and the uat commands in the skill\'s order', async (t) => {
@@ -431,6 +437,63 @@ test('close in a slot: a stale report the verifier writes human_needed again is 
   };
   const b = await slotRig(t, { gsd: gsd2 });
   await assert.rejects(runStep(b.ctx, 'close'), /verification human_needed after taking in the main branch/);
+});
+
+// v0.11.2 (live run 2026-12-01): the owner accepted one open goal (a live step); the verifier run again after the close
+// took in the main branch wrote the same one gap in new words and a new timestamp; the acceptance was the old report's
+// byte digest, so the phase failed at close. The acceptance covers the accepted gaps now, not the report's bytes.
+const gapReport = (gaps, words) => ['---', 'phase: 05-demo', `verified: ${words}`, 'status: gaps_found', `score: ${words}`, 'gaps:',
+  ...gaps.flatMap((g) => [`  - truth: "${g}"`, '    status: failed', `    reason: "${words}"`]), '---', '', `# Verification (${words})`, ''].join('\n');
+const sha = (text) => createHash('sha256').update(text).digest('hex');
+// A slot whose report the owner accepted at the verify card; the close finds it stale and the verifier writes `now`.
+// accepted: the report the Go on was given on; record: the verify step's record (an older turbo's has no acceptedGaps)
+async function acceptedClose(t, { accepted, now, record }) {
+  const holder = {};
+  let reads = 0;
+  const gsd = (args) => {
+    if (args[0] === 'init') return { phase_name: 'Demo Feature', padded_phase: '05' };
+    if (args[0] === 'verification') return { status: reads++ === 0 ? 'stale' : 'gaps_found' };
+    if (args[0] === 'commit' && holder.p.inSlot('status', '--porcelain')) {
+      holder.p.commitSlot(String(args[1]));
+      return '{"committed":true}';
+    }
+    return '{"committed":false,"reason":"nothing_to_commit"}';
+  };
+  const a = await slotRig(t, { gsd, script: { verifications: [{ path: `${REL}/05-VERIFICATION.md`, text: now }] } });
+  holder.p = a.p;
+  a.p.writeSlot(`${REL}/05-VERIFICATION.md`, accepted);
+  a.p.commitSlot('docs(phase-5): verification');
+  setStep(a.ctx.state, 'verify', { state: 'done', status: 'gaps_found', accepted: 'ask-1', acceptedBy: 'pane', ...record });
+  a.ctx.save();
+  return a;
+}
+
+test('close: the verifier run again writes the accepted gaps in new words: covered; a new gap is not', async (t) => {
+  const one = gapReport(['the release is live on the server'], 'first run');
+  const two = gapReport(['the release is live on the server', 'the keys are rotated'], 'first run');
+  const failed = (...truths) => truths.map((truth) => ({ status: 'failed', truth }));
+  const closes = async (o) => {
+    const a = await acceptedClose(t, o);
+    const out = await runStep(a.ctx, 'close').catch((err) => err.message);
+    return out === 'done' ? readLaneStatus(a.p.root, '5').status : out;
+  };
+  const NOT = 'verification gaps_found after taking in the main branch';
+  // the same gap, the prose and the score written anew
+  assert.equal(await closes({ accepted: one, now: gapReport(['the release is live on the server'], 'second run'), record: { acceptedOn: sha(one), acceptedGaps: failed('the release is live on the server') } }), 'ready');
+  // fewer gaps than were accepted
+  assert.equal(await closes({ accepted: two, now: gapReport(['the keys are rotated'], 'second run'), record: { acceptedOn: sha(two), acceptedGaps: failed('the release is live on the server', 'the keys are rotated') } }), 'ready');
+  // a gap the owner never saw
+  assert.equal(await closes({ accepted: one, now: gapReport(['the release is live on the server', 'the keys are rotated'], 'second run'), record: { acceptedOn: sha(one), acceptedGaps: failed('the release is live on the server') } }), NOT);
+  // the same truth with another status is another gap
+  assert.equal(await closes({ accepted: one, now: gapReport(['the release is live on the server'], 'second run').replace('status: failed', 'status: partial'), record: { acceptedOn: sha(one), acceptedGaps: failed('the release is live on the server') } }), NOT);
+  // a report whose gaps cannot be read, or one that lists none, is covered only as the bytes accepted
+  assert.equal(await closes({ accepted: one, now: gapReport(['the release is live on the server'], 'second run').replace('  - truth: "the release', '  - truth: "the release\n    is'), record: { acceptedOn: sha(one), acceptedGaps: failed('the release is live on the server') } }), NOT);
+  assert.equal(await closes({ accepted: one, now: verification('gaps_found'), record: { acceptedOn: sha(one), acceptedGaps: failed('the release is live on the server') } }), NOT);
+  // a state v0.11.1 saved (the digest alone): the accepted report is found in the branch's history by its digest
+  assert.equal(await closes({ accepted: one, now: gapReport(['the release is live on the server'], 'second run'), record: { acceptedOn: sha(one) } }), 'ready');
+  assert.equal(await closes({ accepted: one, now: gapReport(['the release is live on the server', 'the keys are rotated'], 'second run'), record: { acceptedOn: sha(one) } }), NOT);
+  // a digest no committed report has: as before, the bytes alone
+  assert.equal(await closes({ accepted: one, now: gapReport(['the release is live on the server'], 'second run'), record: { acceptedOn: sha('another report') } }), NOT);
 });
 
 // v0.8.1 (live runs 2026-11-12/13): the lane's own STATE.md writes pushed the file over the project's size test; the

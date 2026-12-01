@@ -918,17 +918,30 @@ const flaky = (marker) => `const test = require('node:test');\nconst assert = re
 
 test('another red after the fix gets one run more before any card: green then, the build goes on with no card', async (t) => {
   const marker = path.join(tmpDir('turbo-flaky-'), 'ran').replace(/\\/g, '/');
-  const r = await loopRig(t, {
+  const rig = (config) => loopRig(t, {
     plans: { '05-01': plan('05-01', 'a') },
+    config,
     slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) } },
     script: { fixes: [{ files: { 'src/a.js': 'module.exports = () => 2;\n', 'test/a.test.js': flaky(marker) }, message: 'fix(05): the red test', result: 'fixed' }] },
   });
+  // the classic rule, as it is without the flake rerun (v0.12.0, build.flake_rerun)
+  const r = await rig({ build: { flake_rerun: false } });
   assert.equal(await runStep(r.ctx, 'build'), 'done');
   assert.deepEqual(readQuestions(r.root, '5'), []);
   const log = read(r, '.planning/turbo/logs/supervisor.log');
   assert.match(log, /the red after the fix is another one \(.*other.*\); the 1 from before are green: one run more before the owner is asked/);
   assert.match(log, /the run after it is green: that red was not the code's/);
   assert.equal(r.a.acts().filter((x) => x.role === 'fixer').length, 1);
+  // v0.12.0: with the flake rerun the retest's red test runs again alone first: green there, the retest is green
+  fs.rmSync(marker, { force: true });
+  const b = await rig({});
+  assert.equal(await runStep(b.ctx, 'build'), 'done');
+  assert.deepEqual(readQuestions(b.root, '5'), []);
+  const blog = read(b, '.planning/turbo/logs/supervisor.log');
+  assert.match(blog, /flake: 1 red test passes when run again alone \(test\/a\.test\.js > other\)\n.*the retest is green\n/);
+  assert.doesNotMatch(blog, /one run more before the owner is asked/);
+  assert.deepEqual(b.ctx.state.flakes.map((f) => [f.after, f.run, f.tests]), [['05-01', 'retest', ['test/a.test.js > other']]]);
+  assert.equal(b.a.acts().filter((x) => x.role === 'fixer').length, 1);
 });
 
 test('another red after the fix that stays red: one run more, then a card that says it is another red; the next fixer gets the red of now', async (t) => {
@@ -1040,4 +1053,45 @@ test('the owner keeps a fix that went outside the slice after the branch moved: 
   assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n');
   assert.match(read(r, '.planning/turbo/logs/supervisor.log'), /the owner keeps the fix of the tests after 05-01: its commits are back from turbo-salvage\/fix-05-01-/);
   assert.equal(r.a.acts().filter((x) => x.role === 'fixer').length, 1, 'no second fixer');
+});
+
+// v0.12.0 (the flake rerun; live run 2026-12-01, 38.2: a «bad port» red took a fixer round that changed nothing): a
+// test that fails on its first run only.
+const flakySpec = (flag) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('a', () => {\n  if (!fs.existsSync(${JSON.stringify(flag)})) {\n    fs.writeFileSync(${JSON.stringify(flag)}, '');\n    assert.fail('a port was taken');\n  }\n  assert.equal(require('../src/a.js')(), 1);\n});\n`;
+
+test('v0.12.0: red tests that pass when run again alone are a flake: logged, recorded, the merge green, no fixer', async (t) => {
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': flakySpec(flag) } } } });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(fixerActs(r), 0);
+  assert.deepEqual([r.ctx.state.slices['05-01'].state, r.ctx.state.slices['05-01'].tests], ['merged', 'green']);
+  assert.equal(r.ctx.state.flakes.length, 1);
+  const [f] = r.ctx.state.flakes;
+  assert.deepEqual([f.after, f.run, f.tests], ['05-01', 'merge', ['test/a.test.js > a']]);
+  assert.match(f.log, /tests-[0-9a-f]{7}\.log$/);
+  assert.match(f.rerun, /tests-rerun-\d+\.log$/);
+  assert.ok(r.lines.some((l) => l.endsWith('build: flake: 1 red test passes when run again alone (test/a.test.js > a)')), r.lines.join('\n'));
+});
+
+test('v0.12.0: the flake rerun off (build.flake_rerun: false), or a red that stays red alone: the fixer as before', async (t) => {
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const off = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    config: { build: { flake_rerun: false } },
+    slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': flakySpec(flag) } } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+  });
+  assert.equal(await runStep(off.ctx, 'build'), 'done');
+  assert.equal(fixerActs(off), 1);
+  assert.equal(off.ctx.state.flakes ?? null, null);
+  assert.equal(fs.readdirSync(path.join(off.ctx.runDir, 'build-p5')).some((x) => x.startsWith('tests-rerun-')), false);
+  const red = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) } },
+    script: { fixes: [{ files: src('a', 2), message: 'fix(05): the red test', result: 'fixed' }] },
+  });
+  assert.equal(await runStep(red.ctx, 'build'), 'done');
+  assert.equal(fixerActs(red), 1);
+  assert.equal(red.ctx.state.flakes ?? null, null);
+  assert.ok(red.lines.some((l) => l.endsWith('build: the 1 red test after 05-01 stays red when run again alone')), red.lines.join('\n'));
 });

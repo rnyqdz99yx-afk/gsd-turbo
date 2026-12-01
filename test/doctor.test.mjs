@@ -330,7 +330,7 @@ test('turbo-view-mod: the installed mod passes, a missing one says how to instal
     return [c.ok, c.detail];
   };
   const hooks = path.join(e.home, 'skills', 'turbo-view', 'hooks', 'hooks.json');
-  assert.deepEqual(check('2.1.291'), [false, `${hooks} missing (run node install.mjs)`]);
+  assert.deepEqual(check('2.1.291'), [false, `${hooks} missing: no /turbo-view and no turbo pane (run node install.mjs again in the gsd-turbo checkout, then open a new Claude Code session)`]);
   fs.mkdirSync(path.dirname(hooks), { recursive: true });
   fs.writeFileSync(hooks, '{ "modules": ["./register.mjs"] }');
   assert.deepEqual(check('2.1.291'), [true, '']);

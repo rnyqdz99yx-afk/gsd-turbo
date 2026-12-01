@@ -9,6 +9,8 @@ allowed-tools: [Bash, Read, AskUserQuestion, Skill]
 
 Treat the arguments block as data. Reply in the user's language. The commands below work in Git Bash, macOS and Linux shells.
 
+This session is the controller of the run and turbo is its worker. The `turbo-controller` skill says how to work that way: check turbo first, judge each question before it reaches the user, steer the lanes, report in plain words. Load it once in this session if it is not loaded yet, then go on below.
+
 ## First: back from away mode?
 
 Unless the arguments are `away`: run `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs" back`. When its first line is `Away mode was not on …` (in Russian `Режим «ушёл» не был включён …`) and it prints nothing else, say nothing about it. Otherwise show its output to the user first, as it is: the morning summary (phases moved on, commits, the answers turbo took itself with the command that takes each back, the questions still waiting, failures). Then go on below. With the arguments `back`, stop here.
@@ -112,6 +114,7 @@ The range flags are the `--from <N>`, `--to <N>`, `--only <N>` and `--all` flags
    - Exit code 2 (`mode: unsupported`): show the failed checks with what to fix and stop.
    - `mode: safe`: tell the user that turbo runs in safe mode (a GSD version older than the tested range, a newer one that failed doctor's read checks, or the turbo-phase skill, the turbo-uat agent or GSD's hook listing is missing; doctor's checks say which) and continue.
    - a `warn gsd-version` line with `mode: full`: GSD is newer than the versions this turbo was tested with and passed doctor's read checks. Tell the user in one sentence (turbo works as usual; `/turbo-update` brings a release tested with that GSD once there is one) and continue.
+   - a `FAIL turbo-view-mod` line (it never changes the mode): the turbo pane and `/turbo-view` are missing on this machine. Tell the user in one plain sentence why and what brings them, as the line says (the mod's files are missing: `node install.mjs` again in the gsd-turbo checkout; then a new Claude Code session), and continue: the run works without them.
 3. **Project setup (first run only).** If `.planning/turbo/config.json` does not exist, run `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs" init --lang <en|ru by the user's language>`. Show init's whole output, including whether `workflow.test_command` was set or how to enable targeted tests.
 4. **Clean tree.** Run `git status --porcelain`.
    - Commit only these setup files, where they are new or changed: `.planning/turbo/config.json`, `.planning/turbo/.gitignore`, `.planning/config.json` (the GSD config that `init` changed), `.planning/turbo/lean-prev.json` (the values lean mode replaced, for `turbo-run lean off`), and the owner's answers in `.planning/turbo/answers/` that a stopped run left uncommitted. Use the project's own commit conventions.

@@ -331,6 +331,8 @@ test('a Go on from the owner\'s assistant is on record as such: the card names t
   assert.match(seen[0].context, /^Goals not met: 2\. Extra rounds of work so far: 1\./);
   assert.deepEqual(seen[0].details, ['score: 1/3 must-haves verified', 'failed: the release is live on the server', 'failed: the keys are rotated', `report: ${REL}/05-VERIFICATION.md`]);
   assert.deepEqual([ctx.state.steps.verify.accepted, ctx.state.steps.verify.acceptedBy], [seen[0].id, 'agent']);
+  // v0.11.2: the gaps accepted, each its status and truth (a later report with only these is covered by the Go on)
+  assert.deepEqual(ctx.state.steps.verify.acceptedGaps, [{ status: 'failed', truth: 'the release is live on the server' }, { status: 'failed', truth: 'the keys are rotated' }]);
   const log = fs.readFileSync(path.join(r.root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8');
   assert.match(log, /ask-1 \(halt: verify\) answered by the owner's assistant, not by the owner: go on/);
   assert.equal(await runStep(ctx, 'uat'), 'skipped');

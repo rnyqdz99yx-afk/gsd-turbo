@@ -1594,8 +1594,15 @@ async function main() {
     case 'test-changed': {
       const { runTestChanged } = await import('../lib/test-changed.mjs');
       const m = args.indexOf('--merge');
+      // v0.12.0: --only <test file>, once per file (the build path's flake rerun)
+      const only = [];
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] !== '--only') continue;
+        if (!args[i + 1] || args[i + 1].startsWith('--') || m >= 0) die('usage: turbo-run test-changed [--only <test file>]...', 2);
+        only.push(args[i + 1]);
+      }
       if (m >= 0 && (!args[m + 1] || args[m + 1].startsWith('--'))) die('usage: turbo-run test-changed [--merge <sha>]', 2);
-      return runTestChanged({ root: root || process.cwd(), merge: m >= 0 ? args[m + 1] : null });
+      return runTestChanged({ root: root || process.cwd(), merge: m >= 0 ? args[m + 1] : null, only: only.length ? only : null });
     }
     default:
       die(USAGE);

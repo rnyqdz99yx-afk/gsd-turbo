@@ -38,7 +38,7 @@ import { ANSWERS_IGNORE_REL, answersRel, deliveryState, readQuestions } from '..
 import { commitAnswerPaths } from '../lib/answers.mjs';
 import { attendFile, attendGates, attendedPhases, sweepLateLanes, clearResumeRequest, handBack, openPlans, releaseStops, requestResume, resumeRequests, writeAttend } from '../lib/attend.mjs';
 import { runLanesCommand } from '../lib/cli-lanes.mjs';
-import { listSlots, maxLanes, prepareSlot, releaseSlot, setupSlots, slotForPhase, slotPath, slotPaths, slotsDir } from '../lib/slots.mjs';
+import { listSlots, maxLanes, prepareSlot, releasePhaseDone, releaseSlot, setupSlots, slotForPhase, slotPath, slotPaths, slotsDir } from '../lib/slots.mjs';
 import { clearInstallFailures, failedInstallFor, installState, launchInstall, stopInstalls } from '../lib/slot-install.mjs';
 import { runInstallHost } from '../lib/install-host.mjs';
 import { trustLine, trustState } from '../lib/trust.mjs';
@@ -374,6 +374,10 @@ function printLanes(sup, { root = null, attended, questions, lang, resumes = [],
     else if (!l.sessionId) out('  launch pending');
     else out(`  watch: claude attach ${l.sessionId}`);
   }
+  // Seen live 2026-12-02: a slot the supervisor refused at its last preparation (supervisor.json slotRefused): why fewer lanes run
+  for (const [k, r] of Object.entries(sup.slotRefused && typeof sup.slotRefused === 'object' ? sup.slotRefused : {})) {
+    out(`slot ${k} not used (refused at ${r?.at || '-'}): ${String(r?.why ?? '').replace(/\s+/g, ' ').slice(0, 400)}`);
+  }
 }
 
 // spec §8 (S4): the phases the owner runs in their own session; while any is marked, no lane runs.
@@ -479,6 +483,22 @@ async function makeCtx(root, mode = 'safe') {
 
 // The supervisor's view of L0's slots (Contracts: ctx.deps.slots). free: the first free slot Claude Code trusts,
 // leaving out the ones the supervisor skips for a while (D10).
+// lane-status N done by hand: the slot of phase N released (lib/slots.mjs releasePhaseDone) unless a lane of the
+// supervisor names the phase, or supervisor.json cannot be read (a lane may hide in it). -> { k, outcome }, null
+// (nothing released), or { error } (never fails the command: the record is written).
+function releaseClosedSlot(root, id) {
+  try {
+    const control = stateRoot(root);
+    const config = loadConfig(control);
+    if (lanesSettings(config.lanes).mode !== 'slots') return null;
+    const { sup, damaged } = readSupervisor(control);
+    if (damaged || supervisorLanes(sup).some((l) => l.job === 'phase' && l.phase === id)) return null;
+    return releasePhaseDone(control, id, { config });
+  } catch (e) {
+    return { error: String(e?.message ?? e).split(/\r?\n/)[0] };
+  }
+}
+
 function slotDeps(root, config) {
   const trusted = (slot) => trustState(slot.path) === 'trusted';
   return {
@@ -492,6 +512,8 @@ function slotDeps(root, config) {
     }),
     installState: (k) => installState(slotPath(root, config, k)),
     release: (k, outcome) => releaseSlot(root, k, { outcome, config }),
+    // the slot of a phase finished outside turbo (lib/slots.mjs releasePhaseDone)
+    releaseDone: (phase) => releasePhaseDone(root, phase, { config }),
     forJob: (phase, kind) => slotForPhase(root, config, phase, { kind }),
   };
 }
@@ -1474,7 +1496,17 @@ async function main() {
           fs.appendFileSync(path.join(logsDir(root), 'supervisor.log'), `${new Date().toISOString()} phase ${id}: its lane record was set to ${status} by hand, outside turbo${flag(args, '--reason') ? ` (${String(flag(args, '--reason')).replace(/\s+/g, ' ').slice(0, 300)})` : ''}\n`);
         } catch { /* the record is written; the log line is only a trace */ }
       }
-      const closed = byHand && status === 'done' ? ' (closed outside turbo: the supervisor frees its lane at its next check, once GSD marks the phase complete)' : '';
+      // Seen live 2026-12-02: a phase closed by hand kept its slot's job active for good when no lane of the
+      // supervisor held it (outside its range): its slot is released here. A lane the supervisor holds is its own to
+      // end (closedOutside, once its turn has ended); a lane's own record releases nothing (its session may still run).
+      const freed = byHand && status === 'done' ? releaseClosedSlot(root, id) : null;
+      if (freed?.error) process.stderr.write(`warn: the slot of phase ${id} was not released: ${freed.error}\n`);
+      else if (freed) {
+        try {
+          fs.appendFileSync(path.join(logsDir(root), 'supervisor.log'), `${new Date().toISOString()} phase ${id}: slot ${freed.k} released (${freed.outcome}): closed outside turbo\n`);
+        } catch { /* the slot is released; the log line is only a trace */ }
+      }
+      const closed = !(byHand && status === 'done') ? '' : freed && !freed.error ? ` (closed outside turbo; slot ${freed.k} released, outcome ${freed.outcome})` : ' (closed outside turbo: the supervisor frees its lane at its next check, once GSD marks the phase complete)';
       out(status === 'ready' ? `lane ${id}: ready (base ${fields.base.slice(0, 12)}, head ${fields.head.slice(0, 12)}); the supervisor merges it into main` : `lane ${id}: ${status}${closed}`);
       // v0.3.3 (D8): a stop for the owner reaches them as a question card only through turbo-run ask
       if (status === 'needs-owner' && !deliveryState(root, id).waiting.length) process.stderr.write(`hint: no owner question waits for phase ${id}, so the owner gets only this reason: ask with turbo-run ask ${id} --question <plain words> --option <label>|<description> (2 to 4) --recommended <n>, or --action <the owner's one step>\n`);

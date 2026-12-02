@@ -348,7 +348,17 @@ function printStatus(sup, running, { root = null, rangeLine = true, attended = [
     const held = attended.map((a) => a.phase).join(', ');
     const next = held ? `held: phase ${held} attended in the owner's session; no lane runs until turbo-run attend <phase> --done` : `watch: claude attach ${sup.lane.sessionId}`;
     out(`lane: phase ${sup.lane.phase} · session ${sup.lane.sessionId} · restarts ${sup.lane.restarts} · mode ${sup.lane.mode || 'safe'} · since ${sup.lane.launchedAt}\n  ${next}`);
+    const limit = limitLine(sup.lane);
+    if (limit) out(limit);
   }
+}
+
+// #8: a lane whose session waits for the account's usage limit to reset (lib/supervisor.mjs limitStep): the reset as
+// Claude Code named it and when the supervisor resumes the session; null when it does not wait.
+function limitLine(lane) {
+  const lim = lane?.limit;
+  if (!lim || typeof lim !== 'object' || !lane.sessionId || lim.id !== lane.sessionId || !(Date.parse(lim.until) > Date.now())) return null;
+  return `  waits for the account's usage limit to reset (resets ${lim.resets || 'at a time it did not name'}): the supervisor resumes session ${lane.sessionId} after ${lim.until}`;
 }
 
 // spec §8 (D16): the summary line, then one block per lane: what it runs, where, and what to do next.
@@ -365,6 +375,8 @@ function printLanes(sup, { root = null, attended, questions, lang, resumes = [],
       continue;
     }
     out(`lane ${l.key}: ${laneLabel(l)} · slot ${l.slot} ${l.slotPath} · session ${l.sessionId || 'none yet'} · restarts ${l.restarts ?? 0} · since ${l.launchedAt || '-'}`);
+    const limit = limitLine(l);
+    if (limit) out(limit);
     // F5: a resume handed to the running supervisor that it has not taken yet
     if (l.job === 'phase' && asked.has(l.phase)) out(`  resume asked: ${running ? 'the running supervisor relaunches it at its next check' : 'taken when the supervisor starts (turbo-run start)'}`);
     else if (l.job === 'phase' && held.has(l.phase)) out(`  attended in the owner's session: cd "${l.slotPath}" && claude (hand it back: turbo-run attend ${l.phase} --done)`);

@@ -1481,6 +1481,20 @@ test('status in slots mode: the summary line and one block per lane, in the owne
   assert.match(run(['status'], ru.p.root, ru.env), /^полосы: 3 · вопросы: 0 · следующая: фаза 6 ждёт фазу 4$/m);
 });
 
+// #8: status showed a prep lane the weekly limit stopped as running, with no limit note
+test('#8: status names a lane that waits for the account\'s usage limit to reset, with the reset and the time it goes on', (t) => {
+  const { p, env } = slotsProject(t);
+  const sup = readSup(p.root);
+  const until = new Date(Date.now() + 3 * 3600000).toISOString();
+  sup.lanes['prep-6'].limit = { id: 'abc333', waits: 1, resets: 'Dec 5, 5am (Asia/Bangkok)', until, at: ago(1) };
+  writeSup(p.root, sup);
+  const text = run(['status'], p.root, env);
+  assert.ok(text.includes(`  waits for the account's usage limit to reset (resets Dec 5, 5am (Asia/Bangkok)): the supervisor resumes session abc333 after ${until}`), text);
+  sup.lanes['prep-6'].limit.until = ago(1);
+  writeSup(p.root, sup);
+  assert.doesNotMatch(run(['status'], p.root, env), /waits for the account's usage limit/);
+});
+
 // Seen live 2026-12-02: a free-looking slot refused for salvage branches main lacks was named only in the log; the
 // owner saw fewer lanes run and no reason.
 test('status in slots mode names a slot the supervisor refused, with why, so the owner sees why fewer lanes run', (t) => {

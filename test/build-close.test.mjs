@@ -16,7 +16,8 @@ import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { mergeFile } from '../lib/merge.mjs';
 import { appendInbox, formatInboxMessage } from '../lib/inbox.mjs';
 import { recordSessionUsage } from '../lib/cost.mjs';
-import { integrateMain, holdFile } from '../lib/integrate.mjs';
+import { IntegrateRefused, integrateMain, holdFile } from '../lib/integrate.mjs';
+import { writeOwnerStop } from '../lib/autostart.mjs';
 import { slotGit } from '../lib/slots.mjs';
 import { gsdCoreDir, logsDir, runDir } from '../lib/paths.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
@@ -393,6 +394,41 @@ test('close in a slot: integrate, full tests, verification, then ready', async (
     assert.equal(readLaneStatus(e.p.root, '5').status, 'ready', kind);
     if (kind === 'ci-red') assert.ok(e.turbo.args().some((x) => x[0] === 'test-changed'));
   }
+});
+
+// Issue #6: a refused integrate ended the build with an unexpected error, and the supervisor relaunched it into the
+// same refusal until its restarts ran out. Now the owner's card, the refusal in its details; a relaunch waits on that
+// card before it integrates again; Try again integrates once more.
+test('close in a slot: a refused integrate asks the owner instead of failing the build; a relaunch waits on the same card', async (t) => {
+  const REFUSAL = 'uncommitted changes: src/a.js; commit or discard them first';
+  let refusals = 0;
+  const openAtRetry = [];
+  const holder = {};
+  const refusedOnce = (root, phase) => {
+    if (!refusals++) throw new IntegrateRefused(REFUSAL);
+    openAtRetry.push(readQuestions(root, phase).some((x) => x.state === 'open'));
+    return integrateMain(root, phase, { git: holder.git });
+  };
+  const a = await slotRig(t, { integrate: refusedOnce });
+  holder.git = a.git;
+  for (const s of BUILD_STEPS.slice(0, -1)) setStep(a.ctx.state, s, { state: 'done' });
+  a.ctx.state.step = 'close';
+  a.ctx.save();
+  // the owner's stop while the card waits: the build pauses, the card stays open
+  a.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) writeOwnerStop(a.ctx.control);
+  };
+  assert.equal(await runStep(a.ctx, 'close'), 'paused');
+  const [q] = readQuestions(a.p.slot, '5');
+  assert.equal(q.question, 'Phase 5: taking in the main branch was refused: the phase\'s working folder is not as the merge needs it. What should the build do?');
+  assert.ok(q.details.includes(`refused: ${REFUSAL}`), q.details.join(' | '));
+  assert.deepEqual(q.options.map((o) => o.label), ['Try again', 'Stop here']);
+  a.ctx.release();
+  const seen = answerNext(t, a.p.slot, '5', 1);
+  const out = await runBuild({ root: a.p.slot, phase: '5', resume: true, deps: { ...a.ctx.deps, checkpoint: () => {} } });
+  assert.equal(out.outcome, 'closed');
+  assert.deepEqual([seen.map((x) => x.id), refusals, openAtRetry], [[q.id], 2, [false]], 'one card; the relaunch integrated only after its answer');
+  assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
 });
 
 // v0.8.1 (live run 2026-11-12, phase 36, twice): a report that waits only on UAT which already passes GSD's predicate

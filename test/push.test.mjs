@@ -677,6 +677,32 @@ test('no CI run within 5 minutes counts as no CI; a failing gh keeps waiting and
   assert.equal(failing.notes[0].vars.error, '; last gh error: gh run list failed: HTTP 502: Bad Gateway');
 });
 
+test('a run GitHub\'s commit filter does not list yet is found among the newest runs by its headSha: never no CI while a listing shows a run for the commit', async () => {
+  // seen live: the push run of a merge commit finished, and gh run list --commit still listed nothing 25 minutes later,
+  // while the plain listing showed it
+  const root = project();
+  pendingRecord(root);
+  const other = { ...runRow(4, 'CI', 'completed', 'failure'), headSha: 'e'.repeat(40) };
+  const { gh, calls } = ghScript((args) => (args.includes('--commit') ? [] : [{ ...runRow(9, 'CI', 'completed', 'success'), headSha: SHA }, other]));
+  const { ctx, notes } = ciCtx(root, gh);
+  await pushTick(ctx, later(6));
+  assert.deepEqual(calls, [
+    ['run', 'list', '--commit', SHA, '--json', 'databaseId,name,status,conclusion', '-R', 'acme/app'],
+    ['run', 'list', '--limit', '100', '--json', 'databaseId,name,status,conclusion,headSha', '-R', 'acme/app'],
+  ]);
+  const ci = readJson(recordFile(root, '3')).lastPush.ci;
+  assert.deepEqual([ci.state, ci.runs], ['green', [{ id: 9, name: 'CI', status: 'completed', conclusion: 'success' }]]);
+  assert.deepEqual([notes, readInbox(root, '3')], [[], []], 'the red run of another commit is not this one\'s');
+  // only other commits' runs listed (a path filter: no workflow for this commit): still no CI after 5 minutes
+  const root2 = project();
+  pendingRecord(root2);
+  const none = ciCtx(root2, ghScript((args) => (args.includes('--commit') ? [] : [other])).gh);
+  await pushTick(none.ctx, later(4));
+  assert.equal(readJson(recordFile(root2, '3')).lastPush.ci.state, 'pending');
+  await pushTick(none.ctx, later(5));
+  assert.deepEqual([readJson(recordFile(root2, '3')).lastPush.ci.state, none.notes], ['none', []]);
+});
+
 test('CI is checked before new requests: an older push\'s red result still reaches the inbox, then the new push supersedes other watches', async () => {
   const r = pushRepo();
   const old = r.commit('src/a.mjs', 'export const a = 1;\n');

@@ -229,6 +229,18 @@ test('the slice card: the slice, its reason, its Blocked lines and its own numbe
 });
 
 // v0.10.2 item 3: a leftover folder that Windows still held stopped the slice; the card names it in plain words
+// issue #6: a refused integrate is the owner's card, the refusal in its details and no path in what the owner reads
+test('the integrate card for a refusal: its own sentence, plain context, the refusal in the details', () => {
+  const refused = 'uncommitted changes: .planning/phases/05-demo/05-UAT.md; commit or discard them first';
+  for (const lang of ['en', 'ru']) {
+    const h = haltQuestion('integrate', { phase: '5', lang, facts: { variant: 'refused', refused } });
+    assert.match(h.question, lang === 'en' ? /^Phase 5: taking in the main branch was refused/ : /^Фаза 5: слияние с основной веткой отклонено/);
+    assert.deepEqual([h.details, h.options.length], [[`refused: ${refused}`], 2]);
+    const q = laneQuestion({ ...h, phase: '5', id: 'ask-1', lang, planIds: ['05-01'] });
+    assert.equal(q.context, h.context);
+  }
+});
+
 test('the slice card names a working folder that could not be deleted yet', () => {
   for (const lang of ['en', 'ru']) {
     const h = haltQuestion('slice', { phase: '5', lang, facts: { slice: '05-03', reason: 'the builder wrote status: blocked', tries: 1, leftover: '/w/app.turbo/b/05-03' } });

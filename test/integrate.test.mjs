@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PHASE_DIR, finishPhase, laneProject } from './helpers/lane-merge.mjs';
-import { IntegrateRefused, SHARED_PLANNING, holdFile, integrateFile, integrateMain } from '../lib/integrate.mjs';
+import { IntegrateRefused, SHARED_PLANNING, holdFile, integrateFile, integrateMain, readyRecord } from '../lib/integrate.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { readJson } from '../lib/fsx.mjs';
 
@@ -74,6 +74,61 @@ test('refusals change nothing: not this phase, uncommitted changes, a merge turb
   try { p.inSlot('merge', '--no-ff', '--no-commit', 'origin/main'); } catch { /* a conflict: the merge stays in progress */ }
   refused('3', /a merge of [0-9a-f]{12} is in progress that turbo-run integrate did not start: finish it or abort it \(git merge --abort\) first/);
   assert.equal(read(p.slot, `${PHASE_DIR}/03-01-PLAN.md`).startsWith('---'), true);
+});
+
+// Issue #6 (Windows, core.autocrlf=true, a build lane at close): the slot held the phase's UAT file rewritten in line
+// endings only and GSD's state.json with the build's begin step still in it. Nobody's work, yet integrate refused at
+// every relaunch. The test repositories have no core.autocrlf: the CRLF bytes are written by hand.
+const UAT = `${PHASE_DIR}/03-UAT.md`;
+const STATE_JSON = '.planning/state.json';
+const STATE_COMMITTED = '{\n  "phase": "3"\n}\n';
+const STATE_REWRITTEN = '{\n  "phase": "3",\n  "next_command": "/gsd-verify-work 3"\n}\n';
+const bookkeepingProject = () => {
+  const p = laneProject({ files: { [STATE_JSON]: STATE_COMMITTED, [UAT]: '# UAT\n\nresult: pass\n' } });
+  finishPhase(p);
+  assert.equal(p.inSlot('ls-files', '--', STATE_JSON), STATE_JSON, 'the project tracks state.json');
+  return p;
+};
+
+test('issue #6: GSD\'s state.json and a file that differs only in line endings are put back; integrate and ready go on', () => {
+  const p = bookkeepingProject();
+  const rewrite = () => {
+    p.writeSlot(STATE_JSON, STATE_REWRITTEN);
+    p.writeSlot(UAT, '# UAT\r\n\r\nresult: pass\r\n');
+  };
+  rewrite();
+  assert.equal(p.inSlot('status', '--porcelain', '--untracked-files=no'), ` M ${UAT}\n M ${STATE_JSON}`);
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.equal(r.state, 'shared');
+  assert.equal(p.inSlot('status', '--porcelain', '--untracked-files=no'), '');
+  assert.deepEqual([read(p.slot, UAT), read(p.slot, STATE_JSON)], ['# UAT\n\nresult: pass\n', STATE_COMMITTED]);
+  // the verifier runs GSD again after the merge: ready puts the same two back
+  rewrite();
+  assert.equal(readyRecord(p.slot, '3', { base: r.base, git: p.git }).base, r.base);
+  assert.equal(p.inSlot('status', '--porcelain', '--untracked-files=no'), '');
+});
+
+test('issue #6: a real change still refuses and the refusal puts nothing back: line endings plus one changed word, a staged state.json, code', () => {
+  const p = bookkeepingProject();
+  const refused = (text) => assert.throws(() => integrateMain(p.slot, '3', { git: p.git }), (e) => e instanceof IntegrateRefused && e.message === text);
+  p.writeSlot(STATE_JSON, STATE_REWRITTEN);
+  p.writeSlot(UAT, '# UAT\r\n\r\nresult: fail\r\n');
+  refused(`uncommitted changes: ${UAT}; commit or discard them first`);
+  assert.equal(read(p.slot, UAT), '# UAT\r\n\r\nresult: fail\r\n', 'the real change is left as it is');
+  assert.equal(read(p.slot, STATE_JSON), STATE_REWRITTEN, 'a refusal puts nothing back');
+  p.inSlot('checkout', '--', UAT);
+  p.inSlot('add', '--', STATE_JSON);
+  refused(`uncommitted changes: ${STATE_JSON}; commit or discard them first`);
+  p.inSlot('reset', '-q', '--', STATE_JSON);
+  p.writeSlot('src/feature.js', 'export const feature = 2;\n');
+  refused('uncommitted changes: src/feature.js; commit or discard them first');
+  assert.equal(read(p.slot, STATE_JSON), STATE_REWRITTEN);
+  assert.equal(merging(p.slot), false);
+  // ready refuses the same way
+  p.inSlot('checkout', '--', 'src/feature.js');
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  p.writeSlot(UAT, '# UAT\r\n\r\nresult: fail\r\n');
+  assert.throws(() => readyRecord(p.slot, '3', { base: r.base, git: p.git }), (e) => e instanceof IntegrateRefused && e.message === `uncommitted changes: ${UAT}; commit them first`);
 });
 
 test('turbo-run integrate N prints the base and the fix rounds; exit 4 on conflicts; --hold writes the hold in the control root', async () => {

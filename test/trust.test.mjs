@@ -64,8 +64,39 @@ test('an entry Claude Code already keeps is found case-insensitively on Windows 
   assert.equal(untrustSlot(slot, o).status, 'absent');
 });
 
+test('issue #4: projects keys in other forms (an older Claude Code\'s backslash keys, a relative one) are left alone; only the slot\'s own keys are judged', () => {
+  const home = tmpDir('cjl');
+  const file = path.join(home, '.claude.json');
+  const legacy = {
+    'D:\\home\\dev\\old-project': { allowedTools: ['Bash'], hasTrustDialogAccepted: true },
+    'D:/home/dev/new-project': { hasTrustDialogAccepted: true },
+    // the slot's own key as an older Claude Code wrote it: not the form turbo writes, so it neither counts nor changes
+    'D:\\home\\dev\\app.turbo\\lane-1': { hasTrustDialogAccepted: true, lastCost: 0.5 },
+    'D:/home/dev/app.turbo/lane-2': { hasTrustDialogAccepted: true },
+    'relative/key': {},
+  };
+  fs.writeFileSync(file, JSON.stringify({ numStartups: 3, projects: legacy, userID: 'u-test' }, null, 2));
+  const o = { file, platform: 'win32', now: NOW, sleep: () => {}, run: {} };
+  const lane1 = 'D:\\home\\dev\\app.turbo\\lane-1';
+  const lane2 = 'D:\\home\\dev\\app.turbo\\lane-2';
+  // a slot Claude Code trusts counts as trusted next to the legacy keys; one it does not, as untrusted (never unknown)
+  assert.equal(trustState(lane2, { file, platform: 'win32' }), 'trusted');
+  assert.equal(trustState(lane1, { file, platform: 'win32' }), 'untrusted');
+  assert.equal(trustSlot(lane2, o).status, 'already');
+  const r = trustSlot(lane1, o);
+  assert.deepEqual([r.status, r.key], ['trusted', 'D:/home/dev/app.turbo/lane-1']);
+  const after = read(file);
+  assert.deepEqual(Object.keys(after), ['numStartups', 'projects', 'userID']);
+  assert.deepEqual(after.projects, { ...legacy, 'D:/home/dev/app.turbo/lane-1': { hasTrustDialogAccepted: true } }, 'every other key kept as it was');
+  assert.deepEqual(Object.keys(after.projects), [...Object.keys(legacy), 'D:/home/dev/app.turbo/lane-1'], 'and in its order');
+  assert.equal(trustState(lane1, { file, platform: 'win32' }), 'trusted');
+  assert.equal(untrustSlot(lane1, o).status, 'removed');
+  assert.deepEqual(read(file).projects, legacy, 'untrust removes only the key turbo wrote');
+  assert.deepEqual(Object.keys(read(file).projects), Object.keys(legacy));
+});
+
 test('a format turbo does not know, a missing file, or writing turned off: the owner\'s line, the file untouched', () => {
-  for (const text of ['not json', '[]', '{"projects":[]}', '{"numStartups":1}', '{"projects":{"relative/key":{}}}']) {
+  for (const text of ['not json', '[]', '{"projects":[]}', '{"numStartups":1}']) {
     const c = claudeJson();
     fs.writeFileSync(c.file, text);
     const r = trustSlot(c.slot, opts(c));

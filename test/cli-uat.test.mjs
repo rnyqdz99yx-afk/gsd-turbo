@@ -6,8 +6,9 @@ import { execFileSync } from 'node:child_process';
 import { tmpGitRepo } from './helpers/tmp.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { parseUat } from '../lib/uat.mjs';
-import { readQuestions } from '../lib/questions.mjs';
+import { askOwner, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
+import { appendInbox } from '../lib/inbox.mjs';
 import { UAT } from './fixtures/uat-sample.mjs';
 
 function project(uat = UAT) {
@@ -192,6 +193,41 @@ test('uat record refuses evidence without the stand credentials, and a repositor
   fs.writeFileSync(path.join(q.root, 'r.json'), JSON.stringify([{ test: 1, result: 'pass', class: 'A', harness: 'http' }]));
   assert.equal(await q.run('record', '3', '--results', path.join(q.root, 'r.json')), 1);
   assert.equal(q.lines.at(-1), 'turbo-run uat: record needs a commit');
+});
+
+// #7: the owner answered «All clean» to a card of the phase about the phone, and a note said the same; turbo-uat then
+// deferred both device rows as live checks, and the owner's result was never written. The plan hands turbo-uat the
+// owner's own answers and notes; the recorder takes an owner-reported pass that cites one of them, and only those.
+test('uat plan lists the owner\'s own answers and notes of the phase; uat record takes an owner-reported pass citing one (#7)', async () => {
+  const p = project(UAT.replace('## Summary', '### 6. Push arrives on the phone\nexpected: a push notification arrives on the phone\nresult: [pending]\n\n## Summary'));
+  const card = (question) => askOwner(p.root, '3', { question, options: [{ label: 'All clean', description: 'every check passed' }, { label: 'Broken', description: 'something failed' }], recommended: 1 }, { lang: 'en', keepRunning: true }).question.id;
+  const own = card('What did you see on the phone?');
+  answerQuestion({ root: p.root, phase: '3', id: own, option: 1, by: 'pane', laneRunning: true });
+  const assistant = card('What did the phone show?');
+  answerQuestion({ root: p.root, phase: '3', id: assistant, option: 1, by: 'agent', laneRunning: true });
+  appendInbox(p.root, '3', { kind: 'note', by: 'owner', text: 'checked the push on the phone: it arrives' });
+  appendInbox(p.root, '3', { kind: 'note', by: 'turbo', text: 'phase 2 was parked' });
+  assert.equal(await p.run('plan', '3'), 0);
+  const { ownerReports } = JSON.parse(p.lines.at(-1));
+  assert.deepEqual(ownerReports.answers.map(({ id, question, answer, by }) => ({ id, question, answer, by })), [{ id: own, question: 'What did you see on the phone?', answer: 'All clean', by: 'pane' }]);
+  assert.deepEqual(ownerReports.notes.map(({ note, text }) => ({ note, text })), [{ note: 1, text: 'checked the push on the phone: it arrives' }]);
+  assert.ok(ownerReports.answers[0].at && ownerReports.notes[0].at);
+
+  const uatFile = path.join(p.dir, '03-UAT.md');
+  const results = path.join(p.root, 'r.json');
+  const record = (r) => {
+    fs.writeFileSync(results, JSON.stringify([r]));
+    return p.run('record', '3', '--results', results);
+  };
+  const before = fs.readFileSync(uatFile, 'utf8');
+  // the assistant's answer and turbo's own note are no word of the owner: nothing is written
+  assert.equal(await record({ test: 6, result: 'pass', class: 'C', answer: assistant }), 1);
+  assert.match(p.lines.at(-1), new RegExp(`${assistant} is no answer of the owner in phase 3`));
+  assert.equal(await record({ test: 6, result: 'pass', class: 'C', note: 2 }), 1);
+  assert.equal(fs.readFileSync(uatFile, 'utf8'), before);
+  assert.equal(await record({ test: 6, result: 'pass', class: 'C', checks: ['the owner answered All clean'], answer: own }), 0);
+  const t6 = parseUat(fs.readFileSync(uatFile, 'utf8')).tests.find((t) => t.number === 6);
+  assert.deepEqual([t6.result, t6.fields.source, t6.fields.owner_report], ['pass', 'owner', `answer ${own} (pane, ${ownerReports.answers[0].at})`]);
 });
 
 test('turbo-run status lists owner requests in every view', () => {

@@ -176,6 +176,58 @@ test('verify at the gap-round limit: Try again is one more gap round, never the 
   assert.match(r.f.calls().find((c) => c.stdin.startsWith('You are the slicer')).stdin, /## Gap round/);
 });
 
+// #5 (a milestone adopted while a phase was verifying): plain GSD's executed plans, each over the size limit with a
+// directory and a planning file in its list, were linted as slices in the gap round; the slicer cannot rewrite them
+test('a gap round in an adopted phase: plain GSD\'s executed plans are not checked as slices, no revision and no card (#5)', async (t) => {
+  const gap = compactPlan({ id: '05-03', files: ['src/c.js'], extra: ['gap_closure: true'] });
+  const r = await gatesRig(t, {
+    script: { verifications: [verification('gaps_found')], plans: { [`${REL}/05-03-PLAN.md`]: gap } },
+    setup: (x) => {
+      for (const [id, req] of [['05-01', 'DEMO-01'], ['05-02', 'DEMO-02']]) {
+        x.write(`${REL}/${id}-PLAN.md`, compactPlan({ id, files: [`src/${id}.js`, 'src/', '.planning/STATE.md'], reqs: [req], extra: [`# ${'p'.repeat(9000)}`] }));
+        x.write(`${REL}/${id}-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: id }));
+      }
+      x.commit('docs: plain GSD plans and summaries');
+    },
+  });
+  const seen = answerCard(t, r.root, 'Stop here');
+  const { ctx } = r;
+  adoptRound(ctx, { round: 0 });
+  for (const s of ['slice', 'build', 'review']) setStep(ctx.state, s, { state: 'done' });
+  ctx.save();
+  assert.equal(await runStep(ctx, 'verify'), 'gap');
+  assert.deepEqual(seen, []);
+  assert.equal(r.f.calls().filter((c) => c.argv.includes('--resume')).length, 0);
+  assert.equal(r.git('log', '-1', '--format=%s'), 'docs(phase-5): gap slices (round 1)');
+  assert.deepEqual(Object.keys(ctx.state.slices), ['05-03']);
+});
+
+// #5: Try again starts a new slicer from the committed plans; a problem in a committed plan it was told to leave as it
+// is (plain GSD's gap plan, not executed yet) ends the same way every time
+test('the slices card never recommends Try again when no problem is in what the round writes: no revision, Go on first (#5)', async (t) => {
+  const gap = compactPlan({ id: '05-03', files: ['src/c.js'], extra: ['gap_closure: true'] });
+  const r = await gatesRig(t, {
+    script: { verifications: [verification('gaps_found')], plans: { [`${REL}/05-03-PLAN.md`]: gap } },
+    setup: (x) => {
+      x.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js'], reqs: ['DEMO-01', 'DEMO-02'] }));
+      x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+      x.write(`${REL}/05-02-PLAN.md`, compactPlan({ id: '05-02', files: ['src/b.js', 'src/'], extra: ['gap_closure: true'] }));
+      x.commit('docs: plain GSD plans, a gap plan not executed yet');
+    },
+  });
+  const seen = answerCard(t, r.root, 'Go on');
+  const { ctx } = r;
+  adoptRound(ctx, { round: 0 });
+  for (const s of ['slice', 'build', 'review']) setStep(ctx.state, s, { state: 'done' });
+  ctx.save();
+  assert.equal(await runStep(ctx, 'verify'), 'gap');
+  assert.equal(r.f.calls().filter((c) => c.argv.includes('--resume')).length, 0, 'the slicer is never asked to fix a plan it must leave alone');
+  assert.deepEqual(seen[0].options.map((o) => [o.label, o.recommended]), [['Go on', true], ['Try again', false], ['Stop here', false]]);
+  assert.match(seen[0].question, /writing the plan again cannot fix/);
+  assert.ok(seen[0].details.some((d) => d.startsWith('05-02 files: src/')), JSON.stringify(seen[0].details));
+  assert.deepEqual(Object.keys(ctx.state.slices).sort(), ['05-02', '05-03']);
+});
+
 test('security: by the phase\'s signal; the auditor\'s verdict becomes SECURITY.md', async (t) => {
   const neutral = await gatesRig(t);
   assert.equal(await runStep(neutral.ctx, 'security'), 'skipped');

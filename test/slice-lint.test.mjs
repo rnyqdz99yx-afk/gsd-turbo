@@ -134,6 +134,22 @@ test('gsdVerdict: exit 0 and 1 are verdicts, any other exit is not', () => {
   assert.match(missing.error, /Cannot find module/, 'the reason it could not run');
 });
 
+// #5 (an adopted phase's gap round): plain GSD's executed plans (25-57 KB, globs and planning files in files_modified)
+// were linted as slices; the slicer must not rewrite them, so the card's Try again could never pass
+test('an executed plan (its SUMMARY written) gets no per-slice check, but still counts for depends_on and coverage', () => {
+  const big = { deps: ['04-03'], files: ['src/*.js', '.planning/STATE.md'], extra: [`# ${'p'.repeat(SLICE_MAX_BYTES)}`] };
+  const root = phase({ p1: big, p2: { id: '05-02', deps: ['05-01'], extra: ['gap_closure: true'] } });
+  fs.writeFileSync(path.join(root, '.planning', 'phases', '05-demo', '05-01-SUMMARY.md'), '# done\n');
+  const { r, calls } = lint(root);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.edges, [{ from: '05-01', to: '05-02', kind: 'depends', why: '' }]);
+  assert.ok(!calls.some((c) => c[2]?.endsWith('05-01-PLAN.md')), 'no plan-structure check of the executed plan');
+  // the same plan not executed yet is a slice like any other
+  fs.rmSync(path.join(root, '.planning', 'phases', '05-demo', '05-01-SUMMARY.md'));
+  assert.deepEqual(lint(root).r.problems.map((p) => `${p.plan} ${p.kind}`), ['05-01 size', '05-01 files', '05-01 files', '05-01 depends']);
+});
+
 test('every phase requirement is in some slice\'s requirements', () => {
   const r = lint(phase({ p2: { reqs: ['DEMO-01'] } })).r;
   assert.equal(r.ok, false);

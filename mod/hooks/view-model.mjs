@@ -776,6 +776,8 @@ function runSection(t, view, v, columns) {
   lanes.forEach((lane, i) => {
     const first = !multi && i === 0;
     rows.push(laneLine(t, view, lane, first ? v : null, asked));
+    // #8: a lane session that waits for the account's usage limit to reset, with its time (calm lanes too)
+    if (typeof lane.limitAt === 'string' && lane.limitAt) rows.push(box({ paddingLeft: 2 }, [text(toned('warn', { wrap: 'wrap' }), t.slicesLimit(lane.limitAt))]));
     if (lanes.length > 2 && !laneAlert(view, lane)) return;
     // an attended lane: the owner's session is the phase (spec §8). What it does now, its sign of life and its helpers
     // at work come from that session (sittingRows), calm; the stopped lane's reason and silence are never shown; a red

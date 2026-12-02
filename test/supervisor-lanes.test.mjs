@@ -380,3 +380,78 @@ test('v0.10.2: a slot that installs its dependencies holds its phase without a s
   assert.deepEqual(Object.keys(resumableLanes(prev, null, r.ctx)), []);
   assert.ok(r.logs.some((l) => /lane 1: the dependency install in slot 1 did not finish \(gone\); not resumed/.test(l)), r.logs.join('\n'));
 });
+
+// Seen live 2026-12-02: a supervisor started with range 39–40 found the lane of phase 38.3 (completed and archived
+// outside turbo) still recorded; it kept the lane's slot for good, and the next phases waited for a slot.
+test('a start with a range: an out-of-range lane whose phase is finished has its slot released; an unfinished one keeps it', async () => {
+  const { resumableLanes } = await import('../lib/supervisor.mjs');
+  // 38.3 complete in GSD; 38.4 open; 37 no longer listed (archived) but merged by turbo; 36 not listed, nothing known
+  const h = lanesHarness({ phases: [P('38.3', [], true), P('38.4'), P('39'), P('40')], slots: 4, maxLanes: 4, merge: () => ({ outcome: 'wait' }) });
+  h.mergeStates['37'] = { state: 'merged' };
+  for (const [k, phase] of [[1, '38.3'], [2, '38.4'], [3, '37'], [4, '36']]) h.ctx.deps.slots.prepare(h.slots[k - 1], { kind: 'phase', phase });
+  h.doneOutcome = { 37: 'abandoned' };
+  const rec = (phase, k, sessionId) => ({ key: phase, job: 'phase', phase, slot: k, slotPath: h.slots[k - 1].path, branch: `turbo/p${phase}`, sessionId, launchedAt: h.at(), restarts: 0, notified: {}, mode: 'full' });
+  // 38.3 and 38.4 recorded; 37 and 36 only in their slots (the lane entries went with an earlier start)
+  const prev = { lanes: { 38.3: rec('38.3', 1, 's9'), 38.4: rec('38.4', 2, 's8') }, finished: false };
+  const range = { from: '39', to: '40' };
+  assert.deepEqual(resumableLanes(prev, range, h.ctx), {});
+  assert.deepEqual(h.released, [[1, 'merged'], [3, 'abandoned']]);
+  assert.deepEqual(h.slots.map((x) => x.job.state), ['done', 'active', 'done', 'active']);
+  for (const line of [
+    'lane 38.3 is outside the range 39–40; its phase is complete in GSD: slot 1 released (merged); not resumed',
+    'lane 38.4 is outside the range 39–40; not resumed (session s8 and slot 2 kept)',
+    'slot 3 holds phase 37, outside the range 39–40; its phase is merged into main: slot 3 released (abandoned)',
+  ]) assert.ok(h.logs.includes(line), `${line}\n---\n${h.logs.join('\n')}`);
+  assert.ok(!h.logs.some((l) => / 36\b/.test(l)), 'an unknown phase outside the range keeps its slot, silently as before');
+  // a phase recorded done since its job started (turbo-run lane-status N done) is finished too
+  const d = lanesHarness({ phases: [P('39')] });
+  d.ctx.deps.slots.prepare(d.slots[0], { kind: 'phase', phase: '38.3' });
+  writeLaneStatus(d.root, '38.3', 'done', { reason: 'closed by hand', at: d.at() });
+  assert.deepEqual(resumableLanes({ lanes: { 38.3: { ...rec('38.3', 1, 's9'), slotPath: d.slots[0].path } } }, range, d.ctx), {});
+  assert.ok(d.logs.includes('lane 38.3 is outside the range 39–40; its phase is recorded done: slot 1 released (merged); not resumed'), d.logs.join('\n'));
+});
+
+// A phase lane whose record says done without a merge (its lane found the phase closed already, or the owner closed it
+// by hand) waited on the merge for good: mergeReady reads only a ready record.
+test('a lane recorded done without a merge ends once GSD has the phase complete: its slot is released and the next phase starts in it', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2', ['1'])], merge: () => ({ outcome: 'wait', reason: 'phase 1 has no ready record for turbo/p1' }) });
+  let s = await tick(freshLanes(), h.ctx);
+  writeLaneStatus(h.root, '1', 'done', { reason: 'already closed', at: h.at() });
+  h.agentOf('1').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.ok(s.lanes['1'], 'GSD does not have it complete yet: it waits as before');
+  assert.deepEqual(h.released, []);
+  h.phases[0].complete = true;
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.released, [[1, 'merged']]);
+  assert.deepEqual(Object.keys(s.lanes), ['2']);
+  assert.equal(s.lanes['2'].slot, 1, 'the next phase starts in the slot it freed');
+  assert.ok(h.logs.includes('phase 1 is done without a merge (closed outside turbo, or found closed by its lane): slot 1 released (merged)'), h.logs.join('\n'));
+  assert.deepEqual(h.notes.filter((x) => x.key === 'phaseDone').map((x) => x.vars.phase), ['1']);
+  assert.ok(h.removed.includes('s1'), 'its session is removed');
+});
+
+// The usual reason an owner closes a phase by hand is a lane that stopped; and an archived phase GSD no longer lists
+// would stop as missing first. Both kept their slots.
+test('a halted lane, or one whose phase GSD no longer lists, recorded done by hand: its slot is released and the lane ends', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2')], lanes: annotated({ 1: A('a/**'), 2: A('b/**') }) });
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1', '2']);
+  h.agentOf('1').state = 'failed';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.equal(s.lanes['1'].halted.why, 'failed');
+  h.phases[0].complete = true;
+  h.phases.splice(1, 1); // phase 2 archived: GSD no longer lists it
+  h.agentOf('2').state = 'blocked';
+  h.advance(1);
+  writeLaneStatus(h.root, '1', 'done', { reason: 'closed by hand', at: h.at() });
+  writeLaneStatus(h.root, '2', 'done', { reason: 'closed by hand', at: h.at() });
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(s.lanes, {});
+  assert.deepEqual(h.released, [[1, 'merged'], [2, 'merged']]);
+  assert.ok(!h.logs.some((l) => /no longer in the roadmap/.test(l)), h.logs.join('\n'));
+});

@@ -97,6 +97,14 @@ export function lanesHarness({ phases, slots = 3, maxLanes = 3, lanes = null, me
           return { k: x.k, path: x.path, branch: x.job.branch, base: { branch: 'main', sha: 'a'.repeat(40) } };
         },
         release: (k, outcome) => h.release(k, outcome),
+        // L0's releasePhaseDone: the slot holding the phase's job, released with h.doneOutcome[phase] (else merged)
+        releaseDone: (phase) => {
+          const x = h.slots.find((y) => active(y) && y.job.kind === 'phase' && y.job.phase === String(phase));
+          if (!x) return null;
+          const outcome = h.doneOutcome?.[phase] ?? 'merged';
+          h.release(x.k, outcome);
+          return { k: x.k, outcome };
+        },
         forJob: (phase, kind) => {
           const x = h.slots.find((y) => active(y) && y.job.kind === kind && (y.job.phase ?? null) === (phase ?? null));
           return x ? { k: x.k, path: x.path } : null;

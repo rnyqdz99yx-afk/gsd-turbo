@@ -12,6 +12,8 @@ import { STEPS } from '../lib/phase-progress.mjs';
 import { askOwner } from '../lib/questions.mjs';
 import { writeAttend } from '../lib/attend.mjs';
 import { LEAN_KEYS } from '../lib/lean.mjs';
+import { ISOLATED, mainProject, slotFixture } from './helpers/slots.mjs';
+import { prepareSlot, readSlotRecord, setupSlots, slotPath } from '../lib/slots.mjs';
 
 const CLI = path.resolve('bin/turbo-run.mjs');
 // NOT_LANE: turbo's own tests may run inside a turbo lane; a CLI call is the owner's unless a test says otherwise
@@ -238,6 +240,30 @@ test('lane-status N done by hand (outside a lane) says the phase was closed outs
   assert.match(out, /^lane 3: done \(closed outside turbo: the supervisor frees its lane at its next check, once GSD marks the phase complete\)\r?\n$/);
   const log = fs.readFileSync(path.join(root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8');
   assert.match(log, /^\d{4}-\d{2}-\d{2}T[\d:.]+Z phase 3: its lane record was set to done by hand, outside turbo \(closed by hand after the live half\)\n$/);
+});
+
+// Seen live 2026-12-02: lane-status 38.3 done rewrote the lane record of a phase closed outside turbo, but its slot kept
+// the job active for good, and the next phases waited for a slot.
+test('lane-status N done by hand releases the slot of the phase, unless a lane of the supervisor still holds it', () => {
+  const p = mainProject();
+  const t = slotFixture(p.root);
+  p.write('.planning/turbo/config.json', `${JSON.stringify({ max_lanes: 2, lanes: { dir: t.dir }, notify: { desktop: false, telegram: false } })}\n`);
+  p.git('commit', '-q', '-am', 'config');
+  setupSlots(p.root, t.config, t.deps);
+  for (const [k, phase] of [[1, '3'], [2, '4']]) prepareSlot(p.root, k, { kind: 'phase', phase }, t.deps);
+  const s = (k) => slotPath(p.root, t.config, k);
+  // phase 4's lane is the supervisor's: it releases the slot itself once the lane's turn has ended
+  writeSup(p.root, { lanesMode: 'slots', finished: false, halted: false, lanes: { 4: { key: '4', job: 'phase', phase: '4', slot: 2, slotPath: s(2), branch: 'turbo/p4', sessionId: 'abc' } } });
+  const env = { ...ISOLATED, TURBO_LANE: '', TURBO_BUILD_LANE: '' };
+  assert.match(run(['lane-status', '3', 'done'], p.root, env), /^lane 3: done \(closed outside turbo; slot 1 released, outcome merged\)\r?\n$/);
+  assert.deepEqual([readSlotRecord(s(1)).job.state, readSlotRecord(s(1)).job.outcome], ['done', 'merged']);
+  assert.match(fs.readFileSync(path.join(p.root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8'), /phase 3: slot 1 released \(merged\): closed outside turbo\n$/);
+  assert.match(run(['lane-status', '4', 'done'], p.root, env), /^lane 4: done \(closed outside turbo: the supervisor frees its lane at its next check, once GSD marks the phase complete\)\r?\n$/);
+  assert.equal(readSlotRecord(s(2)).job.state, 'active');
+  // a lane's own done record releases nothing: its session may still run in the slot
+  writeSup(p.root, { lanesMode: 'slots', finished: false, halted: false, lanes: {} });
+  assert.match(run(['lane-status', '4', 'done'], p.root, { ...env, TURBO_LANE: '1' }), /^lane 4: done\r?\n$/);
+  assert.equal(readSlotRecord(s(2)).job.state, 'active');
 });
 
 test('lane-status rejects an unknown status with a non-zero exit', () => {
@@ -1453,6 +1479,33 @@ test('status in slots mode: the summary line and one block per lane, in the owne
   assert.equal(JSON.parse(run(['status', '--json'], p.root, env)).lanes['4'].slot, 1);
   const ru = slotsProject(t, { lang: 'ru' });
   assert.match(run(['status'], ru.p.root, ru.env), /^полосы: 3 · вопросы: 0 · следующая: фаза 6 ждёт фазу 4$/m);
+});
+
+// #8: status showed a prep lane the weekly limit stopped as running, with no limit note
+test('#8: status names a lane that waits for the account\'s usage limit to reset, with the reset and the time it goes on', (t) => {
+  const { p, env } = slotsProject(t);
+  const sup = readSup(p.root);
+  const until = new Date(Date.now() + 3 * 3600000).toISOString();
+  sup.lanes['prep-6'].limit = { id: 'abc333', waits: 1, resets: 'Dec 5, 5am (Asia/Bangkok)', until, at: ago(1) };
+  writeSup(p.root, sup);
+  const text = run(['status'], p.root, env);
+  assert.ok(text.includes(`  waits for the account's usage limit to reset (resets Dec 5, 5am (Asia/Bangkok)): the supervisor resumes session abc333 after ${until}`), text);
+  sup.lanes['prep-6'].limit.until = ago(1);
+  writeSup(p.root, sup);
+  assert.doesNotMatch(run(['status'], p.root, env), /waits for the account's usage limit/);
+});
+
+// Seen live 2026-12-02: a free-looking slot refused for salvage branches main lacks was named only in the log; the
+// owner saw fewer lanes run and no reason.
+test('status in slots mode names a slot the supervisor refused, with why, so the owner sees why fewer lanes run', (t) => {
+  const { p, env } = slotsProject(t);
+  const sup = readSup(p.root);
+  const why = 'slot 2 has branches with commits main does not have (turbo-salvage/05-02-20261202T0102Z): nothing was changed';
+  writeSup(p.root, { ...sup, slotRefused: { 2: { why, at: '2026-12-02T01:05:00.000Z' } } });
+  const text = run(['status'], p.root, env);
+  assert.ok(text.includes(`slot 2 not used (refused at 2026-12-02T01:05:00.000Z): ${why}`), text);
+  writeSup(p.root, sup);
+  assert.doesNotMatch(run(['status'], p.root, env), /not used \(refused/);
 });
 
 test('stop in slots mode stops every lane, prep and annotate, and a lane session the daemon never recorded; slots stay (spec §8)', async (t) => {

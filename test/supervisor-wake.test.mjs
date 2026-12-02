@@ -226,6 +226,56 @@ test('a lane that writes nothing for stall_minutes is woken with the interruptio
   assert.equal(s.lane.stall, null, 'it answered and wrote again: a new spell');
 });
 
+// #8: a phase session lane the account's usage limit stopped is the build path's case too: it waits for the reset,
+// never stall-woken, then goes on in the same session; a limit that does not reset in the waits allowed is left to the
+// usual checks.
+test('#8: a phase lane the usage limit stopped waits for the reset, no stall wake; then the same session goes on; limitMaxWaits in a row, then the usual checks', async () => {
+  const h = harness();
+  h.ctx.deps.limitMaxWaits = 2;
+  let stop = null;
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { limit: '5-hour', resets: stop.resets, atMs: stop.atMs } : null);
+  let s = await tick(fresh(), h.ctx);
+  const hit = () => {
+    stop = { resets: 'soon', atMs: h.now().getTime() };
+    h.agents[0].state = 'blocked';
+    h.activity = { lastMs: h.now().getTime(), active: 0 };
+  };
+  const TARGET = '1a2b3c4d-2222-4333-8444-555555555555';
+  const RESUME = 'The account usage limit that stopped you has reset. Go on exactly where you stopped.';
+  h.advance(1);
+  hit();
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  // «soon» names no time: the build path's retry wait, 15 minutes
+  assert.deepEqual([s.lane.limit.until, s.lane.limit.waits], ['2026-01-01T00:17:00.000Z', 1]);
+  assert.ok(h.logs.includes("phase 2: the account's usage limit stopped session 1a2b3c4d (resets soon); it goes on in the same session after 2026-01-01T00:17:00.000Z; nothing wakes it until then"), h.logs.join('\n'));
+  h.advance(14);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([h.resumed.length, h.notes.map((x) => x.key)], [0, []], 'silent past stall_minutes and blocked past the notice: it waits');
+  h.advance(2);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.resumed.map((r) => [r.target, r.prompt]), [[TARGET, RESUME]]);
+  // the limit stops it again at once: a second wait; a third stop in a row is past limitMaxWaits
+  for (const n of [2, 3]) {
+    h.advance(1);
+    hit();
+    h.advance(1);
+    s = await tick(s, h.ctx);
+    if (n === 2) {
+      assert.equal(s.lane.limit.waits, 2);
+      h.advance(16);
+      s = await tick(s, h.ctx);
+      assert.equal(h.resumed.length, 2);
+    }
+  }
+  assert.equal(s.lane.limit.gaveUp, true);
+  assert.ok(h.logs.includes("phase 2: the account's usage limit did not reset in 2 waits; session 1a2b3c4d is left to the usual checks"), h.logs.join('\n'));
+  h.advance(16);
+  s = await tick(s, h.ctx);
+  assert.equal(h.resumed.length, 3);
+  assert.match(h.resumed[2].prompt, /^This session was interrupted: nothing was written for 17 minutes/);
+});
+
 // liveness: the probe's calls are the commands in flight in the lane's whole tree (lib/liveness.mjs)
 const inFlight = (startMs, timeoutMs) => [{ id: 'toolu_b', tool: 'Bash', startMs, timeoutMs }];
 

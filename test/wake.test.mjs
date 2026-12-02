@@ -74,6 +74,35 @@ test('the lane probe tells whether the lane session itself answered after a time
   assert.equal(probe.replied('ffffffff', woken), false);
 });
 
+// #8: a prep lane's transcript ended on «You've hit your weekly limit · resets Dec 5, 5am (Asia/Bangkok)» (Claude Code's
+// synthetic entry, as a live lane wrote it on 2026-12-02); the supervisor never read it and woke the lane every 15 min.
+test('#8: the probe reads the usage limit that ended a lane session\'s turn: Claude Code\'s own entry after a time, never text a session wrote', () => {
+  const base = tmpDir('limit');
+  const root = path.join(base, 'app');
+  fs.mkdirSync(root);
+  const home = path.join(base, 'home');
+  const dir = projectDirFor(home, root);
+  writeJob(home, JOB, { sessionId: SID, cwd: root });
+  const LIMIT = "You've hit your weekly limit · resets Dec 5, 5am (Asia/Bangkok)";
+  const synthetic = (ts, text) => ({ ...entry.assistant({ ts, text }), isApiErrorMessage: true, error: 'rate_limit', message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text }] } });
+  // what Claude Code writes after the stop carries no message
+  const after = [{ type: 'file-history-snapshot', messageId: 'm1', snapshot: {} }, { type: 'last-prompt', lastPrompt: 'Resume preparing phase 39.1' }];
+  const probe = createLaneProbe(root, { CLAUDE_CONFIG_DIR: home });
+  const since = Date.parse(at('10:15'));
+  writeSession(dir, SID, [entry.assistant({ ts: at('10:00'), text: 'working' }), entry.user('Resume preparing phase 39.1', at('10:20')), synthetic(at('10:20'), LIMIT), ...after]);
+  assert.deepEqual(probe.limit(JOB, since), { limit: 'weekly', resets: 'Dec 5, 5am (Asia/Bangkok)', atMs: Date.parse(at('10:20')) });
+  assert.equal(probe.limit(JOB, Date.parse(at('10:25'))), null, 'a stop from before the lane\'s last launch or wake is spent');
+  // the session goes on after the reset: its own answer is the last word
+  writeSession(dir, SID, [synthetic(at('10:20'), LIMIT), entry.user('The account usage limit that stopped you has reset.', at('10:40')), entry.assistant({ ts: at('10:41'), text: 'Resuming' })]);
+  assert.equal(probe.limit(JOB, since), null);
+  // the same words written by the session itself, another API error, or no transcript are no stop
+  writeSession(dir, SID, [entry.assistant({ ts: at('10:20'), text: LIMIT })]);
+  assert.equal(probe.limit(JOB, since), null);
+  writeSession(dir, SID, [synthetic(at('10:20'), 'API Error: Connection lost mid-response.')]);
+  assert.equal(probe.limit(JOB, since), null);
+  assert.equal(probe.limit('ffffffff', since), null);
+});
+
 test('v0.3.3: a wake for checkpoint answers and the lane\'s own question names both; a new full session takes the lane\'s own one itself', () => {
   const p = answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'], lane: [{ id: 'ask-2', option: 1, label: 'Go -on' }] });
   assert.match(p, /^The owner answered the questions phase 32 stopped for: 32-09-t2\. Deliver them first: .* The owner answered the question you asked at your stop: ask-2 \(option 1, Go -on\)\. .*--delivered ask-2 --path lane\. Then go on with the turbo-phase skill for phase 32 /);

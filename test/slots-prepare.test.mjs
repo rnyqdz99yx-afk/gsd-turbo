@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { ISOLATED, gitIn, mainProject, slotFixture } from './helpers/slots.mjs';
-import { SlotRefused, slotGit, depsFile, freeSlot, jobBranch, listSlots, prepareSlot, readSlotRecord, releaseSlot, removeSlot, setupSlots, slotForPhase, slotPath, sweepRemoving } from '../lib/slots.mjs';
+import { SlotRefused, slotGit, depsFile, freeSlot, jobBranch, listSlots, prepareSlot, readSlotRecord, releasePhaseDone, releaseSlot, removeSlot, setupSlots, slotForPhase, slotPath, sweepRemoving } from '../lib/slots.mjs';
 import { trustState, untrustSlot } from '../lib/trust.mjs';
 
 const refused = (fn, code, re) => assert.throws(fn, (e) => e instanceof SlotRefused && e.code === code && (!re || re.test(e.message)), `${code} ${re ?? ''}`);
@@ -177,6 +177,39 @@ test('a failed job\'s commits are never reset or deleted: prepare of the same ph
   const r = prepareSlot(p.root, 1, { kind: 'phase', phase: '4' }, t.deps);
   assert.deepEqual([r.branch, head(s1)], ['turbo/p4', work]);
   assert.equal(gitIn(s1, 'branch', '--list', 'turbo/p3'), '');
+});
+
+// Seen live 2026-12-02: a phase closed outside turbo kept its slot's job active for good, so the slot was never offered
+// again. releasePhaseDone ends the job of a finished phase: merged when its branch is in main (the next prepare may
+// clean the slot's leftovers), else abandoned (its commits stay, and prepare refuses them as before).
+test('releasePhaseDone: the slot of a finished phase is released, merged when its branch is in main, else abandoned', () => {
+  const { p, t, s1, s2 } = ready();
+  prepareSlot(p.root, 1, { kind: 'phase', phase: '3' }, t.deps);
+  prepareSlot(p.root, 2, { kind: 'phase', phase: '5' }, t.deps);
+  fs.writeFileSync(path.join(s2, 'work.js'), 'x');
+  gitIn(s2, 'add', 'work.js');
+  gitIn(s2, 'commit', '-q', '-m', 'work');
+  const work = head(s2);
+  const opts = { config: t.config, env: ISOLATED, now: t.deps.now };
+  assert.deepEqual(releasePhaseDone(p.root, '3', opts), { k: 1, outcome: 'merged' }, 'nothing on its branch that main lacks');
+  assert.deepEqual([readSlotRecord(s1).job.state, readSlotRecord(s1).job.endedAt], ['done', AT]);
+  assert.deepEqual(releasePhaseDone(p.root, '5', opts), { k: 2, outcome: 'abandoned' }, 'its commit is not in main');
+  assert.equal(releasePhaseDone(p.root, '5', opts), null, 'released already: no slot holds its job');
+  assert.equal(releasePhaseDone(p.root, '9', opts), null);
+  assert.deepEqual(listSlots(p.root, t.config, t.deps).map((s) => s.state), ['free', 'free']);
+  refused(() => prepareSlot(p.root, 2, { kind: 'phase', phase: '6' }, t.deps), 'unmerged', /turbo\/p5/);
+  assert.equal(gitIn(s2, 'rev-parse', 'turbo/p5'), work, 'the abandoned job\'s commit is kept');
+  // a prep job of the same phase is no phase job: never released here
+  prepareSlot(p.root, 1, { kind: 'prep', phase: '7' }, t.deps);
+  assert.equal(releasePhaseDone(p.root, '7', opts), null);
+  assert.equal(readSlotRecord(s1).job.state, 'active');
+  // an untracked file may be work never committed: abandoned, so the next prepare's clean never takes it
+  releaseSlot(p.root, 1, { outcome: 'merged', config: t.config });
+  prepareSlot(p.root, 1, { kind: 'phase', phase: '8' }, t.deps);
+  fs.writeFileSync(path.join(s1, 'draft.js'), 'x');
+  assert.deepEqual(releasePhaseDone(p.root, '8', opts), { k: 1, outcome: 'abandoned' });
+  assert.equal(listSlots(p.root, t.config, t.deps)[0].state, 'dirty');
+  assert.equal(fs.readFileSync(path.join(s1, 'draft.js'), 'utf8'), 'x');
 });
 
 test('remove refuses any work main lacks: a branch of any name, a stash, a detached HEAD commit; nothing removed (I5)', () => {

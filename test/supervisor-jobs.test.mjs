@@ -139,6 +139,53 @@ test('prep and annotate jobs take the slots the phases leave, at most max_prep; 
   assert.deepEqual(h.notes, [], 'jobs never notify the owner on their own end');
 });
 
+// #8 (live 2026-12-02): the prep lane hit the weekly limit at the same minute as a build lane; the supervisor logged it
+// blocked, then «no transcript write for 15 min; waking session», started and removed a copy, and woke it again and
+// again, while status showed it running with no limit note.
+test('#8: a prep lane the account\'s usage limit stopped waits for the reset: no block notice, no wake; then the same session goes on', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2', ['1'])], jobs: () => [{ kind: 'prep', phase: '2' }] });
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1', 'prep-2']);
+  const prep = s.lanes['prep-2'].sessionId;
+  // the prep session's turn ended on the limit; the phase lane works on
+  let stop = null;
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && id === prep && stop.atMs > sinceMs ? { limit: 'weekly', resets: stop.resets, atMs: stop.atMs } : null);
+  let quietSince = Date.parse(h.at());
+  h.ctx.deps.lanes.activity = (id) => ({ lastMs: id === prep ? quietSince : Date.parse(h.at()), active: 0 });
+  h.advance(1);
+  stop = { resets: '9am (UTC)', atMs: Date.parse(h.at()) };
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lanes['prep-2'].limit.until, s.lanes['prep-2'].limit.resets, s.lanes['prep-2'].limit.waits], ['2026-01-01T09:01:00.000Z', '9am (UTC)', 1]);
+  assert.ok(h.logs.includes(`lane prep-2: the account's usage limit stopped session ${prep} (resets 9am (UTC)); it goes on in the same session after 2026-01-01T09:01:00.000Z; nothing wakes it until then`), h.logs.join('\n'));
+  // hours of silence: no block notice, no stall wake, no copy, no new session
+  for (let i = 0; i < 26; i++) {
+    h.advance(20);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([h.resumed.length, h.launched.length, h.notes.map((x) => x.key), h.removed], [0, 2, [], []]);
+  assert.ok(!h.logs.some((l) => /prep-2 blocked|waking session/.test(l)), h.logs.join('\n'));
+  // the reset (09:01): the same session goes on with the limit's resume text
+  h.advance(60);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.resumed.map((r) => [r.id, r.prompt, r.cwd]), [[prep, 'The account usage limit that stopped you has reset. Go on exactly where you stopped.', h.slots[1].path]]);
+  assert.equal(s.lanes['prep-2'].limit.until, null);
+  assert.ok(h.logs.includes(`lane prep-2: the account's usage limit has reset; session ${prep} goes on`), h.logs.join('\n'));
+  // the limit is still on: the resumed session (its prompt written) stops at once again; one more wait, no new session
+  quietSince = Date.parse(h.at());
+  h.agentOf('prep-2').state = 'working';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  stop = { resets: '9am (UTC)', atMs: Date.parse(h.at()) };
+  h.agentOf('prep-2').state = 'blocked';
+  quietSince = Date.parse(h.at());
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lanes['prep-2'].limit.until, s.lanes['prep-2'].limit.waits], ['2026-01-02T09:01:00.000Z', 2]);
+  assert.deepEqual([h.resumed.length, h.launched.length], [1, 2]);
+});
+
 test('phases come first: while a ready phase waits for a slot no job starts (D9)', async () => {
   const h = lanesHarness({ phases: [P('1'), P('2')], slots: 1, lanes: annotated({ 1: A('a/**'), 2: A('b/**') }), jobs: () => [{ kind: 'prep', phase: '3' }] });
   const s = await tick(freshLanes(), h.ctx);

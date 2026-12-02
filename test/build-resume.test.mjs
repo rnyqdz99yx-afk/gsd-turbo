@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { buildRig, claudeHome, claudeShim, phaseScript } from './helpers/build-fake.mjs';
 import { ISOLATED } from './helpers/slots.mjs';
 import { runBuild } from '../lib/build.mjs';
-import { loadBuildState } from '../lib/build-queue.mjs';
+import { loadBuildState, saveBuildState } from '../lib/build-queue.mjs';
 import { readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { runDir } from '../lib/paths.mjs';
@@ -99,6 +99,34 @@ test('a crash while a card waits asks nothing again and resumes the same session
   const first = loadBuildState(runDir(r.root), '5').slices['05-02'].sessions[0].id;
   const resumed = r.a.acts().filter((a) => a.role === 'builder' && a.plan === '05-02' && a.resume);
   assert.deepEqual(resumed.map((a) => a.resume), [first]);
+});
+
+// Seen live 2026-12-02 (turbo 0.11.0): a slice waited out the weekly limit; the machine restarted twice, and each
+// resumed build kept the dead run's limitWaits, so limitHeld held every dispatch until the old reset, hours after the
+// subscription was renewed. The wait belonged to the dead process (only its own loop waits on it): the resumed build
+// drops it, and a limit still on stops the next session again, which waits for it as before (no try spent).
+test('a resumed build drops the usage-limit waits of the run before; a limit still on is found again and waited out', { timeout: 300000 }, async () => {
+  const r = await buildRig({ script: await phaseScript({ ask: false, red: false, slices: { '05-01': { limit: 1, limitResets: 'soon' } } }) });
+  await assert.rejects(runBuild({ root: r.root, phase: '5', deps: { ...r.deps, checkpoint: crashAt('step:slice') } }), /crash/);
+  const dir = runDir(r.root);
+  const left = loadBuildState(dir, '5');
+  left.limitWaits = { 'slice 05-02': new Date(Date.now() + 86400000).toISOString() };
+  saveBuildState(dir, '5', left);
+  // a build held by the dead run's wait only naps: the 500th nap with no builder started fails the run at once
+  let naps = 0;
+  const held = async (ms) => {
+    if (++naps > 500 && !count(r.a.acts(), 'builder')) throw new Error('every dispatch held by the limit wait of the run before');
+    await sleep(ms);
+  };
+  const out = await runBuild({ root: r.root, phase: '5', resume: true, deps: { ...r.deps, sleep: held, limitRetryMs: 30 } });
+  assert.equal(out.outcome, 'closed', `${out.why}\n${r.lines.join('\n')}`);
+  assert.ok(r.lines.some((l) => /drops the usage-limit waits of the run before \(slice 05-02 until /.test(l)), r.lines.join('\n'));
+  const after = loadBuildState(dir, '5');
+  assert.deepEqual(after.limitWaits ?? {}, {});
+  // 05-01's first builder still met the limit: it waited and went on in the same session, no try counted
+  assert.equal(r.lines.filter((l) => / slice 05-01: the account's usage limit stopped its session \(resets soon\)/.test(l)).length, 1, r.lines.join('\n'));
+  assert.deepEqual(r.a.acts().filter((a) => a.role === 'builder' && a.plan === '05-01').map((a) => Boolean(a.resume)), [false, true]);
+  assert.equal(after.slices['05-01'].retries, 0);
 });
 
 test('a killed build process goes on with --resume', { timeout: 300000 }, async (t) => {

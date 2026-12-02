@@ -193,6 +193,43 @@ test('uat at the gap-round limit: an issue asks the owner; Try again is one more
   assert.equal(u.turbo.args().filter((a) => a.join(' ') === 'uat plan 5').length, 1);
 });
 
+// #5 (a milestone adopted while a phase was verifying): plain GSD planned and executed gap plans for UAT issues but never
+// re-tested them; the build started a new slice round for issues already worked on. They are re-tested first, once.
+test('uat: issue rows older than gap plans executed before this build are re-tested, not sliced again; once (#5)', async (t) => {
+  const setup = (x) => {
+    x.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/05-01.js'], reqs: ['DEMO-01', 'DEMO-02'] }));
+    x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+    x.write(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
+    x.write(`${REL}/05-UAT.md`, uatFile([[1, 'the greeting shows', 'issue']]));
+    x.commit('docs: plan, v and uat');
+    x.write(`${REL}/05-02-PLAN.md`, compactPlan({ id: '05-02', files: ['src/05-02.js'], extra: ['gap_closure: true'] }));
+    x.write(`${REL}/05-02-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-02' }));
+    x.commit('docs(05-02): gap closure executed by plain GSD');
+  };
+  // turbo-run uat plan as it plans: the pending rows only
+  const box = {};
+  const pending = () => json({ items: fs.readFileSync(path.join(box.root, ...`${REL}/05-UAT.md`.split('/')), 'utf8').split(/\r?\n/).filter((l) => l === 'result: [pending]').map((_, i) => ({ test: i + 1 })) });
+  const turbo = () => ({ 'uat plan': pending, 'uat owner-request': json({ needsOwner: false, sign: [] }) });
+  const subject = 'test(phase-5): UAT issues back to pending for the re-test: their gap plans ran before this build';
+  const gap = compactPlan({ id: '05-03', files: ['src/c.js'], extra: ['gap_closure: true'] });
+  const u = await closeRig(t, { setup, turbo: turbo(), script: { plans: { [`${REL}/05-03-PLAN.md`]: gap }, uatResult: { path: `${REL}/05-UAT.md`, text: uatFile([[1, 'the greeting shows', 'pass']]) } } });
+  box.root = u.root;
+  assert.equal(await runStep(u.ctx, 'uat'), 'done');
+  assert.equal(u.ctx.state.gapRounds, 0);
+  assert.equal(u.f.calls().some((c) => c.stdin.startsWith('You are the slicer')), false);
+  const sha = u.git('log', '-1', '--format=%H', `--grep=${subject}`, '--fixed-strings').trim();
+  assert.ok(sha, u.git('log', '--format=%s'));
+  assert.match(u.git('show', `${sha}:${REL}/05-UAT.md`), /result: \[pending\]\r?\nretest: "gap plans executed before this build: was an issue/);
+
+  // the re-test finds the issue again: an ordinary gap round, and the rows are never moved back a second time
+  const v = await closeRig(t, { setup, turbo: turbo(), script: { plans: { [`${REL}/05-03-PLAN.md`]: gap }, uatResult: { path: `${REL}/05-UAT.md`, text: uatFile([[1, 'the greeting shows', 'issue']]) } } });
+  box.root = v.root;
+  assert.equal(await runStep(v.ctx, 'uat'), 'gap');
+  assert.equal(v.ctx.state.gapRounds, 1);
+  assert.equal(v.git('log', '--format=%s').split(/\r?\n/).filter((s) => s === subject).length, 1);
+  assert.ok(v.git('log', '--format=%s').split(/\r?\n/).includes('test(phase-5): UAT issues back to pending for the re-test after gap round 1'));
+});
+
 test('tests: one full run; red → one fixer → full again → else the owner', async (t) => {
   const r = await closeRig(t, { turbo: { 'test-changed': [{ code: 1, out: 'red\n' }, { code: 0, out: '' }] }, script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
   assert.equal(await runStep(r.ctx, 'tests'), 'done');

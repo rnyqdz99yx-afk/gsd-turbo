@@ -164,11 +164,31 @@ test('slice: a check that could not run is no revision', async (t) => {
 test('slice: a CONTEXT GSD cannot read goes to the owner, not back to the slicer', async (t) => {
   const lint = () => ({ ok: false, problems: [{ plan: null, kind: 'decisions', detail: 'could-not-parse' }], edges: [] });
   const { root, f, ctx } = await rig(t, { script: { plans: PLANS }, deps: { lint } });
-  const stop = answerWhenAsked(root, 2);
+  const stop = answerWhenAsked(root, 1);
   t.after(stop);
   assert.equal(await runStep(ctx, 'slice'), 'done');
   assert.equal(f.calls().filter((x) => x.argv.includes('--resume')).length, 0);
+  const [card] = readQuestions(root, '5');
   assert.equal(readQuestions(root, '5').length, 1);
+  // #5: a new slicer session would meet the same CONTEXT: the card never recommends Try again (laneQuestion puts the
+  // recommended option first) and says no correction ran
+  assert.deepEqual(card.options.map((o) => [o.label, o.recommended]), [['Go on', true], ['Try again', false], ['Stop here', false]]);
+  assert.match(card.question, /finds problems that writing the plan again cannot fix/);
+  assert.match(card.context, /Try again would end the same way/);
+});
+
+// #5: the revision is sent only what the slicer may change; one problem it may not change keeps the check from passing
+test('slice: a problem in a plan this round did not write goes to no revision, and the card then recommends Go on', async (t) => {
+  const mine = { plan: '05-01', kind: 'tasks', detail: 'no tasks' };
+  const lint = () => ({ ok: false, problems: [mine, { plan: '05-09', kind: 'size', detail: '9000 bytes, more than 8192' }], edges: [] });
+  const { root, f, ctx } = await rig(t, { script: { plans: PLANS }, deps: { lint } });
+  const stop = answerWhenAsked(root, 1);
+  t.after(stop);
+  assert.equal(await runStep(ctx, 'slice'), 'done');
+  const revisions = f.calls().filter((x) => x.argv.includes('--resume'));
+  assert.deepEqual(revisions.map((x) => x.stdin), [formatProblems([mine])]);
+  const [card] = readQuestions(root, '5');
+  assert.deepEqual(card.options.map((o) => o.label), ['Go on', 'Try again', 'Stop here']);
 });
 
 test('slice: adopted GSD plans skip the slicer', async (t) => {

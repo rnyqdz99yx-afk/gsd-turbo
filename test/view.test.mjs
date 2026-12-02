@@ -422,6 +422,9 @@ test('turbo-run view and status --watch speak the pane\'s words: every phrase eq
     // a supervisor.json a crash damaged: no lane known, the owner told what to do (with and without a question)
     textView({ questions: [], lanes: [], range: null, supervisor: { ...stoppedSup, damaged: { why: '526 zero bytes', at: at('10:20') } } }),
     textView({ questions: [], range: null, supervisor: { ...stoppedSup, damaged: { why: 'not JSON (40 bytes)', at: null } } }),
+    // #8: a lane that waits for the account's usage limit to reset, alone and as a calm lane past two
+    textView({ questions: [] }, { limitAt: '12:30', quiet: true, lastAt: at('10:40'), agents: [] }),
+    textView({ questions: [], lanes: [textView().lanes[0], { ...textView().lanes[0], phase: '34' }, { ...textView().lanes[0], phase: '35', limitAt: '12:30' }] }),
   ];
   for (const lang of ['en', 'ru']) {
     for (const v of views) {
@@ -681,6 +684,22 @@ test('lanes in slots (Stage 4): each lane reads its plans and helpers from its o
   const quick = buildView({ root, sup, running: true, env, now: NOW, commits: COMMITS, agents: false });
   assert.deepEqual([quick.lanes[0].agents, quick.lanes[0].transcript, quick.lanes[0].plans], [[], null, { done: 1, total: 2 }], 'agents: false reads no transcript');
   assert.equal(buildView({ root, sup: { ...sup, finished: true }, env, now: NOW, commits: COMMITS, agents: false }).next, null);
+});
+
+// #8: status showed a prep lane the weekly limit stopped as running, with no limit note
+test('#8: a lane that waits for the account\'s usage limit to reset says so with the time (its supervisor wait, lane.limit); a wait over or of another session is not shown', () => {
+  const { root, env, sup } = slotsProject();
+  const hhmm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const ahead = NOW.getTime() + 90 * 60000;
+  const prep = { ...sup.lanes['prep-35'], sessionId: 'abcd1234', limit: { id: 'abcd1234', waits: 1, resets: '12:30pm (UTC)', until: new Date(ahead).toISOString(), at: at('10:58') } };
+  const view = (lane) => buildView({ root, sup: { ...sup, lanes: { ...sup.lanes, 'prep-35': lane } }, running: true, env, now: NOW, commits: COMMITS, agents: false });
+  const v = view(prep);
+  assert.equal(v.lanes[2].limitAt, hhmm(ahead));
+  assert.ok(formatView(v).split('\n').includes(`  waits for the account's usage limit to reset (about ${hhmm(ahead)})`), formatView(v));
+  assert.ok(formatView({ ...v, ui: { lang: 'ru' } }).split('\n').includes(`  ждёт сброса лимита подписки (около ${hhmm(ahead)})`));
+  assert.equal(view({ ...prep, limit: { ...prep.limit, until: new Date(NOW.getTime() - 1000).toISOString() } }).lanes[2].limitAt, null, 'the reset is past');
+  assert.equal(view({ ...prep, limit: { ...prep.limit, until: null } }).lanes[2].limitAt, null, 'resumed');
+  assert.equal(view({ ...prep, sessionId: 'ffff0000' }).lanes[2].limitAt, null, 'a wait of a session the lane no longer runs');
 });
 
 test('an annotate lane has no phase, steps, plans or push and reads its own record; a v0.3 lane reads as before with slot 0; hand-edited entries never read "null" (Stage 4)', () => {

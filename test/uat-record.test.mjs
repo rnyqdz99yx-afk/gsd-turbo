@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { HEAD, UAT } from './fixtures/uat-sample.mjs';
-import { parseUat, applyUatResults, evidenceManifest, ownerRequestFiles, scanSecrets, recordUat } from '../lib/uat.mjs';
+import { parseUat, applyUatResults, evidenceManifest, ownerRequest, ownerRequestFiles, scanSecrets, recordUat } from '../lib/uat.mjs';
 import { fakeSlot } from './helpers/slots.mjs';
 import { splitItem, itemText, uatPlan } from '../lib/uat-classify.mjs';
 
@@ -219,6 +219,38 @@ test('a pass needs evidence, and a harness is one of playwright-script, http, so
   // only a pass proves something observed: an issue, a deferral or an owner row needs no evidence
   assert.doesNotThrow(apply({ test: 4, result: 'issue', class: 'A', reported: 'nothing happens', harness: 'http' }));
   assert.doesNotThrow(apply({ test: 2, result: 'owner', class: 'D' }));
+});
+
+// #7: the owner checked a device row on the phone and said so on a card of the phase (or in a note); turbo-uat deferred
+// it as a live check anyway and the owner's result was lost. It is recorded as the owner's pass, citing what they said.
+const PHONE_UAT = UAT.replace('## Summary', '### 6. Push arrives on the phone\nexpected: a push notification arrives on the phone\nresult: [pending]\n\n## Summary');
+const REPORTS = {
+  answers: [{ id: 'ask-3', question: 'What did you see on the phone?', context: '', answer: 'All clean', by: 'pane', at: '2026-12-01T10:00:00.000Z' }],
+  notes: [{ note: 2, text: 'checked the push on the phone: it arrives', at: '2026-12-01T11:00:00.000Z' }],
+};
+test('an owner-reported pass (#7): a C row the owner\'s answer or note says passed is the owner\'s, citing it; nothing else is', () => {
+  const opts = { head: HEAD, phase: '3', reports: REPORTS };
+  const row6 = (text) => parseUat(text).tests.find((t) => t.number === 6);
+  const text = applyUatResults(PHONE_UAT, [{ test: 6, result: 'pass', class: 'C', checks: ['the owner answered All clean to what the phone showed'], answer: 'ask-3' }], opts);
+  const t6 = row6(text);
+  assert.deepEqual([t6.result, t6.fields.source, t6.fields.class, t6.fields.owner_report], ['pass', 'owner', 'C', 'answer ask-3 (pane, 2026-12-01T10:00:00.000Z)']);
+  assert.equal(gsdView(text).find((b) => b.n === 6).result, 'pass');
+  assert.ok(!ownerRequest({ phase: '3', tests: parseUat(text).tests }).text.includes('Push arrives'), 'no checklist line for a check the owner did');
+  // a row the owner passed is never turbo-uat's to record again
+  assert.throws(() => applyUatResults(text, [{ test: 6, result: 'deferred', class: 'C', reason: 'needs a phone' }], opts), /already has a result that turbo-uat did not write/);
+  assert.equal(row6(applyUatResults(PHONE_UAT, [{ test: 6, result: 'pass', class: 'C', note: 2 }], opts)).fields.owner_report, 'note 2 (turbo-run note, 2026-12-01T11:00:00.000Z)');
+
+  const apply = (r) => () => applyUatResults(PHONE_UAT, [r], opts);
+  assert.throws(apply({ test: 6, result: 'pass', class: 'C', answer: 'ask-9' }), /test 6: ask-9 is no answer of the owner in phase 3/);
+  assert.throws(apply({ test: 6, result: 'pass', class: 'C', note: 7 }), /test 6: 7 is no note of the owner in phase 3/);
+  assert.throws(apply({ test: 6, result: 'pass', class: 'C', answer: 'ask-3', note: 2 }), /one owner answer or note/);
+  assert.throws(apply({ test: 6, result: 'deferred', class: 'C', reason: 'phone', answer: 'ask-3' }), /test 6: an owner answer or note is cited on a pass only/);
+  // an owner item keeps its sign-off card; an A/B item is checked on the stand
+  assert.throws(apply({ test: 2, result: 'pass', class: 'D', answer: 'ask-3' }), /test 2: an owner-reported pass is for a class C item/);
+  assert.throws(apply({ test: 1, result: 'pass', class: 'A', answer: 'ask-3' }), /test 1: an owner-reported pass is for a class C item/);
+  // without the owner's word a C row never passes
+  assert.throws(apply({ test: 6, result: 'pass', class: 'C', evidence: EV }), /test 6: a pass result cannot have class C/);
+  assert.throws(() => applyUatResults(PHONE_UAT, [{ test: 6, result: 'pass', class: 'C', answer: 'ask-3' }], { head: HEAD, phase: '3' }), /ask-3 is no answer of the owner/);
 });
 
 test('one-line fields turn every control character, a lone CR and U+2028/U+2029 into a space (M6)', () => {

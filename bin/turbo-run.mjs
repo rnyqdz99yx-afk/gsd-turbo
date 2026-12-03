@@ -19,7 +19,7 @@ import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv 
 import { loadPhases, normalizePhaseId, readVersion, versionClass } from '../lib/gsd.mjs';
 import { NOT_READ_AT_START, SESSION_START_HEAD, briefText, capPage, phasesKey, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
-import { mergeState } from '../lib/merge.mjs';
+import { heldAfterMerge, mergeState } from '../lib/merge.mjs';
 import { doctor } from '../lib/doctor.mjs';
 import { runDaemon, resumableLane, resumableLanes } from '../lib/supervisor.mjs';
 import { comparePhase, inRange, rangeLabel } from '../lib/scheduler.mjs';
@@ -61,7 +61,7 @@ import { buildLaneDeps, runnerOf, runningBuilds, stopBuild, waitBuildPaused } fr
 import { loadBuildState } from '../lib/build-queue.mjs';
 import { buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
 import { recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
-import { runUpdateCommand, updateNotice } from '../lib/update.mjs';
+import { registerSupervisor, runUpdateCommand, updateNotice } from '../lib/update.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief> [args]';
@@ -742,6 +742,8 @@ async function daemon(root, mode = 'safe', range = null, { planOnly: asked = fal
   const poll = ctx.config.poll_seconds;
   const lock = acquireLock(root, poll);
   if (!lock.ok) { out(`already running${lock.pid ? ` (pid ${lock.pid})` : ''}`); return 0; }
+  // #10: every project's turbo-run update sees this supervisor until it exits (a lost lease and a signal exit too)
+  process.on('exit', registerSupervisor(root, { log: ctx.deps.log }));
   const onSignal = (code) => () => { clearDaemonPid(root, null); releaseLock(root); process.exit(code); };
   process.on('SIGINT', onSignal(130));
   process.on('SIGTERM', onSignal(143));
@@ -755,7 +757,8 @@ async function daemon(root, mode = 'safe', range = null, { planOnly: asked = fal
     const planOnly = asked || Boolean(prev && !prev.finished && prev.planOnly);
     // takeover: the first tick relaunches a lane whose session failed or is gone while no supervisor ran (a reboot or
     // a crash), as a continuation instead of a halt (lib/supervisor.mjs takeOver)
-    const base = { finished: false, halted: false, takeover: true, poll_seconds: poll, ...(range ? { range } : {}), ...(planOnly ? { planOnly: true } : {}) };
+    // runStartedAt (#14): the prep window tells this run's prep records from an earlier run's (lib/prep.mjs)
+    const base = { finished: false, halted: false, takeover: true, poll_seconds: poll, runStartedAt: new Date().toISOString(), ...(range ? { range } : {}), ...(planOnly ? { planOnly: true } : {}) };
     let initial;
     // logon: a start at logon tries again only the lanes a crash stopped (Gap 2)
     if (ctx.lanes === 'slots') initial = { lanesMode: 'slots', lanes: resumableLanes(prev, range, ctx, { logon }), ...base };
@@ -949,10 +952,13 @@ async function resumePhase(root, id, andStart) {
   // a plan-only run never steps a phase lane, and a supervisor that halted or finished takes nothing more: those go the
   // way below (a start without --plan-only clears the plan-only mark)
   const live = readJson(supPath(root), null);
+  // v0.11.4 (#12): a merge held after it went into main is redone, never relaunched (lib/supervisor.mjs mergeHeldStep)
+  const held = heldAfterMerge(mergeState(root, id));
+  if (held) out(`phase ${id} is merged into main and its close waits: the supervisor checks GSD's verification again and completes the phase when it passes; its lane is not relaunched`);
   if (live?.lanes && !live.planOnly && !live.halted && !live.finished && supAlive(live, pollOf(root))) {
     clearOwnerStop(root);
     requestResume(root, id);
-    const what = laneForPhase(live, root, id) ? 'clears the phase and relaunches its lane' : 'clears the phase';
+    const what = !laneForPhase(live, root, id) ? 'clears the phase' : held ? 'clears the phase and redoes the end of its merge' : 'clears the phase and relaunches its lane';
     out(`phase ${id}: handed to the running supervisor (pid ${live.pid}): at its next check it ${what}; the other lanes keep running`);
     return 0;
   }

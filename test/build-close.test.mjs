@@ -18,7 +18,7 @@ import { appendInbox, formatInboxMessage } from '../lib/inbox.mjs';
 import { recordSessionUsage } from '../lib/cost.mjs';
 import { IntegrateRefused, integrateMain, holdFile } from '../lib/integrate.mjs';
 import { writeOwnerStop } from '../lib/autostart.mjs';
-import { slotGit } from '../lib/slots.mjs';
+import { depsPlan, ensureDeps, slotGit } from '../lib/slots.mjs';
 import { gsdCoreDir, logsDir, runDir } from '../lib/paths.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
 import { gsdText } from '../lib/gates.mjs';
@@ -345,8 +345,9 @@ test('close in a checkout: a requirement row with a note in its Status stays as 
 });
 
 // A slot of phase 5 (Stage 4 L0's helpers) with the build state's B4 fields, gsd-tools answered by a stub.
-async function slotRig(t, { integrate = null, turbo = {}, script = {}, gsd: gsdFake = null } = {}) {
-  const p = laneProject({ job: { kind: 'phase', phase: '5' }, files: { [`${REL}/05-CONTEXT.md`]: '# Context\n', [`${REL}/05-VERIFICATION.md`]: verification('passed'), '.planning/ROADMAP.md': '# Roadmap\n\n### Phase 5: Demo Feature\n' } });
+// files: more files of the main checkout; deps: build deps over the rig's.
+async function slotRig(t, { integrate = null, turbo = {}, script = {}, gsd: gsdFake = null, files = {}, deps = {} } = {}) {
+  const p = laneProject({ job: { kind: 'phase', phase: '5' }, files: { [`${REL}/05-CONTEXT.md`]: '# Context\n', [`${REL}/05-VERIFICATION.md`]: verification('passed'), '.planning/ROADMAP.md': '# Roadmap\n\n### Phase 5: Demo Feature\n', ...files } });
   fakeGsdCore(p.slot);
   const rec = turboRec(turbo);
   const gsd = gsdFake ?? ((args) => {
@@ -356,10 +357,43 @@ async function slotRig(t, { integrate = null, turbo = {}, script = {}, gsd: gsdF
   });
   const git = slotGit(ISOLATED);
   const r = await buildRig({ script, deps: { turbo: rec.fn, gsd, integrate: integrate ?? ((root, phase) => integrateMain(root, phase, { git })) } });
-  const ctx = await openBuild(p.slot, '5', { deps: { ...r.deps, gsd, turbo: rec.fn, integrate: integrate ?? ((root, phase) => integrateMain(root, phase, { git })) } });
+  const ctx = await openBuild(p.slot, '5', { deps: { ...r.deps, gsd, turbo: rec.fn, integrate: integrate ?? ((root, phase) => integrateMain(root, phase, { git })), ...deps } });
   t.after(() => ctx.release());
   return { p, r, ctx, turbo: rec, git };
 }
+
+// #11: a phase merged into main changed a lockfile while this lane ran; the lane's close took in the main branch and
+// ran the full suite on the slot's old node_modules: the other phase's tests went red and a «red» card followed. A
+// lockfile changed since the slot's last install is installed before the next test run, once per lockfile.
+test('close in a slot: a lockfile the main branch brought in is installed before the full run, once (#11)', async (t) => {
+  const rig = async ({ code, turbo, script = {} }) => {
+    const order = [];
+    const run = () => {
+      order.push('install');
+      return { code, tail: code ? 'the registry cannot be reached' : '' };
+    };
+    const a = await slotRig(t, {
+      files: { 'package-lock.json': '{"lockfileVersion":3,"v":1}\n' }, script,
+      turbo: { 'test-changed': turbo.map((c) => () => { order.push('tests'); return { code: c, out: c ? 'red\n' : '' }; }) },
+      deps: { ensureDeps: (slot, config) => ensureDeps(slot, config, { run }) },
+    });
+    assert.deepEqual(depsPlan(a.p.slot, a.ctx.config).map((x) => x.action), ['unchanged'], 'the slot installed its lockfile when it was prepared');
+    a.p.writeMain('package-lock.json', '{"lockfileVersion":3,"v":2}\n');
+    a.p.commitMain('feat: another phase bumps a dependency');
+    assert.equal(await runStep(a.ctx, 'close'), 'done');
+    assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
+    return { a, order, log: fs.readFileSync(path.join(logsDir(a.p.slot), 'supervisor.log'), 'utf8') };
+  };
+  const ok = await rig({ code: 0, turbo: [0] });
+  assert.deepEqual(ok.order, ['install', 'tests']);
+  assert.match(ok.log, /installed the project root after a lockfile change, before the tests/);
+  assert.deepEqual(depsPlan(ok.a.p.slot, ok.a.ctx.config).map((x) => x.action), ['unchanged']);
+
+  // a failed install is tried once: the tests run as the checkout stands, and the run after the fixer tries no install
+  const bad = await rig({ code: 1, turbo: [1, 0], script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
+  assert.deepEqual(bad.order, ['install', 'tests', 'tests']);
+  assert.match(bad.log, /warn: the install after a lockfile change failed \(.*the registry cannot be reached\); the tests run as the checkout stands/);
+});
 
 test('close in a slot: integrate, full tests, verification, then ready', async (t) => {
   const a = await slotRig(t);
@@ -567,6 +601,144 @@ test('close: the verifier run again writes the accepted gaps in new words: cover
   assert.equal(await closes({ accepted: one, now: gapReport(['the release is live on the server', 'the keys are rotated'], 'second run'), record: { acceptedOn: sha(one) } }), NOT);
   // a digest no committed report has: as before, the bytes alone
   assert.equal(await closes({ accepted: one, now: gapReport(['the release is live on the server'], 'second run'), record: { acceptedOn: sha('another report') } }), NOT);
+});
+
+// #12: the verifier found one goal not met and one item for the owner's own eyes; the owner's assistant answered Go on
+// at the verify card (--by agent). The UAT step skipped («nothing to check by hand»), the item was never asked, the lane
+// reported ready, and after the merge GSD's phase.complete refused: its verification was not passed.
+const GAP = 'the parity notes are written';
+const gapsAndHuman = ['---', 'phase: 05-demo', 'status: gaps_found', 'score: 1/2', 'gaps:', `  - truth: "${GAP}"`, '    status: failed',
+  'human_verification:', '  - test: "the dashboard looks right"', '    expected: "the owner likes it"', '---', '', '# Verification', ''].join('\n');
+const acceptedBy = (by, report) => ({ state: 'done', status: 'gaps_found', accepted: 'ask-1', acceptedBy: by, acceptedOn: sha(report), acceptedGaps: [{ status: 'failed', truth: GAP }] });
+
+test('uat: gaps accepted at the verify card never skip the report\'s human items, whoever accepted them (#12)', async (t) => {
+  for (const by of ['agent', 'pane']) {
+    const r = await closeRig(t, {
+      setup: (x) => { x.write(`${REL}/05-VERIFICATION.md`, gapsAndHuman); x.commit('docs: v'); },
+      script: { uatResult: { path: `${REL}/05-UAT.md`, text: uatFile([[1, 'the dashboard looks right', 'pass']]) } },
+      turbo: { 'uat plan': json({ items: [{ test: 1 }] }), 'uat owner-request': json({ needsOwner: false, sign: [] }) },
+    });
+    setStep(r.ctx.state, 'verify', acceptedBy(by, gapsAndHuman));
+    assert.equal(await runStep(r.ctx, 'uat'), 'done', by);
+    assert.ok(r.git('log', '--format=%s').split(/\r?\n/).includes('test(05): persist human verification items as UAT'), by);
+    assert.ok(r.turbo.args().some((a) => a.join(' ') === 'uat plan 5'), by);
+    const uat = r.f.calls().filter((c) => c.argv[c.argv.indexOf('--agent') + 1] === 'turbo-uat');
+    assert.equal(uat.length, 1, by);
+    // the accepted goals still go to the owner's request file
+    assert.match(fs.readFileSync(path.join(runDir(r.root), 'p5-owner.md'), 'utf8'), new RegExp(`- \\[ \\] ${GAP}`), by);
+  }
+});
+
+// The close of a slot whose verify step was accepted (record) and whose report lists the gap; gsd-tools says gaps_found.
+async function unsignedClose(t, { by, rounds = 0, script = {} }) {
+  const holder = {};
+  const gsd = (args) => {
+    if (args[0] === 'init') return { phase_name: 'Demo Feature', padded_phase: '05' };
+    if (args[0] === 'verification') return { status: 'gaps_found' };
+    if (args[0] === 'commit' && holder.p.inSlot('status', '--porcelain')) {
+      holder.p.commitSlot(String(args[1]));
+      return '{"committed":true}';
+    }
+    return '{"committed":false,"reason":"nothing_to_commit"}';
+  };
+  // (the gap round's plans: the slice check is not what this test is about)
+  const a = await slotRig(t, { gsd, script, deps: { lint: () => ({ ok: true, problems: [] }) } });
+  holder.p = a.p;
+  a.p.writeSlot(`${REL}/05-VERIFICATION.md`, gapsAndHuman);
+  a.p.commitSlot('docs(phase-5): verification');
+  for (const s of BUILD_STEPS.slice(0, -1)) setStep(a.ctx.state, s, { state: 'done' });
+  setStep(a.ctx.state, 'verify', acceptedBy(by, gapsAndHuman));
+  a.ctx.state.step = 'close';
+  a.ctx.state.gapRounds = rounds;
+  a.ctx.save();
+  return a;
+}
+const answerBy = (t, root, option, by, seen = []) => {
+  every(t, () => {
+    const q = readQuestions(root, '5').find((x) => x.state === 'open');
+    if (!q) return false;
+    seen.push(q);
+    answerQuestion({ root, phase: '5', id: q.id, option, by, laneRunning: true });
+    return true;
+  });
+  return seen;
+};
+
+test('close: gaps the owner\'s assistant accepted never report ready: a gap round while gap_rounds allows (#12)', async (t) => {
+  const gapPlan = compactPlan({ id: '05-02', files: ['src/c.js'], extra: ['gap_closure: true'] });
+  const a = await unsignedClose(t, { by: 'agent', script: { plans: { [`${REL}/05-02-PLAN.md`]: gapPlan } } });
+  assert.equal(await runStep(a.ctx, 'close'), 'gap');
+  assert.notEqual(readLaneStatus(a.p.root, '5')?.status, 'ready');
+  assert.equal(a.ctx.state.gapRounds, 1);
+  assert.equal(a.ctx.state.step, 'build');
+  assert.equal(a.ctx.state.steps.close, undefined, 'the next close runs afresh, not the gap round again');
+  const slicer = a.r.f.calls().find((c) => c.stdin.startsWith('You are the slicer'));
+  assert.ok(slicer.stdin.includes(`${REL}/05-VERIFICATION.md`));
+  assert.ok(a.p.inSlot('log', '--format=%s').split(/\r?\n/).includes('docs(phase-5): gap slices (round 1)'));
+  assert.match(fs.readFileSync(path.join(logsDir(a.p.slot), 'supervisor.log'), 'utf8'), /the verification gaps were accepted by the owner's assistant, not by the owner: that signs nothing/);
+});
+
+test('close: past gap_rounds the owner gets a card that GSD will refuse; only the owner\'s own Go on goes on (#12)', async (t) => {
+  // the assistant's Go on on the card again: the phase stops for the owner
+  const a = await unsignedClose(t, { by: 'agent', rounds: 1 });
+  const seen = answerBy(t, a.p.slot, 2, 'agent');
+  assert.equal(await runStep(a.ctx, 'close'), 'stopped');
+  const q = seen[0];
+  assert.equal(q.question, 'Phase 5: GSD will refuse to complete this phase: its verification still lists goals not met, and only you can accept them. What should the build do?');
+  assert.match(q.context, /^Your assistant answered Go on to them, which is not your acceptance: GSD completes a phase only when its verification has passed\. Not met: the parity notes are written\. Goals not met: 1\./);
+  assert.deepEqual(q.options.map((o) => o.label), ['Try again', 'Go on', 'Stop here']);
+  assert.ok(q.details.includes(`failed: ${GAP}`), q.details.join(' | '));
+  const st = readLaneStatus(a.p.root, '5');
+  assert.equal(st.status, 'failed');
+  assert.match(st.reason, /^phase 5 build stopped at step close: GSD refuses to complete the phase while its verification lists goals not met, and only the owner's own Go on accepts them \(this one came by the owner's assistant, not by the owner\)$/);
+
+  // the owner's own Go on: their acceptance, as at the verify card; the lane is ready
+  const b = await unsignedClose(t, { by: 'agent', rounds: 1 });
+  answerBy(t, b.p.slot, 2, 'pane');
+  assert.equal(await runStep(b.ctx, 'close'), 'done');
+  assert.equal(readLaneStatus(b.p.root, '5').status, 'ready');
+  assert.equal(b.ctx.state.steps.verify.acceptedBy, 'pane');
+
+  // Try again: one more gap round
+  const c = await unsignedClose(t, { by: 'agent', rounds: 1, script: { plans: { [`${REL}/05-02-PLAN.md`]: compactPlan({ id: '05-02', files: ['src/c.js'], extra: ['gap_closure: true'] }) } } });
+  answerBy(t, c.p.slot, 1, 'agent');
+  assert.equal(await runStep(c.ctx, 'close'), 'gap');
+  assert.equal(c.ctx.state.gapRounds, 2);
+
+  // the owner's Go on at the verify card, and one an older turbo recorded without its channel: ready, as before
+  for (const by of ['session', null]) {
+    const d = await unsignedClose(t, { by, rounds: 1 });
+    assert.equal(await runStep(d.ctx, 'close'), 'done', String(by));
+    assert.equal(readLaneStatus(d.p.root, '5').status, 'ready', String(by));
+    assert.deepEqual(readQuestions(d.p.slot, '5'), [], String(by));
+  }
+});
+
+test('close in a checkout: gaps the owner\'s assistant accepted never reach phase.complete (#12)', async (t) => {
+  const r = await closeRig(t, { setup: (x) => { x.write(`${REL}/05-VERIFICATION.md`, gapsAndHuman); x.commit('docs: v'); } });
+  setStep(r.ctx.state, 'verify', acceptedBy('agent', gapsAndHuman));
+  r.ctx.state.gapRounds = 1;
+  r.ctx.save();
+  const seen = answerNext(t, r.root, '5', 3);
+  assert.equal(await runStep(r.ctx, 'close'), 'stopped');
+  assert.match(seen[0].question, /GSD will refuse to complete this phase/);
+  assert.equal(r.gsdCalls.some((a) => a[1] === 'phase.complete'), false);
+  assert.doesNotMatch(fs.readFileSync(path.join(r.root, '.planning', 'ROADMAP.md'), 'utf8'), /^- \[x\] \*\*Phase 5/m);
+
+  // a truth that names a file (the plain-words check refuses it in the context): the card goes with the rest of its
+  // explanation, the truth in its details; in the owner's language
+  const named = gapsAndHuman.replace(GAP, 'docs/notes/parity.md is written');
+  const ru = await closeRig(t, { config: { lang: 'ru' }, setup: (x) => { x.write(`${REL}/05-VERIFICATION.md`, named); x.commit('docs: v'); } });
+  setStep(ru.ctx.state, 'verify', acceptedBy('agent', named));
+  ru.ctx.state.gapRounds = 1;
+  ru.ctx.save();
+  const asked = answerNext(t, ru.root, '5', 3);
+  assert.equal(await runStep(ru.ctx, 'close'), 'stopped');
+  assert.equal(asked[0].question, 'Фаза 5: GSD откажется завершить эту фазу: в её проверке остались невыполненные цели, и принять их можете только вы. Что делать сборке?');
+  assert.match(asked[0].context, /^Ваш помощник ответил на них «Дальше», но это не ваше согласие: GSD завершает фазу, только когда её проверка пройдена\. Невыполненных целей: 1\./);
+  assert.doesNotMatch(asked[0].context, /Не выполнено:/);
+  assert.ok(asked[0].details.includes('failed: docs/notes/parity.md is written'), asked[0].details.join(' | '));
+  assert.match(fs.readFileSync(path.join(logsDir(ru.root), 'supervisor.log'), 'utf8'), /the halt card's explanation was refused \(.*\); asked with less of it/);
 });
 
 // v0.8.1 (live runs 2026-11-12/13): the lane's own STATE.md writes pushed the file over the project's size test; the

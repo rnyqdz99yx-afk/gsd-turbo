@@ -84,6 +84,25 @@ test('CI pending waits; red is told once per red commit and keeps the slot; gree
   assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'released');
 });
 
+test('#22: a refused push of the merge that the owner then pushes by hand releases the slot at the next check', async () => {
+  const { p, m, sha, bare } = await merged({ push: { mode: 'after-phase', ci: 'none' }, remote: true });
+  const id = mergeState(p.root, '3').pushRequestId;
+  writeJsonAtomic(recordFile(p.root, '3'), { requestId: id, phase: '3', remote: 'origin', at: 'x', outcome: 'refused', branch: 'main', sha, findings: [{ file: 'a.log', kind: 'forbidden name *.log' }] });
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'needs-owner');
+  assert.equal(readLaneStatus(p.root, '3').status, 'needs-owner');
+  // not on the remote yet: the refusal stays
+  await pushTick(m.ctx, new Date('2026-10-13T13:01:00.000Z'));
+  assert.equal(readJson(recordFile(p.root, '3')).outcome, 'refused');
+  // the owner pushes by hand, as the refusal tells; turbo pushes nothing itself
+  p.inMain('push', '-q', 'origin', 'main');
+  await pushTick(m.ctx, new Date('2026-10-13T13:01:20.000Z'));
+  const rec = readJson(recordFile(p.root, '3'));
+  assert.deepEqual([rec.requestId, rec.outcome, rec.already, rec.sha], [id, 'pushed', true, sha]);
+  assert.equal(gitIn(p.root, 'ls-remote', bare, 'refs/heads/main').split(/\s/)[0], sha);
+  assert.deepEqual(await mergeFollowUp(m.ctx, laneOf(p)), { outcome: 'released', sha });
+  assert.equal(readLaneStatus(p.root, '3').status, 'done');
+});
+
 test('a refused push or a CI timeout goes to the owner and keeps the slot; the lane record is written once', async () => {
   const { p, m, sha } = await merged({ push: { mode: 'after-phase', ci: 'github' } });
   const id = mergeState(p.root, '3').pushRequestId;

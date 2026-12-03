@@ -19,14 +19,15 @@ const finding = (code, title, file = 'src/a.js:3') => `### ${code}: ${title}\n\n
 const reviewOf = (...items) => ({ path: REVIEW, text: `---\nstatus: issues_found\n---\n\n# Code Review\n\n## Findings\n\n${items.join('\n')}` });
 const verification = (status) => ({ path: `${REL}/05-VERIFICATION.md`, text: `---\nphase: 05-demo\nstatus: ${status}\n---\n\n# Verification\n` });
 
-// A build project whose base is recorded, with src/a.js and a planning note committed after it.
-async function gatesRig(t, { script = {}, setup = null } = {}) {
+// A build project whose base is recorded, with src/a.js (or the file `code` names) and a planning note committed after
+// it.
+async function gatesRig(t, { script = {}, setup = null, code = 'src/a.js' } = {}) {
   const r = await buildRig({ script });
   if (setup) setup(r);
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
   t.after(() => ctx.release());
   ctx.state.base = r.git('rev-parse', 'HEAD');
-  r.write('src/a.js', 'module.exports = (n) => `Hello, ${n}`;\n');
+  r.write(code, 'module.exports = (n) => `Hello, ${n}`;\n');
   r.write('.planning/notes.md', 'notes\n');
   r.commit('feat: a');
   ctx.save();
@@ -73,6 +74,43 @@ test('review: a clean review ends the step', async (t) => {
   ctx.state.base = none.git('rev-parse', 'HEAD');
   assert.equal(await runStep(ctx, 'review'), 'skipped');
   assert.equal(ctx.state.steps.review.why, 'no code changed in this phase');
+});
+
+// #16: an adopted phase whose plans plain GSD executed (and main took in) before this build: its code lies before the
+// build's base, so a diff from the base is empty; the commits of those plans name it
+async function executedBeforeRig(t, { script = {}, subjects = ['feat(05-01): greet', 'test(05-01): greet'] } = {}) {
+  const r = await buildRig({ script });
+  r.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js', 'test/a.test.js'] }));
+  r.commit('docs(05): plan');
+  r.write('src/a.js', 'module.exports = (n) => `Hello, ${n}`;\n');
+  const first = r.commit(subjects[0]);
+  r.write('test/a.test.js', 'require("node:test");\n');
+  r.commit(subjects[1]);
+  r.write('src/c.js', 'module.exports = 3;\n');
+  r.commit('feat(05-011): not this plan');
+  r.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+  r.commit('docs(05-01): complete plan');
+  r.write('src/other.js', 'module.exports = 6;\n');
+  r.commit('feat(06-01): another phase, later');
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => ctx.release());
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  adoptRound(ctx, { round: 0 });
+  return { ...r, ctx, first };
+}
+
+test('review: plans executed before this build (an adopted phase) have their own commits\' code reviewed, from before the first of them (#16)', async (t) => {
+  const r = await executedBeforeRig(t, { script: { reviews: [clean] } });
+  assert.equal(await runStep(r.ctx, 'review'), 'done');
+  const [call] = byAgent(r, 'gsd-code-reviewer');
+  assert.ok(call.stdin.includes(`diff_base: ${r.git('rev-parse', `${r.first}^`)}`), call.stdin);
+  assert.ok(call.stdin.includes('files:\n  - src/a.js\n  - test/a.test.js\n</config>'), call.stdin);
+  assert.equal(r.git('log', '-1', '--format=%s'), 'docs(phase-5): code review');
+
+  // no commit names the plan: the skip says the review did not happen, not that nothing changed
+  const none = await executedBeforeRig(t, { subjects: ['greet', 'tests'] });
+  assert.equal(await runStep(none.ctx, 'review'), 'skipped');
+  assert.match(none.ctx.state.steps.review.why, /^no code review: plan 05-01 ran before this build and no commit of it was found \(GSD's subject <type>\(05-01\): …\)$/);
 });
 
 test('review: one fixer pass, then a review of the fix diff only', async (t) => {
@@ -229,9 +267,10 @@ test('the slices card never recommends Try again when no problem is in what the 
 });
 
 test('security: by the phase\'s signal; the auditor\'s verdict becomes SECURITY.md', async (t) => {
-  const neutral = await gatesRig(t);
+  // #23: only a phase whose files are all documentation, tests, styles or assets skips it
+  const neutral = await gatesRig(t, { code: 'docs/a.md' });
   assert.equal(await runStep(neutral.ctx, 'security'), 'skipped');
-  assert.equal(neutral.ctx.state.steps.security.why, needsSecurity(readPhaseInfo(neutral.root, '5')).why);
+  assert.equal(neutral.ctx.state.steps.security.why, needsSecurity(readPhaseInfo(neutral.root, '5'), { files: ['docs/a.md'] }).why);
 
   const auth = (x) => {
     x.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/auth/session.js'] }));
@@ -268,18 +307,27 @@ test('security: by the phase\'s signal; the auditor\'s verdict becomes SECURITY.
   assert.match(seenD[0].question, /security check/);
 });
 
+// #23: a phase serving private data that no word of its goal or criteria named skipped the audit
+test('security: with no signal the audit still runs for a phase that changed code, and the log says why (#23)', async (t) => {
+  const r = await gatesRig(t, { script: { audits: ['## SECURED\n\n**threats_open:** 0\n'] } });
+  assert.equal(await runStep(r.ctx, 'security'), 'done');
+  const [audit] = byAgent(r, 'gsd-security-auditor');
+  assert.ok(audit.stdin.includes('- src/a.js'), audit.stdin);
+  assert.ok(r.lines.some((l) => l.includes('security: no auth, private data or cross-user signal, but code file "src/a.js": the audit runs unless every planned or changed file is documentation, a test, a style or an asset')), r.lines.join('\n'));
+});
+
 test('security: while GSD\'s own workflow.security_enforcement is on the audit runs whatever the signals (B5 demo: GSD\'s verify-work needs SECURITY.md)', async (t) => {
   const enforce = (value) => (x) => {
     x.write('.planning/config.json', `${JSON.stringify({ workflow: { security_enforcement: value } })}\n`);
     x.commit('chore: GSD security switch');
   };
-  const on = await gatesRig(t, { script: { audits: ['## SECURED\n\n**threats_open:** 0\n'] }, setup: enforce(true) });
-  assert.equal(needsSecurity(readPhaseInfo(on.root, '5')).yes, false);
+  const on = await gatesRig(t, { script: { audits: ['## SECURED\n\n**threats_open:** 0\n'] }, setup: enforce(true), code: 'docs/a.md' });
+  assert.equal(needsSecurity(readPhaseInfo(on.root, '5'), { files: ['docs/a.md'] }).yes, false);
   assert.equal(await runStep(on.ctx, 'security'), 'done');
   assert.equal(byAgent(on, 'gsd-security-auditor').length, 1);
   assert.match(fs.readFileSync(path.join(on.phaseDir, '05-SECURITY.md'), 'utf8'), /^threats_open: 0$/m);
 
-  const off = await gatesRig(t, { setup: enforce(false) });
+  const off = await gatesRig(t, { setup: enforce(false), code: 'docs/a.md' });
   assert.equal(await runStep(off.ctx, 'security'), 'skipped');
   assert.equal(byAgent(off, 'gsd-security-auditor').length, 0);
 });

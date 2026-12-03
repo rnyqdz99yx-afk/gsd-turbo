@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { tmpDir } from './helpers/tmp.mjs';
+import { execFileSync } from 'node:child_process';
+import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { PHASES, ROADMAP } from './fixtures/roadmap-lanes.mjs';
 import { writeAnswers } from '../lib/questions.mjs';
 import { readAnnotateAttempt, readJobStatus, writeAnnotateAttempt, writeJobStatus } from '../lib/run-status.mjs';
@@ -40,6 +41,28 @@ test('prep first: every unfinished phase of the range without CONTEXT.md, in pha
   assert.deepEqual(pendingJobs(ctx(root, { lanes, config: { ...SLOTS, max_prep: 2 } }), MORE), [{ kind: 'prep', phase: '5' }]);
   assert.deepEqual(pendingJobs(ctx(root, { lanes, config: { ...SLOTS, max_prep: 1 } }), MORE), []);
   assert.deepEqual(pendingJobs(ctx(root, { config: { ...SLOTS, max_prep: 0 } }), MORE), []);
+});
+
+// Journal 2026-12-03 (a live run): phases inserted into the control checkout's ROADMAP and not committed yet got prep
+// lanes; their slots, prepared from the committed main branch, had no such phase, and both preps failed for the run
+test('a phase only the working tree\'s ROADMAP has waits for its commit: no prep, no failure, and no markup in its place', () => {
+  const root = tmpGitRepo();
+  const git = (...a) => execFileSync('git', a, { cwd: root, stdio: 'pipe' });
+  fs.mkdirSync(path.join(root, '.planning'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.planning', 'ROADMAP.md'), ROADMAP);
+  for (const n of ['2', '3', '4']) {
+    const dir = path.join(root, '.planning', 'phases', `0${n}-p${n}`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `0${n}-CONTEXT.md`), '# ctx\n');
+  }
+  git('add', '-A');
+  git('commit', '-q', '-m', 'roadmap');
+  // phase 5 inserted in the working tree only
+  fs.writeFileSync(path.join(root, '.planning', 'ROADMAP.md'), ROADMAP5);
+  assert.deepEqual(pendingJobs(ctx(root), WIDE), [], 'neither its prep nor the markup');
+  assert.equal(readJobStatus(root, { kind: 'prep', phase: '5' }), null);
+  git('commit', '-q', '-am', 'phase 5');
+  assert.deepEqual(pendingJobs(ctx(root), WIDE), [{ kind: 'prep', phase: '5' }]);
 });
 
 test('a failed or prepped prep is not queued again; checkout mode and safe mode queue nothing', () => {

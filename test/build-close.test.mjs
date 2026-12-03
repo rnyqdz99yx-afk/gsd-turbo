@@ -18,7 +18,7 @@ import { appendInbox, formatInboxMessage } from '../lib/inbox.mjs';
 import { recordSessionUsage } from '../lib/cost.mjs';
 import { IntegrateRefused, integrateMain, holdFile } from '../lib/integrate.mjs';
 import { writeOwnerStop } from '../lib/autostart.mjs';
-import { slotGit } from '../lib/slots.mjs';
+import { depsPlan, ensureDeps, slotGit } from '../lib/slots.mjs';
 import { gsdCoreDir, logsDir, runDir } from '../lib/paths.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
 import { gsdText } from '../lib/gates.mjs';
@@ -345,8 +345,9 @@ test('close in a checkout: a requirement row with a note in its Status stays as 
 });
 
 // A slot of phase 5 (Stage 4 L0's helpers) with the build state's B4 fields, gsd-tools answered by a stub.
-async function slotRig(t, { integrate = null, turbo = {}, script = {}, gsd: gsdFake = null } = {}) {
-  const p = laneProject({ job: { kind: 'phase', phase: '5' }, files: { [`${REL}/05-CONTEXT.md`]: '# Context\n', [`${REL}/05-VERIFICATION.md`]: verification('passed'), '.planning/ROADMAP.md': '# Roadmap\n\n### Phase 5: Demo Feature\n' } });
+// files: more files of the main checkout; deps: build deps over the rig's.
+async function slotRig(t, { integrate = null, turbo = {}, script = {}, gsd: gsdFake = null, files = {}, deps = {} } = {}) {
+  const p = laneProject({ job: { kind: 'phase', phase: '5' }, files: { [`${REL}/05-CONTEXT.md`]: '# Context\n', [`${REL}/05-VERIFICATION.md`]: verification('passed'), '.planning/ROADMAP.md': '# Roadmap\n\n### Phase 5: Demo Feature\n', ...files } });
   fakeGsdCore(p.slot);
   const rec = turboRec(turbo);
   const gsd = gsdFake ?? ((args) => {
@@ -356,10 +357,43 @@ async function slotRig(t, { integrate = null, turbo = {}, script = {}, gsd: gsdF
   });
   const git = slotGit(ISOLATED);
   const r = await buildRig({ script, deps: { turbo: rec.fn, gsd, integrate: integrate ?? ((root, phase) => integrateMain(root, phase, { git })) } });
-  const ctx = await openBuild(p.slot, '5', { deps: { ...r.deps, gsd, turbo: rec.fn, integrate: integrate ?? ((root, phase) => integrateMain(root, phase, { git })) } });
+  const ctx = await openBuild(p.slot, '5', { deps: { ...r.deps, gsd, turbo: rec.fn, integrate: integrate ?? ((root, phase) => integrateMain(root, phase, { git })), ...deps } });
   t.after(() => ctx.release());
   return { p, r, ctx, turbo: rec, git };
 }
+
+// #11: a phase merged into main changed a lockfile while this lane ran; the lane's close took in the main branch and
+// ran the full suite on the slot's old node_modules: the other phase's tests went red and a «red» card followed. A
+// lockfile changed since the slot's last install is installed before the next test run, once per lockfile.
+test('close in a slot: a lockfile the main branch brought in is installed before the full run, once (#11)', async (t) => {
+  const rig = async ({ code, turbo, script = {} }) => {
+    const order = [];
+    const run = () => {
+      order.push('install');
+      return { code, tail: code ? 'the registry cannot be reached' : '' };
+    };
+    const a = await slotRig(t, {
+      files: { 'package-lock.json': '{"lockfileVersion":3,"v":1}\n' }, script,
+      turbo: { 'test-changed': turbo.map((c) => () => { order.push('tests'); return { code: c, out: c ? 'red\n' : '' }; }) },
+      deps: { ensureDeps: (slot, config) => ensureDeps(slot, config, { run }) },
+    });
+    assert.deepEqual(depsPlan(a.p.slot, a.ctx.config).map((x) => x.action), ['unchanged'], 'the slot installed its lockfile when it was prepared');
+    a.p.writeMain('package-lock.json', '{"lockfileVersion":3,"v":2}\n');
+    a.p.commitMain('feat: another phase bumps a dependency');
+    assert.equal(await runStep(a.ctx, 'close'), 'done');
+    assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
+    return { a, order, log: fs.readFileSync(path.join(logsDir(a.p.slot), 'supervisor.log'), 'utf8') };
+  };
+  const ok = await rig({ code: 0, turbo: [0] });
+  assert.deepEqual(ok.order, ['install', 'tests']);
+  assert.match(ok.log, /installed the project root after a lockfile change, before the tests/);
+  assert.deepEqual(depsPlan(ok.a.p.slot, ok.a.ctx.config).map((x) => x.action), ['unchanged']);
+
+  // a failed install is tried once: the tests run as the checkout stands, and the run after the fixer tries no install
+  const bad = await rig({ code: 1, turbo: [1, 0], script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
+  assert.deepEqual(bad.order, ['install', 'tests', 'tests']);
+  assert.match(bad.log, /warn: the install after a lockfile change failed \(.*the registry cannot be reached\); the tests run as the checkout stands/);
+});
 
 test('close in a slot: integrate, full tests, verification, then ready', async (t) => {
   const a = await slotRig(t);

@@ -110,6 +110,19 @@ test('tmpGitRepo ignores the global git config (hooks, autocrlf)', (t) => {
   assert.notEqual(path.resolve(repo, get('core.hooksPath')), path.resolve(hooks));
 });
 
+test('a test run started by git (GIT_DIR and GIT_WORK_TREE inherited) never acts on the caller\'s repository', () => {
+  const host = tmpGitRepo();
+  const state = () => [execFileSync('git', ['rev-parse', 'HEAD'], { cwd: host, encoding: 'utf8' }), fs.readFileSync(path.join(host, '.git', 'config'), 'utf8')];
+  const before = state();
+  const helper = new URL('./helpers/tmp.mjs', import.meta.url).href;
+  const code = `import { tmpGitRepo } from ${JSON.stringify(helper)}; process.stdout.write(tmpGitRepo());`;
+  const env = { ...process.env, GIT_DIR: path.join(host, '.git'), GIT_WORK_TREE: host };
+  const made = execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env, windowsHide: true });
+  assert.notEqual(path.resolve(made), path.resolve(host));
+  assert.ok(fs.existsSync(path.join(made, '.git', 'config')));
+  assert.deepEqual(state(), before);
+});
+
 test('writeJsonAtomic throws and leaves no tmp file when the rename fails', () => {
   const dir = tmpDir('fsx');
   const target = path.join(dir, 'occupied');

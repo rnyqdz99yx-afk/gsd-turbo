@@ -105,6 +105,42 @@ test('an invalid analysis is refused with every problem and changes nothing', ()
   assert.deepEqual(validateAnalysis(null, { targets: ['2'], unfinished: ['2'], gates: [], deps: new Map() }), ['the analysis is not a JSON object with a phases object']);
 });
 
+// v0.11.5 (seen live 2026-12-03): an ok pair the scheduler would never run side by side (their areas overlap under
+// the scheduler's own areasOverlap) is refused with the clashing masks; a phase that is not marked up again is checked
+// with its lanes.json areas. Only the areas as written: a low-confidence phase is checked by them (the scheduler counts
+// it as every path in any case), a phase without areas is not checked.
+test('apply refuses an ok pair whose areas overlap as the scheduler reads them, naming the clashing masks', () => {
+  const root = project();
+  const roadmap = fs.readFileSync(roadmapFile(root), 'utf8');
+  const clash = { ...GOOD, phases: { ...GOOD.phases, 4: { areas: ['docs/**', 'src/api/*.ts'], gates: [], confidence: 'high' } } };
+  assert.throws(() => applyAnalysis(root, clash, { phases: PH, config: {}, now: NOW }), (e) => {
+    assert.ok(e instanceof AnnotateRefused);
+    assert.deepEqual(e.problems, ['pair 2/4: ok, but their areas overlap: src/api/** (phase 2) and src/api/*.ts (phase 4); narrow the masks, or mark the pair conflict']);
+    return true;
+  });
+  const preview = (analysis) => validateAnalysis(analysis, { targets: ['2', '3', '4'], unfinished: ['2', '3', '4'], gates: ['prod-deploy'], deps: new Map() });
+  assert.deepEqual(preview({ ...GOOD, phases: { ...GOOD.phases, 4: { ...GOOD.phases['4'], confidence: 'low' } } }), [], 'low: its written areas are disjoint');
+  assert.deepEqual(preview({ ...GOOD, phases: { ...GOOD.phases, 4: { areas: ['web/x.js'], gates: [], confidence: 'low' } } }), ['pair 3/4: ok, but their areas overlap: web/** (phase 3) and web/x.js (phase 4); narrow the masks, or mark the pair conflict']);
+  const { 4: _left, ...without4 } = GOOD.phases;
+  assert.deepEqual(preview({ ...GOOD, phases: without4 }), [], 'a target left out has no areas to check');
+  assert.equal(fs.readFileSync(roadmapFile(root), 'utf8'), roadmap);
+  assert.ok(!fs.existsSync(lanesFile(root)));
+  // * within one segment: scripts/*.js and scripts/spikes/** are disjoint
+  const narrow = { ...GOOD, phases: { ...GOOD.phases, 2: { areas: ['scripts/*.js', 'src/api/**'], gates: [], confidence: 'high' }, 4: { areas: ['scripts/spikes/**', 'docs/**'], gates: [], confidence: 'high' } } };
+  applyAnalysis(root, narrow, { phases: PH, config: {}, now: NOW });
+  assert.equal(readLanesFile(root).fresh, true);
+  // a second run: phase 4 is marked up again, phase 3 keeps its lanes.json areas (web/**) and is checked with them
+  fs.writeFileSync(roadmapFile(root), fs.readFileSync(roadmapFile(root), 'utf8').replace('**Depends on**: Phase 2, Phase 3', '**Depends on**: Phase 2'));
+  const PH2 = PH.map((p) => (p.number === '4' ? { ...p, deps: ['2'] } : p));
+  assert.throws(() => applyAnalysis(root, { phases: { 4: { areas: ['web/app.js'], gates: [], confidence: 'high' } }, pairs: [['3', '4', 'ok', 'no shared files']] }, { phases: PH2, config: {}, now: NOW }), (e) => {
+    assert.deepEqual(e.problems, ['pair 3/4: ok, but their areas overlap: web/** (phase 3) and web/app.js (phase 4); narrow the masks, or mark the pair conflict']);
+    return true;
+  });
+  // the direct call without the kept phases' markup: nothing to check a phase that is no target with
+  assert.deepEqual(validateAnalysis({ phases: { 4: { areas: ['**'], gates: [], confidence: 'high' } }, pairs: [['3', '4', 'ok', 'x']] }, { targets: ['4'], unfinished: ['3', '4'], gates: [], deps: new Map() }), []);
+  assert.deepEqual(validateAnalysis({ phases: { 4: { areas: ['**'], gates: [], confidence: 'high' } }, pairs: [['3', '4', 'ok', 'x']] }, { targets: ['4'], unfinished: ['3', '4'], gates: [], deps: new Map(), others: { 3: { areas: ['web/**'] } } }), ['pair 3/4: ok, but their areas overlap: web/** (phase 3) and ** (phase 4); narrow the masks, or mark the pair conflict']);
+});
+
 test('a target the analyst left out is recorded with low confidence; a second run marks up only the stale phase and keeps the rest', () => {
   const root = project();
   const { 4: _drop, ...two } = GOOD.phases;

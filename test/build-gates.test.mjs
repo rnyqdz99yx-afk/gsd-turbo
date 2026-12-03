@@ -9,6 +9,7 @@ import { needsSecurity, readPhaseInfo } from '../lib/phase-signals.mjs';
 import { liveAnswer, readAnswers, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { runDir } from '../lib/paths.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -21,8 +22,8 @@ const verification = (status) => ({ path: `${REL}/05-VERIFICATION.md`, text: `--
 
 // A build project whose base is recorded, with src/a.js (or the file `code` names) and a planning note committed after
 // it.
-async function gatesRig(t, { script = {}, setup = null, code = 'src/a.js' } = {}) {
-  const r = await buildRig({ script });
+async function gatesRig(t, { script = {}, setup = null, code = 'src/a.js', deps = {} } = {}) {
+  const r = await buildRig({ script, deps });
   if (setup) setup(r);
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
   t.after(() => ctx.release());
@@ -146,6 +147,29 @@ test('review: one fixer pass, then a review of the fix diff only', async (t) => 
   assert.ok(second.stdin.includes('1. WR-01 (warning, the fixer did not fix it): no trim'), second.stdin);
   assert.equal(r.ctx.state.steps.review.rounds, 1);
   assert.ok(fs.readdirSync(path.join(runDir(r.root), 'build-p5')).some((n) => /^tests-retest-\d+\.log$/.test(n)), 'a plain test-changed ran after the fixer');
+});
+
+// v0.11.8 (the merge path's run alone, for the retest after the fixes too): a test red in its first run only, the
+// phase base green
+test('v0.11.8: a retest after the review fixes red only on tests that pass when run again alone counts green: no card', async (t) => {
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const flaky = `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('a', () => {\n  if (!fs.existsSync(${JSON.stringify(flag)})) {\n    fs.writeFileSync(${JSON.stringify(flag)}, '');\n    assert.fail('timed out under load');\n  }\n});\n`;
+  const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hello, ${n ?? "you"}`;\n' }, message: 'fix(05): CR-01 null check', result: 'CR-01 — fixed abc1234' };
+  const r = await gatesRig(t, {
+    script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [fix] },
+    deps: { baseTests: async () => ({ green: true, code: 0, log: null, tests: [], whole: null, leftover: null }) },
+    setup: (x) => {
+      x.write('test/a.test.js', flaky);
+      x.commit('test: a');
+    },
+  });
+  assert.equal(await runStep(r.ctx, 'review'), 'done');
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  assert.equal(fixers(r).length, 1);
+  const [f] = r.ctx.state.flakes;
+  assert.deepEqual([f.after, f.run, f.step, f.tests], [null, 'retest', 'review', ['test/a.test.js > a']]);
+  assert.match(f.log, /tests-retest-\d+\.log$/);
+  assert.ok(r.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone (test/a.test.js > a): that red was not the code's, the retest counts green")), r.lines.join('\n'));
 });
 
 test('review: a second round only for a new critical', async (t) => {

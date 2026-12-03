@@ -21,7 +21,7 @@ import { NOT_READ_AT_START, SESSION_START_HEAD, briefText, capPage, phasesKey, r
 import { phaseNotes } from '../lib/inbox.mjs';
 import { heldAfterMerge, mergeState } from '../lib/merge.mjs';
 import { doctor } from '../lib/doctor.mjs';
-import { runDaemon, resumableLane, resumableLanes } from '../lib/supervisor.mjs';
+import { runDaemon, resumableLane, resumableLanes, sweepLeftoverTmp } from '../lib/supervisor.mjs';
 import { comparePhase, inRange, rangeLabel } from '../lib/scheduler.mjs';
 import { msg } from '../lib/messages.mjs';
 import { notify } from '../lib/notify.mjs';
@@ -772,6 +772,8 @@ async function daemon(root, mode = 'safe', range = null, { planOnly: asked = fal
         initial = { ...initial, lane: null, halted: true };
       }
     }
+    // v0.11.5: the lane temp directories of this project that no lane uses (left by a session that still held them)
+    sweepLeftoverTmp(ctx, { prev, initial });
     // pid on disk before the first tick, so status and a second start see this daemon at once
     writeJsonAtomic(supPath(root), { ...initial, pid: process.pid, updatedAt: new Date().toISOString() });
     final = await runDaemon({ ctx, statePath: supPath(root), initial, intervalMs: poll * 1000, sleep: leaseSleep(root, ctx.deps.log) });

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { HEAD, UAT } from './fixtures/uat-sample.mjs';
-import { parseUat, applyUatResults, evidenceManifest, ownerRequest, ownerRequestFiles, scanSecrets, recordUat } from '../lib/uat.mjs';
+import { parseUat, applyUatResults, evidenceManifest, ownerRequest, ownerRequestFiles, scanSecrets, recordUat, retestRows } from '../lib/uat.mjs';
 import { fakeSlot } from './helpers/slots.mjs';
 import { splitItem, itemText, uatPlan } from '../lib/uat-classify.mjs';
 
@@ -251,6 +251,39 @@ test('an owner-reported pass (#7): a C row the owner\'s answer or note says pass
   // without the owner's word a C row never passes
   assert.throws(apply({ test: 6, result: 'pass', class: 'C', evidence: EV }), /test 6: a pass result cannot have class C/);
   assert.throws(() => applyUatResults(PHONE_UAT, [{ test: 6, result: 'pass', class: 'C', answer: 'ask-3' }], { head: HEAD, phase: '3' }), /ask-3 is no answer of the owner/);
+});
+
+// #30: the verifier's owner item «decide on the open warnings of the re-review: fix them or accept them» could not be
+// recorded as an issue (class D), so only a hand edit of the UAT file sent the warnings to a gap round. Finding a defect
+// signs nothing: an issue takes a row of any class, with turbo's Gaps entry as for an A or B issue. A pass on a C or D row
+// stays the owner's, also after the gap round: the row comes back to pending with the class turbo-uat recorded.
+test('#30: an issue on a C or D row is recorded with its Gaps entry; after the gap round a pass on it is still refused', () => {
+  const opts = { head: HEAD, phase: '3' };
+  // test 2 is D by its text; test 1 is D because turbo-uat raised it (its text alone reads as A, C1)
+  const uat = UAT.replace('### 1. Settings page shows the saved value\nexpected: the value persists after reload', '### 1. Owner confirms the pricing page copy\nexpected: the copy is final');
+  const raised = applyUatResults(uat, [{ test: 1, result: 'owner', class: 'D' }], opts);
+  const issue = (test) => ({ test, result: 'issue', class: 'D', reported: 'the re-review left three warnings open', severity: 'major' });
+  const out = applyUatResults(raised, [issue(1), issue(2)], opts);
+  for (const n of [1, 2]) {
+    const t = parseUat(out).tests.find((x) => x.number === n);
+    assert.deepEqual([t.result, t.fields.source, t.fields.class, t.fields.signed], ['issue', 'turbo-uat', 'D', undefined], `test ${n}`);
+    const gap = entry(out, `- gap_id: G-3-${n}`).split('\n');
+    for (const l of ['  status: failed', '  reason: "turbo-uat reported: the re-review left three warnings open"', `  test: ${n}`]) assert.ok(gap.includes(l), l);
+  }
+  assert.deepEqual(gsdView(out).filter((x) => x.n <= 2).map((x) => x.result), ['issue', 'issue']);
+  assert.ok(out.includes('\nissues: 2\n'));
+  // a live check the owner did and found broken is an issue too
+  const phone = parseUat(applyUatResults(PHONE_UAT, [{ test: 6, result: 'issue', class: 'C', reported: 'no push arrived' }], opts)).tests.find((x) => x.number === 6);
+  assert.deepEqual([phone.result, phone.fields.class], ['issue', 'C']);
+  // a pass on a D row is never the recorder's: only the owner signs it
+  assert.throws(() => applyUatResults(uat, [{ test: 2, result: 'pass', class: 'D', evidence: EV }], opts), /test 2: a pass result cannot have class D$/);
+  assert.throws(() => applyUatResults(raised, [{ ...issue(1), class: 'A' }], opts), /class A is below the class D turbo-uat recorded for this test/);
+  // the gap round puts the rows back to pending: each keeps the class turbo-uat recorded, so no later run lowers it
+  const back = retestRows(out, { round: 1 }).text;
+  assert.match(back, /### 1\. Owner confirms the pricing page copy\nexpected: the copy is final\nresult: \[pending\]\nretest: "gap round 1: was an issue: the re-review left three warnings open"\nsource: turbo-uat\nclass: D\n/);
+  assert.deepEqual(uatPlan(parseUat(back).tests).filter((i) => i.test <= 2).map((i) => [i.test, i.class]), [[1, 'D'], [2, 'D']]);
+  assert.throws(() => applyUatResults(back, [{ test: 1, result: 'pass', class: 'A', evidence: EV }], opts), /class A is below the class D turbo-uat recorded for this test/);
+  assert.throws(() => applyUatResults(back, [{ test: 1, result: 'pass', class: 'D', evidence: EV }], opts), /a pass result cannot have class D/);
 });
 
 test('one-line fields turn every control character, a lone CR and U+2028/U+2029 into a space (M6)', () => {

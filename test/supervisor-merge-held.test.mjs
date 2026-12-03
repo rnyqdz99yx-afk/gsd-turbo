@@ -124,5 +124,23 @@ for (const resumedFirst of [false, true]) {
     assert.equal(launches(b), 0);
     assert.equal(completes(calls), 1, 'no phase.complete after the owner\'s');
     assert.equal(st.halted, false);
+    // v0.11.5 (seen live 2026-12-03): the merge record stays held after the merge; with the phase complete in GSD its
+    // merge counts as over, so its salvage branches may leave their slot (lib/slots.mjs prepareSlot salvageDone)
+    assert.equal(mergeState(p.root, '3').state, 'needs-owner');
+    assert.equal(merge.mergeSettled(mergeState(p.root, '3'), () => true), true);
+    assert.equal(merge.mergeSettled(mergeState(p.root, '3'), () => false), false, 'not complete in GSD: still blocking');
   });
 }
+
+test('v0.11.5: mergeSettled: released, merged with its complete commit, or held after the merge while GSD lists the phase finished', () => {
+  const asked = [];
+  const finished = (v) => () => (asked.push(v), v);
+  assert.equal(merge.mergeSettled({ state: 'released' }, finished(false)), true);
+  assert.equal(merge.mergeSettled({ state: 'merged', completed: true }, finished(false)), true);
+  assert.equal(merge.mergeSettled({ state: 'merged' }, finished(true)), false, 'merged, not completed: push and CI pending is no end');
+  assert.equal(merge.mergeSettled({ state: 'needs-owner', afterMerge: true }, finished(true)), true);
+  assert.equal(merge.mergeSettled({ state: 'needs-owner', afterMerge: false }, finished(true)), false, 'nothing was merged');
+  assert.equal(merge.mergeSettled({ state: 'reintegrate' }, finished(true)), false);
+  assert.equal(merge.mergeSettled(null, finished(true)), false);
+  assert.deepEqual(asked, [true], 'GSD is asked only for a held merge');
+});

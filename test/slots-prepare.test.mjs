@@ -271,3 +271,49 @@ test('a linked node_modules refuses every prepare before fetch and clean, instal
   refused(() => prepareSlot(p.root, 1, { kind: 'phase', phase: '4' }, failing), 'install');
   assert.deepEqual([branchOf(s1), readSlotRecord(s1).job.phase, listSlots(p.root, t.config, t.deps)[0].state], ['turbo/p4', '3', 'free'], 'no job recorded: the next prepare starts over');
 });
+
+// v0.11.5 (seen live 2026-12-03): four turbo-salvage/<slice>-<UTC> branches of a phase merged and closed kept their slot
+// from a prep job until they were bundled by hand. Those of a phase whose merge is over (salvageDone) go into a verified
+// bundle under the project's run directory and are deleted; any other branch still refuses, and then nothing changes.
+test('v0.11.5: salvage branches of a phase whose merge is over are bundled, verified and deleted; any other phase\'s keep blocking', () => {
+  const { p, t, s1 } = ready();
+  prepareSlot(p.root, 1, { kind: 'phase', phase: '39.1' }, t.deps);
+  const salvage = (name, file) => {
+    gitIn(s1, 'checkout', '-q', '-b', name, 'origin/main');
+    fs.writeFileSync(path.join(s1, file), file);
+    gitIn(s1, 'add', file);
+    gitIn(s1, 'commit', '-q', '-m', `wip ${file}`);
+    return head(s1);
+  };
+  const ours = ['turbo-salvage/39.1-08-20261203T010203Z', 'turbo-salvage/39.1-08-20261203T010203Z-2', 'turbo-salvage/fix-39.1-08-20261203T020000Z'];
+  const tips = ours.map((b, i) => salvage(b, `w${i}.js`));
+  const other = salvage('turbo-salvage/39.10-01-20261203T010203Z', 'x.js');
+  gitIn(s1, 'checkout', '-q', 'turbo/p39.1');
+  releaseSlot(p.root, 1, { outcome: 'merged', config: t.config });
+  const asked = [];
+  const done = { ...t.deps, salvageDone: (phase) => (asked.push(phase), phase === '39.1') };
+  const bundles = path.join(p.root, '.planning', 'turbo', 'run', 'salvage');
+  // without the check, and with another phase's branch there: refused as before, nothing changed
+  refused(() => prepareSlot(p.root, 1, { kind: 'prep', phase: '42' }, t.deps), 'unmerged', /turbo-salvage\/39\.1-08-20261203T010203Z/);
+  refused(() => prepareSlot(p.root, 1, { kind: 'prep', phase: '42' }, done), 'unmerged', /turbo-salvage\/39\.10-01-20261203T010203Z/);
+  assert.deepEqual(asked.sort(), ['39.1', '39.10']);
+  assert.deepEqual(ours.map((b) => gitIn(s1, 'rev-parse', b)), tips);
+  assert.equal(fs.existsSync(bundles), false);
+  // a branch named otherwise keeps blocking too
+  gitIn(s1, 'branch', '-q', '-D', 'turbo-salvage/39.10-01-20261203T010203Z');
+  gitIn(s1, 'branch', '-q', 'turbo-salvage/39.1-odd', other);
+  refused(() => prepareSlot(p.root, 1, { kind: 'prep', phase: '42' }, done), 'unmerged', /turbo-salvage\/39\.1-odd/);
+  gitIn(s1, 'branch', '-q', '-D', 'turbo-salvage/39.1-odd');
+  // only the merged phase's salvage is left: bundled, checked, deleted; the slot takes the job
+  const r = prepareSlot(p.root, 1, { kind: 'prep', phase: '42' }, done);
+  assert.equal(r.branch, 'turbo/prep-42');
+  assert.equal(r.salvaged.length, 1);
+  const [{ phase, bundle, branches }] = r.salvaged;
+  assert.deepEqual([phase, path.dirname(bundle), branches], ['39.1', bundles, [...ours].sort()]);
+  assert.match(path.basename(bundle), /^p39\.1-slot1-20261013T120000Z\.bundle$/);
+  assert.equal(gitIn(s1, 'branch', '--list', 'turbo-salvage/*'), '');
+  // the bundle holds each branch at its tip and is complete against the main checkout
+  const heads = gitIn(p.root, 'bundle', 'list-heads', bundle).split(/\r?\n/).sort();
+  assert.deepEqual(heads, ours.map((b, i) => `${tips[i]} refs/heads/${b}`).sort());
+  gitIn(p.root, 'bundle', 'verify', '-q', bundle);
+});

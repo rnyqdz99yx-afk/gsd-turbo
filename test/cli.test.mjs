@@ -561,6 +561,18 @@ test('stop with a stale heartbeat clears the lock too; a daemon that only looked
   assert.match(logOf(p.root), /lease lost/);
 });
 
+// #14: the prep window tells this run's prep records from an earlier run's by the run's start (lib/prep.mjs runStartedAt)
+test('#14: each daemon run records when it started in supervisor.json (runStartedAt), a new run a new time', async () => {
+  const p = fakeProject();
+  const before = Date.now();
+  assert.equal((await runAsync(['daemon'], p.root, p.env)).code, 0);
+  const first = readSup(p.root).runStartedAt;
+  assert.ok(Date.parse(first) >= before - 1000, String(first));
+  writeSup(p.root, { ...readSup(p.root), finished: false });
+  assert.equal((await runAsync(['daemon'], p.root, p.env)).code, 0);
+  assert.ok(Date.parse(readSup(p.root).runStartedAt) > Date.parse(first), 'the next daemon is a new run');
+});
+
 // #10: another project's turbo-run update replaced turbo under this project's running supervisor
 test('#10: a running daemon is in the supervisor registry of its install, where another project\'s update finds it; stop and its own exit end that', async (t) => {
   const p = fakeProject({ phases: [{ number: '4', name: 'four', phase_complete: false }], config: { notify: { desktop: false, telegram: false }, poll_seconds: 5, lean: { enabled: false } } });

@@ -42,15 +42,23 @@ test('prep first: every unfinished phase of the range without CONTEXT.md, in pha
   assert.deepEqual(pendingJobs(ctx(root, { config: { ...SLOTS, max_prep: 0 } }), MORE), []);
 });
 
-test('a prepped prep or one that failed in this run is not queued again; checkout mode and safe mode queue nothing', () => {
+test('a failed or prepped prep is not queued again; checkout mode and safe mode queue nothing', () => {
   const root = project({ context: ['2'] });
   writeJobStatus(root, { kind: 'prep', phase: '3' }, 'failed', { reason: 'x' });
   writeJobStatus(root, { kind: 'prep', phase: '4' }, 'prepped');
-  // this run's failure (supervisor.json jobsFailed) holds it back; the record alone may be an earlier run's (defect e)
-  assert.deepEqual(pendingJobs(ctx(root, { failed: ['prep-3'] }), MORE), [{ kind: 'prep', phase: '5' }]);
+  assert.deepEqual(pendingJobs(ctx(root), MORE), [{ kind: 'prep', phase: '5' }]);
   assert.deepEqual(pendingJobs(ctx(root, { config: { lanes: { mode: 'checkout' } } }), MORE), []);
   assert.deepEqual(pendingJobs(ctx(root, { mode: 'safe' }), MORE), []);
 });
+
+// #14, defect e: when the run started (supervisor.json runStartedAt). LATER: the records a test wrote are an earlier
+// run's; EARLIER: they are this run's.
+const LATER = () => new Date(Date.now() + 60000).toISOString();
+const EARLIER = '2000-01-01T00:00:00.000Z';
+const writeRunStart = (root, at) => {
+  fs.mkdirSync(path.join(root, '.planning', 'turbo', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'run', 'supervisor.json'), JSON.stringify({ pid: null, runStartedAt: at }));
+};
 
 test('defect e: a prep that failed in an earlier supervisor run is queued once more in a new run, never again in the same run', () => {
   const root = project({ context: ['2'] });
@@ -59,33 +67,44 @@ test('defect e: a prep that failed in an earlier supervisor run is queued once m
   // the first try failed for a reason that later stopped holding (the phase existed only as uncommitted ROADMAP edits);
   // the owner's commit leaves the ROADMAP text on disk as it was, so only a new run lets it try again
   writeJobStatus(root, { kind: 'prep', phase: '3' }, 'failed', { reason: 'phase 3 is not in the committed ROADMAP' });
-  assert.deepEqual(at({}), [{ kind: 'prep', phase: '3' }], 'a new run: the earlier failure does not block');
-  // it fails again in this run: supervisor.json jobsFailed keeps it out until the next start; the window moves on
-  assert.deepEqual(at({ failed: ['prep-3'] }), [{ kind: 'prep', phase: '4' }]);
-  assert.deepEqual(at({ failed: ['prep-3', 'prep-4', 'prep-5'] }), []);
-  // a prepped record still holds: the prep's work is merged or on its way
+  const later = LATER();
+  assert.deepEqual(at({ runStartedAt: later }), [{ kind: 'prep', phase: '3' }], 'a new run: the earlier failure does not block');
+  // the run start the daemon wrote into supervisor.json is read when the caller gives none
+  writeRunStart(root, later);
+  assert.deepEqual(at({}), [{ kind: 'prep', phase: '3' }]);
+  // it fails again in this run (jobsFailed, or its record written since the run started): it is not queued again and
+  // keeps its seat until the next start
+  assert.deepEqual(at({ failed: ['prep-3'] }), []);
+  assert.deepEqual(at({ runStartedAt: EARLIER }), []);
+  assert.deepEqual(at({ runStartedAt: EARLIER, config: { ...cfg, prep: { lookahead: 2 } } }), [{ kind: 'prep', phase: '4' }]);
+  // an earlier run's prepped record still means no new prep, and takes no seat
   writeJobStatus(root, { kind: 'prep', phase: '3' }, 'prepped');
-  assert.deepEqual(at({}), [{ kind: 'prep', phase: '4' }]);
+  assert.deepEqual(at({ runStartedAt: LATER() }), [{ kind: 'prep', phase: '4' }]);
 });
 
-test('#14: the prep window counts only phases that can be prepped: CONTEXT.md, a prepped record or a failure in this run takes no seat; a running prep keeps its seat', () => {
+test('#14: the prep window: CONTEXT.md or an earlier run\'s prep record takes no seat; a prep running, prepped or failed in this run keeps its seat (P10)', () => {
   const root = project({ context: ['2'] });
   const cfg = { lanes: { mode: 'slots' }, max_lanes: 4, max_prep: 4 };
   const at = (over = {}, phases = MORE) => pendingJobs({ root, config: cfg, lanes: {}, range: null, mode: 'full', ...over }, phases);
-  // lookahead 1 (the default): phase 2 has its CONTEXT.md, so the next phase that needs a prep is 3
+  // lookahead 1 (the default): phase 2 has its CONTEXT.md and no prep of this run, so the next phase that needs one is 3
   assert.deepEqual(at(), [{ kind: 'prep', phase: '3' }]);
   assert.deepEqual(at({ lanes: { 'prep-3': { job: 'prep', phase: '3' } } }), [], 'a running prep holds the one seat');
   assert.deepEqual(at({ lanes: { 'prep-3': { job: 'prep', phase: '3' } }, config: { ...cfg, prep: { lookahead: 2 } } }), [{ kind: 'prep', phase: '4' }]);
-  assert.deepEqual(at({ failed: ['prep-3'] }), [{ kind: 'prep', phase: '4' }], 'failed in this run: no seat');
-  writeJobStatus(root, { kind: 'prep', phase: '3' }, 'prepped');
-  assert.deepEqual(at(), [{ kind: 'prep', phase: '4' }], 'prepped: no seat');
-  // the live case: lookahead 2, phases waiting behind a running phase lane hold no seat when they need no prep, so the
-  // later phases without CONTEXT.md are prepped in the free slots
-  const live = project({ context: ['2', '3'] });
+  assert.deepEqual(at({ failed: ['prep-3'] }), [], 'failed in this run: the seat stays taken');
+  writeJobStatus(root, { kind: 'prep', phase: '2' }, 'prepped');
+  assert.deepEqual(at({ runStartedAt: EARLIER }), [], 'phase 2 prepped in this run holds the seat');
+  assert.deepEqual(at({ runStartedAt: LATER() }), [{ kind: 'prep', phase: '3' }], 'prepped in an earlier run: no seat');
+  // the live case: lookahead 2, a phase lane runs; an earlier run left a failed prep (its phase still has no
+  // CONTEXT.md) and a prepped phase. The failed one is tried again and the later phase is prepped beside it.
+  const live = project({ context: ['4'] });
   const six = [...MORE, { number: '6', name: 'Six', deps: [], complete: false, closed: false }, { number: '7', name: 'Seven', deps: [], complete: false, closed: false }];
   const lanes = { 2: { job: 'phase', phase: '2' } };
+  writeJobStatus(live, { kind: 'prep', phase: '3' }, 'failed', { reason: 'phase 3 is not in the committed ROADMAP' });
   writeJobStatus(live, { kind: 'prep', phase: '4' }, 'prepped');
-  assert.deepEqual(pendingJobs({ root: live, config: { ...cfg, prep: { lookahead: 2 } }, lanes, range: null, mode: 'full', failed: [] }, six), [{ kind: 'prep', phase: '5' }, { kind: 'prep', phase: '6' }]);
+  const opts = { root: live, config: { ...cfg, prep: { lookahead: 2 } }, lanes, range: null, mode: 'full', failed: [] };
+  assert.deepEqual(pendingJobs({ ...opts, runStartedAt: LATER() }, six), [{ kind: 'prep', phase: '3' }, { kind: 'prep', phase: '5' }]);
+  // in the run that wrote them the two records keep their seats: no prep further ahead (P10), the markup may run
+  assert.deepEqual(pendingJobs({ ...opts, runStartedAt: EARLIER }, six), [{ kind: 'annotate', phase: null }]);
 });
 
 test('#14 pin: a phase checked off in the ROADMAP that GSD reports unfinished (verification stale) takes no prep seat', () => {
@@ -257,19 +276,39 @@ test('prep.lookahead (default 1): only the next phase after the running ones; a 
   assert.deepEqual(at({ lanes: { 'prep-2': { job: 'prep', phase: '2' } } }), []);
   assert.deepEqual(at({ lanes: { 2: { job: 'phase', phase: '2' } } }), [{ kind: 'prep', phase: '3' }]);
   assert.deepEqual(at({ config: { ...cfg, prep: { lookahead: 2 } } }), [{ kind: 'prep', phase: '2' }, { kind: 'prep', phase: '3' }]);
-  // #14: a phase that failed in this run takes no seat: the next phase that needs a prep gets it
-  assert.deepEqual(at({ failed: ['prep-2'] }), [{ kind: 'prep', phase: '3' }]);
+  // a prepped or failed phase fills the window too: nothing further ahead is prepared
+  writeJobStatus(root, { kind: 'prep', phase: '2' }, 'failed', { reason: 'x' });
+  assert.deepEqual(at({}), []);
   assert.throws(() => at({ config: { ...cfg, prep: { lookahead: 0 } } }), /invalid turbo config prep\.lookahead/);
 });
 
-test('#14: a run prepares the next phase that needs a prep; with every phase prepared only the markup is left', () => {
+test('a plan-only run prepares only the next phase: once it has its CONTEXT.md nothing more is prepared', () => {
   const root = project({ context: ['2'] });
+  // #14: phase 2's CONTEXT.md came from this run's prep (a phase with CONTEXT.md and no prep of this run takes no seat)
+  writeJobStatus(root, { kind: 'prep', phase: '2' }, 'prepped');
   const cfg = { lanes: { mode: 'slots' }, max_lanes: 3 };
   const at = (phases) => pendingJobs({ root, config: cfg, lanes: {}, range: null, mode: 'full' }, phases);
-  assert.deepEqual(at(MORE), [{ kind: 'prep', phase: '3' }]);
-  const ready = project({ context: ['2', '3', '4', '5'] });
-  assert.deepEqual(pendingJobs({ root: ready, config: cfg, lanes: {}, range: null, mode: 'full' }, MORE), []);
-  assert.deepEqual(pendingJobs({ root: ready, config: cfg, lanes: {}, range: null, mode: 'full' }, WIDE), [{ kind: 'annotate', phase: null }]);
+  assert.deepEqual(at(MORE), []);
+  assert.deepEqual(at(WIDE), [{ kind: 'annotate', phase: null }]);
+});
+
+test('P10, #14: a plan-only run prepares exactly the next lookahead phases of this run, then the markup, then nothing; the next run prepares the next ones', () => {
+  const root = project();
+  const cfg = { lanes: { mode: 'slots' }, max_lanes: 3, prep: { lookahead: 2 } };
+  const run1 = EARLIER;
+  const at = (phases, runStartedAt = run1) => pendingJobs({ root, config: cfg, lanes: {}, range: null, mode: 'full', runStartedAt }, phases);
+  assert.deepEqual(at(WIDE), [{ kind: 'prep', phase: '2' }, { kind: 'prep', phase: '3' }]);
+  // both preps end prepped and merged in this run
+  for (const n of ['2', '3']) {
+    writeJobStatus(root, { kind: 'prep', phase: n }, 'prepped');
+    const dir = path.join(root, '.planning', 'phases', `0${n}-p${n}`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `0${n}-CONTEXT.md`), '# ctx\n');
+  }
+  assert.deepEqual(at(MORE), [], 'no prep beyond the window: the run ends');
+  assert.deepEqual(at(WIDE), [{ kind: 'annotate', phase: null }], 'the markup, then the run ends');
+  // the owner's next /turbo-plan-milestone is a new run: the next two phases
+  assert.deepEqual(at(MORE, LATER()), [{ kind: 'prep', phase: '4' }, { kind: 'prep', phase: '5' }]);
 });
 
 test('lane markup needs three independent phases; an answered card always runs', () => {

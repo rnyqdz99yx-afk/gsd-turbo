@@ -757,7 +757,8 @@ async function daemon(root, mode = 'safe', range = null, { planOnly: asked = fal
     const planOnly = asked || Boolean(prev && !prev.finished && prev.planOnly);
     // takeover: the first tick relaunches a lane whose session failed or is gone while no supervisor ran (a reboot or
     // a crash), as a continuation instead of a halt (lib/supervisor.mjs takeOver)
-    const base = { finished: false, halted: false, takeover: true, poll_seconds: poll, ...(range ? { range } : {}), ...(planOnly ? { planOnly: true } : {}) };
+    // runStartedAt (#14): the prep window tells this run's prep records from an earlier run's (lib/prep.mjs)
+    const base = { finished: false, halted: false, takeover: true, poll_seconds: poll, runStartedAt: new Date().toISOString(), ...(range ? { range } : {}), ...(planOnly ? { planOnly: true } : {}) };
     let initial;
     // logon: a start at logon tries again only the lanes a crash stopped (Gap 2)
     if (ctx.lanes === 'slots') initial = { lanesMode: 'slots', lanes: resumableLanes(prev, range, ctx, { logon }), ...base };

@@ -79,6 +79,7 @@ What the slice delivers and why. Decisions: D-01.
 wave is 1 plus the longest chain of depends_on before the slice (ids like {{prefix}}-01). type: tdd when every task is test first. key_links name only files another slice writes; leave the list empty otherwise. Each link has via (how from uses to) and pattern (a regex found in the from file, such as its import of to: GSD's verifier checks it). Add spike: true to a spike slice. No checkpoint tasks: autonomous is always true, and a question for the owner goes as below.
 
 ## Finish
+Open no window on the desktop: a new window takes the focus from what the owner is using, a full-screen application included. Run browsers headless; start a headed browser only when the behaviour under test needs one, then off-screen (--window-position=-32000,-32000) and never bring it to the front. Start child processes without a console window (in Node windowsHide: true; in PowerShell -WindowStyle Hidden or Start-Process -NoNewWindow). Never start desktop applications.
 Write only the plan files; change nothing else and do not commit. Code then checks the plans (fields, size, tasks, requirement and decision coverage, files); if it finds problems it sends them to this session once: fix exactly those. Your last message: one line per plan, `<id> — <objective in a few words>`.
 
 {{preanswers}}

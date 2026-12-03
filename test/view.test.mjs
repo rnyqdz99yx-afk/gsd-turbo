@@ -773,7 +773,7 @@ test('with several lanes formatView is the pane in plain lines too: summary, blo
     textLanes({ next: { phase: '36', why: 'gates', waitsFor: ['33'], gate: 'owner-live' } }),
     textLanes({ next: null, questions: [] }, { status: 'done', step: null }),
     textView({}, { key: '32', job: 'phase', slot: 2 }),
-    // v0.9.2: merged into the main branch, its close still owed (obs-chat phase 37)
+    // v0.9.2: merged into the main branch, its close still owed (a live run, phase 37)
     textLanes({ next: null, questions: [] }, { status: 'ready', closeOwed: true, step: null }),
     textView({ supervisor: stopped, questions: [] }, { key: '32', job: 'phase', slot: 1, status: 'ready', closeOwed: true, step: null }),
   ];

@@ -95,7 +95,7 @@ test('briefText is one page: the milestone, turbo now, the questions, the newest
 });
 
 test('v0.9.2: the brief names no owner request file of a closed phase, in its own list or in the status lines', () => {
-  // seen on obs-chat 2026-11-19: «owner request: .planning/turbo/run/p33-owner.md» for phase 33, closed weeks before
+  // seen in a live run 2026-11-19: «owner request: .planning/turbo/run/p33-owner.md» for phase 33, closed weeks before
   const page = briefText({
     project: 'demo', at: '2026-11-20T00:00:00.000Z', turbo: '0.9.2', gsd: '1.22.0 (tested)', milestone: 'v1',
     phases: [phase('33', { complete: true }), phase('36', { closed: true }), phase('37')],
@@ -146,7 +146,7 @@ test('v0.10.0: brief --session-start prints the page, framed, for a project turb
 });
 
 test('v0.10.0: brief keeps GSD\'s phase list while the roadmap and the phase files stay the same; the session start reads only that', () => {
-  // obs-chat 2026-11-20: turbo-run brief took 10.2 s, 9.8 of them gsd-tools init manager: too long for a session start
+  // a live run 2026-11-20: turbo-run brief took 10.2 s, 9.8 of them gsd-tools init manager: too long for a session start
   const p = buildProject();
   const core = gsdCoreDir(p.root);
   const manager = (v) => setManager(core, { milestone_version: v, phases: [{ number: '5', name: 'Demo Feature', dep_phases: [], deps_display: '', phase_complete: false, disk_status: 'planned', verification_status: 'missing', is_active: true }] });

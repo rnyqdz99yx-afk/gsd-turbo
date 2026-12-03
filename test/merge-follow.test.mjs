@@ -124,7 +124,7 @@ test('a refused push or a CI timeout goes to the owner and keeps the slot; the l
 });
 
 test('v0.9.2: a refused push the owner allowed and turbo then pushed leaves no stale needs-owner lane record', async () => {
-  // seen live on obs-chat phase 36 (2026-11-12 15:48Z): push refused → turbo-run push-allow → «pushed 7776883», and 7 s
+  // seen live in a project's phase 36 (2026-11-12 15:48Z): push refused → turbo-run push-allow → «pushed 7776883», and 7 s
   // later «phase 36 needs the owner» with the refused text: the follow-up only waited for CI (outcome wait), so the
   // supervisor read the lane record this follow-up had written at the refusal, and it stayed needs-owner
   const { p, m, sha } = await merged({ push: { mode: 'after-phase', ci: 'github' } });

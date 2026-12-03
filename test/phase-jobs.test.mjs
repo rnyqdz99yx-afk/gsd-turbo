@@ -99,8 +99,11 @@ test('jobs outcome: an empty REVIEW.md is not clean', async () => {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, '03-REVIEW.md'), '');
   const gsd = { hooks: () => [], frontend: () => false, goal: () => '', frontmatter: stubFrontmatter() };
+  // #23: a phase with no planned file to judge gets the security audit by default, and its missing SECURITY.md would
+  // block first (next retry). This test is about the review alone, so the phase's signals call for no audit.
+  const signals = { research: () => ({ yes: false, why: 'not in this test' }), security: () => ({ yes: false, why: 'not in this test' }) };
   const lines = [];
-  const run = (...a) => runPhaseCommand('jobs', a, { root, out: (l) => lines.push(l), err: (l) => lines.push(l), deps: { gsd } });
+  const run = (...a) => runPhaseCommand('jobs', a, { root, out: (l) => lines.push(l), err: (l) => lines.push(l), deps: { gsd, signals } });
   writeJsonAtomic(activeFile(root), { phase: '3', active: ['code-review'] });
   assert.equal(await run('3', 'outcome', '--json'), 0);
   const o = JSON.parse(lines.at(-1));

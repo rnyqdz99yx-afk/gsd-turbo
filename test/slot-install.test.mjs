@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { mainProject, slotFixture } from './helpers/slots.mjs';
 import { SlotRefused, depsFile, depsPlan, listSlots, prepareSlot, readSlotRecord, recordDeps, setupSlots, slotPath, slotPaths } from '../lib/slots.mjs';
 import { clearInstallFailures, failedInstallFor, installRunning, installState, readInstall, stopInstalls, writeInstall } from '../lib/slot-install.mjs';
@@ -98,6 +99,24 @@ test('runInstallTree: the exit code and the last output; a quiet or too long ins
   const long = await runInstallTree(`${node} -e "setInterval(() => console.log('.'), 50)"`, { cwd: process.cwd(), quietMs: 60000, timeoutMs: 400, kill, write: () => {} });
   assert.match(long.tail, /^timed out after 0 min/);
   assert.equal(killed.length, 2);
+});
+
+test('#27 runInstallTree on Windows with the logon PATH runs Git Bash by its path, never WSL\'s launcher; with only the launcher nothing runs', async () => {
+  const calls = [];
+  const spawn = (cmd, args) => {
+    calls.push([cmd, args]);
+    const child = new EventEmitter();
+    setImmediate(() => child.emit('close', 0));
+    return child;
+  };
+  const exists = (f) => [String.raw`C:\Windows\System32\bash.exe`, String.raw`C:\Program Files\Git\cmd\git.exe`, String.raw`C:\Program Files\Git\bin\bash.exe`].includes(f);
+  const cwd = String.raw`D:\work\app\lane-1`;
+  const ok = await runInstallTree('npm ci', { cwd, platform: 'win32', env: { PATH: String.raw`C:\Windows\System32;C:\Program Files\Git\cmd` }, exists, spawn, write: () => {} });
+  assert.deepEqual([ok.code, calls], [0, [[String.raw`C:\Program Files\Git\bin\bash.exe`, ['-c', 'npm ci']]]]);
+  const wsl = await runInstallTree('npm ci', { cwd, platform: 'win32', env: { PATH: String.raw`C:\Windows\System32` }, exists, spawn, write: () => {} });
+  assert.equal(wsl.code, 1);
+  assert.match(wsl.tail, /^C:\\Windows\\System32\\bash\.exe is WSL's launcher, and no Git Bash was found: .*install Git for Windows, or start turbo from Git Bash$/);
+  assert.equal(calls.length, 1, 'nothing was started');
 });
 
 test('the host installs, records each directory and writes done; a failure is written with its lockfile hash; a stopped record stays stopped', async () => {

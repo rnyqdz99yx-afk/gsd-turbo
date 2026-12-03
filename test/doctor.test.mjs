@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
-import { doctor, supportsMods } from '../lib/doctor.mjs';
+import { bashCheck, doctor, supportsMods } from '../lib/doctor.mjs';
 import { mainProject, slotFixture } from './helpers/slots.mjs';
 import { setupSlots, slotPath } from '../lib/slots.mjs';
 import { trustLine, untrustSlot } from '../lib/trust.mjs';
@@ -39,6 +39,27 @@ test('full mode when everything is in range', () => {
   const e = env();
   const r = doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home }, exec: execOk('2.1.291'), claudeBin: BIN });
   assert.equal(r.mode, 'full', JSON.stringify(r.checks));
+  assert.deepEqual(r.warnings, []);
+});
+
+// #27: a supervisor autostart starts at logon has the logon PATH, whose bash is WSL's launcher
+test('#27 bash: doctor names the bash turbo runs commands through; on Windows only WSL\'s launcher fails with what to do; never part of the mode', () => {
+  const SYS = 'C:\\Windows\\System32';
+  const GIT = 'C:\\Program Files\\Git';
+  const logon = { PATH: `${SYS};${GIT}\\cmd` };
+  const files = (...f) => (x) => f.includes(x);
+  assert.deepEqual(bashCheck({ platform: 'win32', env: logon, exists: files(`${SYS}\\bash.exe`, `${GIT}\\cmd\\git.exe`, `${GIT}\\bin\\bash.exe`) }), { ok: true, detail: `${GIT}\\bin\\bash.exe` });
+  assert.deepEqual(bashCheck({ platform: 'win32', env: logon, exists: files(`${SYS}\\bash.exe`) }), { ok: false, detail: `${SYS}\\bash.exe is WSL's launcher, and no Git Bash was found: turbo runs commands through Git Bash; install Git for Windows, or start turbo from Git Bash` });
+  assert.deepEqual(bashCheck({ platform: 'win32', env: logon, exists: () => false }), { ok: true, warn: true, detail: 'no bash found: test.full runs through the system shell, and a targeted jest or vitest run cannot run' });
+  for (const platform of ['linux', 'darwin']) {
+    assert.deepEqual(bashCheck({ platform, env: { PATH: '/proj/bin:/usr/local/bin:/bin' }, root: '/proj', exists: files('/proj/bin/bash', '/bin/bash') }), { ok: true, detail: '/bin/bash' }, platform);
+    assert.equal(bashCheck({ platform, env: { PATH: '/usr/bin' }, exists: () => false }).warn, true, platform);
+  }
+  // in doctor: a FAIL line of its own; the mode stays full (start still starts; the test run says it again)
+  const e = env();
+  const r = doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home }, exec: execOk('2.1.291'), claudeBin: BIN, bashFrom: { platform: 'win32', env: logon, exists: files(`${SYS}\\bash.exe`) } });
+  assert.equal(r.mode, 'full', JSON.stringify(r.checks));
+  assert.deepEqual(r.checks.find((c) => c.name === 'bash'), { name: 'bash', ok: false, detail: `${SYS}\\bash.exe is WSL's launcher, and no Git Bash was found: turbo runs commands through Git Bash; install Git for Windows, or start turbo from Git Bash` });
   assert.deepEqual(r.warnings, []);
 });
 

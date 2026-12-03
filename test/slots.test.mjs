@@ -130,16 +130,22 @@ test('a directory in a slot\'s place that is not a slot of this project is never
   assert.deepEqual(listSlots(p.root, t.config, t.deps).map((s) => [s.k, s.state]), [[1, 'foreign'], [2, 'free']]);
 });
 
-test('the install shell on Windows: Git Bash by its absolute path; a WSL bash ahead of it in PATH is refused with a clear message (M9)', () => {
+test('the install shell on Windows: Git Bash by its absolute path, never WSL\'s launcher ahead of it in PATH; a machine with only the launcher is refused with a clear message (M9, #27)', () => {
   const env = { PATH: String.raw`C:\Windows\System32;C:\Program Files\Git\bin` };
-  const cwd = String.raw`C:\Users\dev\app`;
+  const cwd = String.raw`D:\work\app`;
   const gitBash = String.raw`C:\Program Files\Git\bin\bash.exe`;
-  const wsl = installBash({ env, platform: 'win32', cwd, exists: (f) => /bash\.exe$/i.test(f) });
+  assert.deepEqual(installBash({ env, platform: 'win32', cwd, exists: (f) => /bash\.exe$/i.test(f) }), { bash: gitBash, refused: null });
+  // the logon PATH: Git only as <Git>\cmd
+  const logon = { PATH: String.raw`C:\Windows\System32;C:\Program Files\Git\cmd` };
+  assert.deepEqual(installBash({ env: logon, platform: 'win32', cwd, exists: (f) => /bash\.exe$|\\cmd\\git\.exe$/i.test(f) }), { bash: gitBash, refused: null });
+  const only = { PATH: String.raw`C:\Windows\System32` };
+  const wsl = installBash({ env: only, platform: 'win32', cwd, exists: (f) => /bash\.exe$/i.test(f) });
   assert.equal(wsl.bash, null);
-  assert.ok(wsl.refused.startsWith(String.raw`C:\Windows\System32\bash.exe is WSL's bash`), wsl.refused);
-  const r = runInstall('npm ci', { cwd, platform: 'win32', env, exists: (f) => /bash\.exe$/i.test(f) });
+  assert.ok(wsl.refused.startsWith(String.raw`C:\Windows\System32\bash.exe is WSL's launcher, and no Git Bash was found`), wsl.refused);
+  assert.match(wsl.refused, /install Git for Windows, or start turbo from Git Bash$/);
+  const r = runInstall('npm ci', { cwd, platform: 'win32', env: only, exists: (f) => /bash\.exe$/i.test(f) });
   assert.equal(r.code, 1);
-  assert.match(r.tail, /WSL/);
+  assert.equal(r.tail, wsl.refused);
   assert.deepEqual(installBash({ env, platform: 'win32', cwd, exists: (f) => f === gitBash }), { bash: gitBash, refused: null });
   assert.deepEqual(installBash({ env: { PATH: '' }, platform: 'win32', cwd, exists: () => false }), { bash: null, refused: null });
   assert.deepEqual(installBash({ platform: 'linux' }), { bash: 'bash', refused: null });

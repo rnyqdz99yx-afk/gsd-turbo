@@ -435,6 +435,29 @@ test('uat record of an empty results array leaves the UAT file as it is', async 
   assert.equal(fs.readFileSync(uatFile, 'utf8'), before);
 });
 
+// #30: the controller recorded an owner item it had found broken as an issue, so that a gap round fixes it; uat record
+// refused it («a issue result cannot have class D»), and a lower class is below the row's floor
+test('#30: uat record takes an issue on a class D row; the row then waits for a gap round, not for the owner', async () => {
+  const p = project();
+  const record = async (results) => {
+    fs.writeFileSync(path.join(p.root, 'r.json'), JSON.stringify(results));
+    return [await p.run('record', '3', '--results', path.join(p.root, 'r.json')), p.lines.at(-1)];
+  };
+  assert.equal((await record([{ test: 2, result: 'owner', class: 'D' }]))[0], 0);
+  assert.equal(await p.run('owner-request', '3', '--json'), 0);
+  assert.ok(JSON.parse(p.lines.at(-1)).sign.includes(2));
+  const [code, line] = await record([{ test: 2, result: 'issue', class: 'D', reported: 'three review warnings are still open', severity: 'major' }]);
+  assert.equal(code, 0, line);
+  const text = fs.readFileSync(path.join(p.dir, '03-UAT.md'), 'utf8');
+  const row = parseUat(text).tests[1];
+  assert.deepEqual([row.result, row.fields.source, row.fields.class], ['issue', 'turbo-uat', 'D']);
+  // the issue and its open gap, as for an A or B issue: what the build's gap round and GSD's gap closure read
+  assert.match(text, /\n- gap_id: G-3-2\n {2}truth: "the release is signed"\n {2}status: failed\n {2}reason: "turbo-uat reported: three review warnings are still open"\n/);
+  assert.equal(await p.run('owner-request', '3', '--json'), 0);
+  const req = JSON.parse(p.lines.at(-1));
+  assert.deepEqual([req.sign.includes(2), req.counts.failed], [false, 1]);
+});
+
 // F1 (controller): a lane can clear TURBO_LANE, so the owner's sign-off also checks the calling session against the
 // lane sessions turbo recorded (supervisor.json): the lane's job id, a transcript named after it, and the session ids its
 // job state names. Empty TURBO_LANE still means "not a lane" for everything else.

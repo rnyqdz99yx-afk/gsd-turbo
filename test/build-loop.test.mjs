@@ -14,6 +14,7 @@ import { clearAttend, writeAttend } from '../lib/attend.mjs';
 import { loadBuildState, reconcileBuildState, setSlice } from '../lib/build-queue.mjs';
 import { writeOwnerStop } from '../lib/autostart.mjs';
 import { runDir } from '../lib/paths.mjs';
+import { appendInbox } from '../lib/inbox.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -1071,6 +1072,66 @@ test('the owner\'s «no», or an allowing option without the file in Files, keep
     assert.deepEqual(r.ctx.state.red.scope, ['src/shared.js']);
     assert.equal(fs.existsSync(path.join(r.root, 'src', 'shared.js')), false, 'the fix is off the phase branch');
   }
+});
+
+// issue #25 (a report of 2026-12-03: three slices each turned the same registry test outside them red, and the same
+// scope card was asked three times): an allowance answered once holds for the phase. A registry test outside both
+// slices that names their sources; each slice's merge turns it red, and each fixer has to change it.
+const REGISTRY = (known) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst path = require('node:path');\nconst KNOWN = ${JSON.stringify(known)};\ntest('every source is registered', () => {\n  for (const n of ['a', 'b']) if (fs.existsSync(path.join(__dirname, '..', 'src', n + '.js'))) assert.ok(KNOWN.includes(n), n + ' is not registered');\n});\n`;
+const registryRig = (t) => loopRig(t, {
+  plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'] }) },
+  config: { build: { max_builders: 1 } },
+  slices: { '05-01': { files: files('a') }, '05-02': { files: files('b') } },
+  before: (x) => {
+    x.write('test/registry.test.js', REGISTRY([]));
+    x.commit('test: the registry');
+  },
+  script: { fixes: [{ files: { 'test/registry.test.js': REGISTRY(['a']) }, message: 'fix(05): register a', result: 'fixed' }, { files: { 'test/registry.test.js': REGISTRY(['a', 'b']) }, message: 'fix(05): register b', result: 'fixed' }] },
+});
+
+test('#25: two slices that turn one registry test outside them red: the scope card is asked once; the next fixer is told the file', async (t) => {
+  const r = await registryRig(t);
+  const asked = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || asked.includes(q.id)) return false;
+    asked.push(q.id);
+    assert.match(q.question, /needed changes outside that part/);
+    answer(r.root, q.id, 2); // Go on: keep that fix
+    // a note sent after the answer reaches the next fixer's prompt
+    appendInbox(r.root, '5', { kind: 'note', by: 'owner', text: 'The registry lists every source by name.' });
+    return false;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(asked.length, 1, `one card: ${asked.join(', ')}`);
+  assert.deepEqual(r.ctx.state.fixAllowed, [{ files: ['test/registry.test.js'], by: `${asked[0]} (by the owner)` }]);
+  assert.deepEqual(Object.values(r.ctx.state.slices).map((s) => [s.state, s.tests]), [['merged', 'green'], ['merged', 'green']]);
+  assert.equal(r.ctx.state.red, null);
+  assert.equal(read(r, 'test/registry.test.js'), REGISTRY(['a', 'b']));
+  const fixers = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
+  assert.equal(fixers.length, 2);
+  assert.ok(!fixers[0].stdin.includes('earlier in this phase'), fixers[0].stdin);
+  assert.ok(fixers[1].stdin.includes('Change only the files of slice 05-02: src/b.js, test/b.test.js. The owner already allowed changes to these files outside the slice earlier in this phase; you may change them too: test/registry.test.js. Code checks your commits against these lists'), fixers[1].stdin);
+  assert.ok(fixers[1].stdin.includes('The registry lists every source by name.'), 'the note reaches the next fixer');
+  const log = read(r, '.planning/turbo/logs/supervisor.log');
+  assert.match(log, /ask-\d+ \(by the owner\) allows test\/registry\.test\.js to every later fixer of this phase/);
+  assert.match(log, /fixing the red tests after 05-02 \(only its files: src\/b\.js, test\/b\.test\.js\); also allowed earlier in this phase: test\/registry\.test\.js/);
+  assert.match(log, /the fixer changed files outside slice 05-02 \(test\/registry\.test\.js\), as allowed earlier in this phase in ask-\d+ \(by the owner\): kept/);
+});
+
+test('#25: turbo\'s automatic Go on on the scope card allows nothing for the phase: the next slice asks again', async (t) => {
+  const r = await registryRig(t);
+  const asked = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || asked.includes(q.id)) return false;
+    asked.push(q.id);
+    answerQuestion({ root: r.root, phase: '5', id: q.id, option: 2, by: 'auto', laneRunning: true });
+    return false;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(asked.length, 2, asked.join(', '));
+  assert.equal(r.ctx.state.fixAllowed ?? null, null);
 });
 
 // v0.8.1 (live run 2026-11-12, ask-4 of phase 36): the red after a fix was another red, of the machine

@@ -260,6 +260,15 @@ test('v0.11.0: the fixer of a red the phase owns works within the files of all i
   assert.ok(!all.includes('slice 05-01'), 'the first slice is not named as the red\'s owner');
 });
 
+// #25: a file outside the slice the owner allowed an earlier fixer of the phase is the next fixer's to change too
+test('v0.11.7: the fixer is told the files outside its slice the owner allowed earlier in the phase', () => {
+  const red = { findingsPath: '.planning/turbo/run/tests-retest-1.log', diffRange: undefined, redSlice: '05-02', redTests: ['test/registry.test.js > every source is registered'], allowedFiles: ['src/b.js'], ownerFiles: ['test/registry.test.js'] };
+  const p = rolePrompt('fixer', fixerCtx(red));
+  assert.ok(p.includes('Change only the files of slice 05-02: src/b.js. The owner already allowed changes to these files outside the slice earlier in this phase; you may change them too: test/registry.test.js. Code checks your commits against these lists and takes back any that change another file'), p);
+  const none = rolePrompt('fixer', fixerCtx({ ...red, ownerFiles: [] }));
+  assert.ok(none.includes('Change only the files of slice 05-02: src/b.js. Code checks your commits against that list'), none);
+});
+
 test('fixer prompt: a security audit, failing tests, named findings', () => {
   const sec = rolePrompt('fixer', fixerCtx({ findingsPath: '.planning/phases/05-x/05-SECURITY.md' }));
   assert.ok(sec.includes('.planning/phases/05-x/05-SECURITY.md is a GSD security audit. Fix every threat in its Threat Register whose Status is open, Severity critical or high, and Disposition mitigate.'), sec);

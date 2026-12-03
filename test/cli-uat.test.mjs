@@ -562,3 +562,34 @@ test('F1: a sign-off card refuses an answer from a recorded lane session even wi
   assert.equal(s.code, 0, s.text);
   assert.match(s.text, /^signed 1 row\(s\) in .*: 2 \(owner answer ask-1\)$/);
 });
+
+// review of 0.11.7: an answer that chooses an option marked accepts writes GSD's override into the verification report
+// in the owner's name: the same session check as a sign-off card, beyond TURBO_LANE
+test('F1: a card with an option that accepts verification gaps refuses an answer from a recorded lane session even with TURBO_LANE empty (review of 0.11.7)', async () => {
+  const p = project();
+  const home = path.join(p.root, 'claude-home');
+  const JOB = 'c0ffee12';
+  fs.mkdirSync(path.join(home, 'jobs', JOB), { recursive: true });
+  fs.mkdirSync(path.join(p.root, '.planning', 'turbo', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(p.root, '.planning', 'turbo', 'run', 'supervisor.json'), JSON.stringify({ lane: { phase: '3', sessionId: JOB } }));
+  const cmd = async (env, ...a) => {
+    const lines = [];
+    const code = await runPhaseCommand('answer', a, { root: p.root, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { env: { CLAUDE_CONFIG_DIR: home, TURBO_LANE: '', ...env }, supervisorAlive: () => false, commit: () => ({ committed: true }) } });
+    return { code, text: lines.join('\n') };
+  };
+  const id = askOwner(p.root, '3', { question: 'The check says the greeting is in English only, as decided. Accept that as it is?', options: [{ label: 'Accept as is', description: 'your consent is written into the check in your name', accepts: true }, { label: 'Rework', description: 'add the other languages' }], recommended: 1 }, { lang: 'en', keepRunning: true }).question.id;
+  const LANE = { CLAUDE_CODE_SESSION_ID: `${JOB}-1111-4111-8111-111111111111` };
+  // the lane's own session: refused whatever it chooses, and nothing is recorded
+  for (const option of ['1', '2']) {
+    const r = await cmd(LANE, '3', id, '--option', option, '--by', 'session');
+    assert.equal(r.code, 1, option);
+    assert.match(r.text, /^refused: this is the session of the lane of phase 3: a card that accepts verification gaps is the owner's to answer/);
+  }
+  assert.equal(readQuestions(p.root, '3').find((q) => q.id === id).state, 'open', 'nothing recorded');
+  // the owner's own session answers it
+  const r = await cmd({ CLAUDE_CODE_SESSION_ID: '5e55a0e0-2222-4222-8222-222222222222' }, '3', id, '--option', '1', '--by', 'session');
+  assert.equal(r.code, 0, r.text);
+  // a card with no such option is not checked
+  const plain = askOwner(p.root, '3', { question: 'Which greeting should the bot use?', options: [{ label: 'Formal', description: 'Hello, Ann' }, { label: 'Casual', description: 'Hi, Ann' }], recommended: 1 }, { lang: 'en', keepRunning: true }).question.id;
+  assert.equal((await cmd(LANE, '3', plain, '--option', '1', '--by', 'session')).code, 0);
+});

@@ -5,6 +5,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { gitIn } from './helpers/slots.mjs';
 import { buildRepo } from './helpers/build.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
+import { distinctTests } from '../lib/build.mjs';
 import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingFiles, failingTests, mergeSlice, mergeSubject, redLine, runMergeTests, testIdFile, wholeRed } from '../lib/build-queue.mjs';
 
 const PLANS = ['33-01', '33-02', '33-03', '33-04'].map((id) => ({ id, files: [`src/${id}.js`] }));
@@ -298,6 +300,33 @@ test('failingFiles: the project-relative test files of the fresh red tests, each
   // a test whose own name holds ' > ' is found by its whole name
   const nested = summary('test/n.test.js', 'hub > reconnects').join('\n');
   assert.deepEqual(failingFiles(nested, failingTests(nested, { roots: [root] }), { root }), ['test/n.test.js']);
+});
+
+// review of 0.11.7: node's spec output closes a suite whose test failed with ✖ <suite> too, a bare id with no file; the
+// rerun alone then found no file at all, and the red count was one too high per suite. Real output of nested suites.
+test('a suite whose tests failed is no failing test of its own; one that failed itself (a hook) is, with its file', () => {
+  const dir = tmpDir('spec');
+  const spec = {
+    'a.test.mjs': "describe('outer suite', () => {\n  describe('inner suite', () => {\n    test('deep case', () => assert.equal(1, 2));\n    test('deep ok', () => {});\n  });\n  test('outer case', () => assert.equal(1, 3));\n});\ntest('top ok', () => {});\n",
+    'b.test.mjs': "describe('b suite', () => {\n  test('b case', () => assert.equal(1, 2));\n});\n",
+    'c.test.mjs': "describe('hook suite', () => {\n  before(() => { throw new Error('the hook broke'); });\n  test('h case', () => {});\n});\n",
+  };
+  fs.mkdirSync(path.join(dir, 'test'));
+  for (const [f, body] of Object.entries(spec)) fs.writeFileSync(path.join(dir, 'test', f), `import { before, describe, test } from 'node:test';\nimport assert from 'node:assert/strict';\n${body}`);
+  // a nested node --test that inherits NODE_TEST_CONTEXT skips every file
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const run = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...Object.keys(spec).map((f) => `test/${f}`)], { cwd: dir, env, encoding: 'utf8', windowsHide: true });
+  const out = `${run.stdout}${run.stderr}`;
+  assert.equal(run.status, 1, out);
+  assert.match(out, /^\s*▶ inner suite$/m, 'node\'s spec output with its suite headers');
+  const ids = failingTests(out, { roots: [dir] });
+  for (const s of ['outer suite', 'inner suite', 'b suite']) assert.ok(!ids.includes(s), `${s}: ${ids.join(' | ')}`);
+  assert.ok(ids.includes('test/c.test.mjs > hook suite'), ids.join(' | '));
+  assert.deepEqual(failingFiles(out, ids, { root: dir }), ['test/a.test.mjs', 'test/b.test.mjs', 'test/c.test.mjs']);
+  const counted = distinctTests(ids);
+  assert.deepEqual(counted.filter((x) => !x.startsWith('test/c.test.mjs')), ['test/a.test.mjs > deep case', 'test/a.test.mjs > outer case', 'test/b.test.mjs > b case']);
+  assert.ok(counted.includes('test/c.test.mjs > hook suite'), counted.join(' | '));
 });
 
 test('testIdFile: the file of a <file> > <name> id; a name that holds \' > \' itself is no file', () => {

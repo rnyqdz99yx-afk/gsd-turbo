@@ -1163,6 +1163,27 @@ test('#25: a directory or a glob the owner granted on a fixer\'s question holds 
   }
 });
 
+// review of 0.11.7: a Files entry the file system refuses to look up (a NUL byte here; a name too long or with
+// characters the OS does not allow alike) threw out of the build where the grant was kept for the phase
+test('#25: a Files entry that cannot be looked up is no exact file: the build goes on, the exact file of the grant holds for the phase', async (t) => {
+  const bad = 'test/bad\u0000name.js';
+  const ask = `Need you.\n## OWNER QUESTION\nQuestion: May I update the registry test outside this slice?\nContext: It lists every source.\nFiles: test/registry.test.js, ${bad}\nOptions:\n1. Yes — update it (recommended) (grants)\n2. No — leave it red`;
+  const r = await registryRig(t, ask);
+  const asked = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || asked.includes(q.id)) return false;
+    asked.push(q.id);
+    answer(r.root, q.id, 1); // the grant
+    return false;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(asked.length, 1, `the grant only, no scope card: ${asked.join(', ')}`);
+  assert.deepEqual(r.ctx.state.fixAllowed, [{ files: ['test/registry.test.js'], by: `${asked[0]} (by the owner)` }]);
+  assert.equal(read(r, 'test/registry.test.js'), REGISTRY(['a', 'b']));
+  assert.ok(r.lines.some((l) => l.endsWith(`${asked[0]} (by the owner) allows ${bad} to this fixer only: a directory or a glob is not kept for the phase`)), r.lines.join('\n'));
+});
+
 test('#25: turbo\'s automatic Go on on the scope card allows nothing for the phase: the next slice asks again', async (t) => {
   const r = await registryRig(t);
   const asked = [];
@@ -1348,6 +1369,28 @@ test('v0.11.7: the rerun alone off (build.flake_rerun: false), or a red that sta
   assert.equal(fixerActs(red), 1);
   assert.equal(red.ctx.state.flakes ?? null, null);
   assert.ok(red.lines.some((l) => l.endsWith('build: the 1 red test after 05-01 stays red when run again alone')), red.lines.join('\n'));
+});
+
+// review of 0.11.7: the merge's red was judged while the phase base could not be told; the judge of the run alone took
+// the base, and a test red again there, red at the base too, was logged and kept as a flake that passed alone
+test('v0.11.7: a red test the phase base, taken only at the run alone, has red too: a base red confirmed alone, never a flake', async (t) => {
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a') } }, before: redBase });
+  const baseTests = r.ctx.deps.baseTests;
+  let runs = 0;
+  r.ctx.deps.baseTests = async (...a) => {
+    if (++runs === 1) throw new Error('the base worktree is held');
+    return baseTests(...a);
+  };
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(runs, 2, 'the base: not at the merge, then at the run alone');
+  assert.equal(fixerActs(r), 0);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  assert.deepEqual([r.ctx.state.slices['05-01'].state, r.ctx.state.slices['05-01'].tests, r.ctx.state.red], ['merged', 'green', null]);
+  assert.deepEqual(r.ctx.state.baseRed.tests, ['old is red', 'test/old.test.js > old is red']);
+  const [f] = r.ctx.state.flakes;
+  assert.deepEqual([f.after, f.run, f.tests, f.baseRed], ['05-01', 'merge', [], ['test/old.test.js > old is red']]);
+  assert.ok(r.lines.some((l) => l.endsWith('build: base red: 1 red test stays red when run again alone, and the phase base, unknown when its run was judged, has it red too (test/old.test.js > old is red): a base red confirmed alone, not a flake; no fixer')), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => l.includes('flake:')), r.lines.join('\n'));
 });
 
 // v0.11.7 (live run 2026-12-03: the fixer changed nothing; the retest of the same tree was red in 179 tests where the

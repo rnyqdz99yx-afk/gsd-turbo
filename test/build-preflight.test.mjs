@@ -189,6 +189,36 @@ test('the retest after the review fixes stopped by the preflight: Try again test
   assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'review'));
 });
 
+// review of 0.11.7: the phase base's run stopped by the preflight twice (both red as a whole, no test named) read as «the
+// same red twice» and was kept unknown for the whole phase: no red test was ever excused as a base red again. Such a
+// base is a fault of the machine, taken again at the next red run.
+test('a phase base the preflight stops twice keeps no list and is taken again at the next red run', async (t) => {
+  const stopLog = path.join(tmpDir('base-stop'), 'tests-base.log');
+  fs.writeFileSync(stopLog, `[turbo-test] full: TURBO_FULL=1\n${LINE}\n`);
+  let calls = 0;
+  const baseTests = async () => {
+    calls++;
+    return { green: false, code: 75, log: stopLog, tests: [], whole: 'the run ended with exit code 75', leftover: null };
+  };
+  // lean off: inside a lean phase's window a full retest is a skip; no run alone: one judge per retest
+  const r = await buildRig({ project: { config: { lean: { enabled: false }, build: { flake_rerun: false } } }, deps: { baseTests } });
+  r.write('test/old.test.js', "const test = require('node:test');\nconst assert = require('node:assert');\ntest('old is red', () => assert.equal(1, 2));\n");
+  r.commit('test: a red test');
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => ctx.release());
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  setStep(ctx.state, 'review', { phase: 'retest', since: r.git('rev-parse', 'HEAD'), findings: [], fixerResult: '' });
+  ctx.save();
+  answerNext(t, r.root, [2, 2]);
+  assert.equal(await runStep(ctx, 'review'), 'stopped');
+  assert.equal(calls, 2, 'the base ran twice');
+  assert.deepEqual([ctx.state.baseRed.known, ctx.state.baseRed.fault], [false, true]);
+  assert.ok(r.lines.some((l) => /the tests at the phase base failed on a fault of this machine again \(.*\), stopped by lanes\.preflight: no list of tests red before this phase is kept yet/.test(l)), r.lines.join('\n'));
+  // the next red run takes the base again
+  assert.equal(await runStep(ctx, 'review'), 'stopped');
+  assert.equal(calls, 4, 'the base was taken again');
+});
+
 // review of 0.11.7: a build that goes on after a stop while the machine card of the retest after the review fixes was
 // open takes that card's answer first; its Stop here named the red tests («stay red after one fix») in the lane status
 test('Stop here on the machine card a resumed build waits for: the lane status names the machine', async (t) => {

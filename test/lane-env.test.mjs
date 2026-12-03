@@ -5,9 +5,13 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { ISOLATED } from './helpers/slots.mjs';
-import { PREFLIGHT_FAILED, PREFLIGHT_STOP, checkoutPlace, preflightWords, runPreflight, startPreflight, whyWords } from '../lib/lane-env.mjs';
+import { PREFLIGHT_FAILED, PREFLIGHT_STOP, checkoutPlace, preflightWords, runPreflight, slotEnv, startPreflight, whyWords } from '../lib/lane-env.mjs';
 import { preflight, runTestChanged } from '../lib/test-changed.mjs';
 import { msg } from '../lib/messages.mjs';
+import { buildBgArgs, laneSettings } from '../lib/claude.mjs';
+import { sessionSettings } from '../lib/headless.mjs';
+import { tick } from '../lib/supervisor.mjs';
+import { freshLanes, lanesHarness, P as LP } from './helpers/lanes.mjs';
 
 // #19, #26: lanes.env (per slot) and lanes.preflight (the services the tests need), and where they reach.
 
@@ -225,4 +229,98 @@ test('the notification of a failed autostart preflight exists in en and ru, with
   assert.notEqual(ru.title, en.title);
   assert.deepEqual([holes(en), holes(ru)], [['why'], ['why']]);
   assert.match(msg('en', 'preflightFailed', { why: 'the readiness check ended with exit code 1' }).body, /^The services the tests need did not come up \(the readiness check ended with exit code 1\), so the supervisor did not start\. This is a fault of the machine, not of the code\./);
+});
+
+// --- lanes.env (#19) -------------------------------------------------------------------------------------------------
+
+const ENV = { TEST_DB: 'app_test_{slot}', FIXED: '1' };
+// A main checkout (the control root) with lanes.dir set, slot 2 cloned from it with its record, a slice and a base
+// worktree of the slot under <slots>/b, and a worktree of the main checkout there (checkout mode builds one too).
+function slotted({ full = 'node --test', preflight: pf } = {}) {
+  const control = tmpGitRepo();
+  const slots = path.join(tmpDir('slots'), 'app.turbo');
+  const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(control, f)), { recursive: true }); fs.writeFileSync(path.join(control, f), t); };
+  w('package.json', JSON.stringify({ name: 't', type: 'module', scripts: { test: 'node --test' } }));
+  w('.planning/turbo/.gitignore', 'run/\nlogs/\nlocks/\n');
+  w('.planning/turbo/config.json', JSON.stringify({ test: { full }, lanes: { dir: slots, env: ENV, ...(pf ? { preflight: pf } : {}) } }));
+  const git = (dir, ...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', stdio: 'pipe', env: ISOLATED }).trim();
+  git(control, 'add', '-A');
+  git(control, 'commit', '-q', '-m', 'c1');
+  const slot = path.join(slots, 'lane-2');
+  git(control, 'clone', '-q', '--local', control, slot);
+  fs.writeFileSync(path.join(slot, '.git', 'turbo-lane.json'), JSON.stringify({ k: 2, control }));
+  const slice = path.join(slots, 'b', '05-01');
+  git(slot, 'worktree', 'add', '-q', '-b', 'turbo-build/05-01', slice);
+  const base = path.join(slots, 'b', 'base-p5');
+  git(slot, 'worktree', 'add', '-q', '--detach', base);
+  const own = path.join(slots, 'b', '05-02');
+  git(control, 'worktree', 'add', '-q', '-b', 'turbo-build/05-02', own);
+  const elsewhere = path.join(tmpDir('elsewhere'), 'wt');
+  git(control, 'worktree', 'add', '-q', '-b', 'other', elsewhere);
+  return { control, slots, slot, slice, base, own, elsewhere };
+}
+
+test('checkoutPlace and slotEnv: a slot is its number, a build worktree b_<name>, the main checkout and others no slot', () => {
+  const x = slotted();
+  const at = (dir) => { const p = checkoutPlace(dir); return [path.resolve(p.control) === path.resolve(x.control) ? 'control' : p.control, p.slot]; };
+  assert.deepEqual(at(x.control), ['control', null]);
+  assert.deepEqual(at(x.slot), ['control', '2']);
+  assert.deepEqual(at(x.slice), ['control', 'b_05_01']);
+  assert.deepEqual(at(x.base), ['control', 'b_base_p5']);
+  assert.deepEqual(at(x.own), ['control', 'b_05_02']);
+  assert.equal(checkoutPlace(x.elsewhere).slot, null);
+  assert.equal(checkoutPlace(tmpDir('no-git')).slot, null);
+  const config = { lanes: { env: ENV } };
+  assert.deepEqual(slotEnv(config, x.slot), { slot: '2', env: { TEST_DB: 'app_test_2', FIXED: '1' } });
+  assert.deepEqual(slotEnv(config, x.slice), { slot: 'b_05_01', env: { TEST_DB: 'app_test_b_05_01', FIXED: '1' } });
+  assert.deepEqual(slotEnv(config, x.control), { slot: null, env: {} }, 'the main checkout keeps its own environment');
+  // without lanes.env nothing is looked up at all
+  assert.deepEqual(slotEnv({}, x.slot, { git: () => { throw new Error('no git call without lanes.env'); } }), { slot: null, env: {} });
+});
+
+test('a test run in a slot: its lanes.env values reach the preflight and the tests; the log names them, never their values', { skip: !hasBash() && 'bash not available' }, async () => {
+  const pf = { check: 'test "$TEST_DB" = app_test_2', timeout_seconds: 5 };
+  const x = slotted({ full: 'test "$TEST_DB" = app_test_2 && test "$FIXED" = 1', preflight: pf });
+  const logs = [];
+  assert.equal(await runTestChanged({ root: x.slot, stdio: 'ignore', log: (l) => logs.push(l) }), 0, logs.join('\n'));
+  assert.ok(logs.includes('lanes.env (slot 2): TEST_DB, FIXED'), logs.join('\n'));
+  assert.ok(!logs.join('\n').includes('app_test_2'), 'no value in the log');
+  // the preflight's output lives under the main checkout, named by the slot
+  const out = fs.readFileSync(path.join(x.control, '.planning', 'turbo', 'logs', 'preflight.log'), 'utf8');
+  assert.match(out, /test run in slot 2: lanes\.preflight\.check\n--- exit code 0\n/);
+  assert.ok(!out.includes('app_test_2'));
+  // the main checkout runs with its own environment: no TEST_DB, no line
+  const main = [];
+  fs.writeFileSync(path.join(x.control, '.planning', 'turbo', 'config.json'), JSON.stringify({ test: { full: 'test -z "$TEST_DB"' }, lanes: { dir: x.slots, env: ENV } }));
+  assert.equal(await runTestChanged({ root: x.control, stdio: 'ignore', log: (l) => main.push(l) }), 0, main.join('\n'));
+  assert.ok(!main.some((l) => l.startsWith('lanes.env')), main.join('\n'));
+});
+
+test('lane sessions: the slot values go into the session settings first, turbo\'s own variables win', () => {
+  const s = JSON.parse(laneSettings({ tmpDir: '/t/p3', cwd: '/w/app.turbo/lane-1', env: { TEST_DB: 'app_test_1', TURBO_LANE: '0' } }));
+  assert.deepEqual([s.env.TEST_DB, s.env.TURBO_LANE, s.env.TMP], ['app_test_1', '1', '/t/p3']);
+  assert.equal(Object.keys(JSON.parse(laneSettings({ tmpDir: '/t/p3', cwd: '/w' })).env).includes('TEST_DB'), false);
+  const args = buildBgArgs({ name: 'n', prompt: 'p', systemPrompt: 's', permissionMode: 'bypassPermissions', tmpDir: '/t/p3', cwd: '/w', env: { TEST_DB: 'x' } });
+  assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).env.TEST_DB, 'x');
+});
+
+test('the supervisor launches a slot lane with its slot values and logs their names; build role sessions get theirs', async () => {
+  const h = lanesHarness({ phases: [LP('1')] });
+  h.ctx.config.lanes = { ...h.ctx.config.lanes, env: ENV };
+  for (const x of h.slots) {
+    fs.mkdirSync(path.join(x.path, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(x.path, '.git', 'turbo-lane.json'), JSON.stringify({ k: x.k, control: h.root }));
+  }
+  await tick(freshLanes(), h.ctx);
+  assert.deepEqual(h.launched[0].env, { TEST_DB: 'app_test_1', FIXED: '1' });
+  const line = h.logs.find((l) => l.startsWith('launch phase 1 session'));
+  assert.equal(line, 'launch phase 1 session s1 with lanes.env of slot 1: TEST_DB, FIXED');
+  // without lanes.env: no env option at all, the line as before
+  const plain = lanesHarness({ phases: [LP('1')] });
+  await tick(freshLanes(), plain.ctx);
+  assert.equal('env' in plain.launched[0], false);
+  assert.ok(plain.logs.includes('launch phase 1 session s1'), plain.logs.join('\n'));
+  // a build role session (lib/build.mjs settingsFor): the values in its settings file
+  const { settingsFile } = sessionSettings({ root: h.root, key: '1-s01', cwd: h.slots[0].path, controlRoot: h.root, env: slotEnv(h.ctx.config, h.slots[0].path).env });
+  assert.equal(JSON.parse(fs.readFileSync(settingsFile, 'utf8')).env.TEST_DB, 'app_test_1');
 });

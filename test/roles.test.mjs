@@ -97,7 +97,7 @@ test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 
 });
 
 test('v0.9.2: builder and fixer are told to build a secret-shaped test value at run time', () => {
-  // obs-chat phase 36 (2026-11-12): a made-up AWS-key-shaped scrubber vector written whole in a test turned the
+  // a live run, phase 36 (2026-11-12): a made-up AWS-key-shaped scrubber vector written whole in a test turned the
   // project's own CI secret scan red after the push; the CI fixer then built it from parts at run time (059a5458)
   const rule = /A secret-shaped test value \(key, token\) is built from parts at run time, never written whole: secret scans flag it\./;
   assert.match(rolePrompt('builder', builderCtx()), rule);

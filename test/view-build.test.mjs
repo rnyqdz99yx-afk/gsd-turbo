@@ -78,7 +78,7 @@ test('v0.8.1: a build that is over is worded so, in status and in the pane alike
 });
 
 test('v0.9.2: a build lane merged into the main branch whose close is still owed never reads as waiting for its merge', () => {
-  // seen live on obs-chat phase 37 (2026-11-13 to 2026-11-19): merged (1bf1d899), GSD refused phase.complete, so the
+  // seen live in a project's phase 37 (2026-11-13 to 2026-11-19): merged (1bf1d899), GSD refused phase.complete, so the
   // lane record stayed `ready` and status and the pane said «фаза собрана, ждёт слияния и закрытия» for days
   const p = buildLaneProject({ step: 'close' });
   writeLaneStatus(p.root, '5', 'ready', { reason: 'integrated' });

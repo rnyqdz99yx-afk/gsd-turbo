@@ -254,7 +254,7 @@ test('tests: one full run; red → one fixer → full again → else the owner',
 });
 
 test('v0.9.2: a full-run fixer that changes nothing is not followed by the same run again: the card says so at once', async (t) => {
-  // seen live on obs-chat phase 35 (2026-11-11 23:12Z): the project's budget test failed on .planning/STATE.md, the
+  // seen live in a project's phase 35 (2026-11-11 23:12Z): the project's budget test failed on .planning/STATE.md, the
   // fixer rightly changed nothing (its rule: nothing under .planning/), the build ran the whole suite again (the same
   // red, 2 more minutes) and asked ask-29 with an empty context
   const red = await closeRig(t, { turbo: { 'test-changed': { code: 1, out: 'red\n' } } });

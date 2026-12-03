@@ -1372,7 +1372,7 @@ test('review I3: a lane that finished and is being merged is calm: its own words
 });
 
 test('v0.9.2: a lane merged into the main branch whose close is still owed says so, never «being merged»', () => {
-  // obs-chat phase 37: merged, GSD refused phase.complete, the lane record stayed `ready` (closeOwed from the merge record)
+  // a live run, phase 37: merged, GSD refused phase.complete, the lane record stayed `ready` (closeOwed from the merge record)
   const v = lanes3({ questions: [] }, { agents: [agent()] }, { status: 'ready', closeOwed: true, step: null, quiet: true, agents: [] });
   const l = lines(v);
   assert.ok(l.includes('Phase 33 · lane 2 merged into the main branch — the phase still has to be closed · 2 of 4 plans done · 24m'), l.join('\n'));

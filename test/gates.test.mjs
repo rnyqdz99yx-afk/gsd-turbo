@@ -340,7 +340,7 @@ test('createGsdConfig calls gsd-tools with argument arrays, a sentinel default a
 });
 
 test('v0.9.2: a failed gsd-tools call names its error, never the warning GSD prints first', () => {
-  // seen on obs-chat (2026-11-13 to 2026-11-20): «phase.complete failed … gsd-tools: warning: …defaults.json sets
+  // seen in a live run (2026-11-13 to 2026-11-20): «phase.complete failed … gsd-tools: warning: …defaults.json sets
   // model_profile …» in the merge record and the brief, while the real line was «Error: verification is incomplete»
   const fail = (stderr) => () => { throw Object.assign(new Error('Command failed'), { stderr }); };
   const lines = ['gsd-tools: warning: /home/u/.gsd/defaults.json sets model_profile but a project config takes precedence here', 'Error: verification is incomplete: Gaps found', 'at x'];

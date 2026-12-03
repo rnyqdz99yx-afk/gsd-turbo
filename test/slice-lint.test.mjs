@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { SLICE_MAX_BYTES, SLICE_MAX_TASKS, LINT_KINDS, gsdVerdict, lintSlices, formatProblems } from '../lib/slice-lint.mjs';
+import { SLICE_MAX_BYTES, SLICE_MAX_TASKS, LINT_KINDS, gsdVerdict, lintSlices, formatProblems, slicePathProblem } from '../lib/slice-lint.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { slicePhase, compactPlan, writePlan, fakeLintGsd, DEMO_INFO } from './helpers/slices.mjs';
 
@@ -80,6 +80,27 @@ test('files are exact paths inside the project, outside GSD\'s and turbo\'s own 
   assert.deepEqual(files({ files: ['src/a.js'], deleted: ['src/old/'] }), [{ plan: '05-01', kind: 'files', detail: 'src/old/: a glob or a directory, not an exact path' }]);
   // B5 A/B: a phase whose criteria amend a project document under .planning/ (an older phase's UI-SPEC) lists it
   assert.deepEqual(files({ files: ['src/a.js', '.planning/milestones/v2.0-phases/13-catalog/13-UI-SPEC.md', '.planning/phases/04-old/04-UI-SPEC.md', '.planning/codebase/STACK.md'] }), []);
+});
+
+// #15: web frameworks name dynamic-route folders and files with brackets ([id], [...slug], [[...slug]], [id=integer]):
+// they are exact paths a slice may own. Only * and ? (or a trailing /) make a listed path a glob or a directory.
+test('#15: brackets in a listed path are literal; a backslash-escaped bracket is told to drop the backslashes', () => {
+  const files = (p1) => lint(phase({ p1 })).r.problems;
+  for (const p of [
+    'app/admin/profiles/[id]/page.tsx',
+    'app/blog/[...slug]/page.tsx',
+    'app/shop/[[...slug]]/page.tsx',
+    'pages/posts/[id].js',
+    'src/routes/[id=integer]/+page.svelte',
+    'src/pages/[lang]-[slug].astro',
+  ]) assert.deepEqual(files({ files: ['src/a.js', p] }), [], p);
+  for (const p of ['app/[id]/*.tsx', 'app/[id]/page?.tsx', 'app/[id]/'])
+    assert.deepEqual(files({ files: ['src/a.js', p] }), [{ plan: '05-01', kind: 'files', detail: `${p}: a glob or a directory, not an exact path` }], p);
+  assert.deepEqual(files({ files: ['src/a.js', 'app/\\[id\\]/page.tsx'] }),
+    [{ plan: '05-01', kind: 'files', detail: 'app/\\[id\\]/page.tsx: write the brackets without backslashes: app/[id]/page.tsx' }]);
+  // the build adds a blocked builder's needed file through the same check (lib/build.mjs blockedNeeds)
+  assert.equal(slicePathProblem('app/admin/profiles/[id]/page.tsx', '.planning/phases/05-demo'), null);
+  assert.equal(slicePathProblem('app/[id]/*.tsx', '.planning/phases/05-demo'), 'a glob or a directory, not an exact path');
 });
 
 test('no phase directory, no plans, no GSD', () => {

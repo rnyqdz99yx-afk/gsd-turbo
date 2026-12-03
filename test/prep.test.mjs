@@ -51,6 +51,35 @@ test('a failed or prepped prep is not queued again; checkout mode and safe mode 
   assert.deepEqual(pendingJobs(ctx(root, { mode: 'safe' }), MORE), []);
 });
 
+test('#14: the prep window counts only phases that can be prepped: CONTEXT.md, a prepped record or a failure in this run takes no seat; a running prep keeps its seat', () => {
+  const root = project({ context: ['2'] });
+  const cfg = { lanes: { mode: 'slots' }, max_lanes: 4, max_prep: 4 };
+  const at = (over = {}, phases = MORE) => pendingJobs({ root, config: cfg, lanes: {}, range: null, mode: 'full', ...over }, phases);
+  // lookahead 1 (the default): phase 2 has its CONTEXT.md, so the next phase that needs a prep is 3
+  assert.deepEqual(at(), [{ kind: 'prep', phase: '3' }]);
+  assert.deepEqual(at({ lanes: { 'prep-3': { job: 'prep', phase: '3' } } }), [], 'a running prep holds the one seat');
+  assert.deepEqual(at({ lanes: { 'prep-3': { job: 'prep', phase: '3' } }, config: { ...cfg, prep: { lookahead: 2 } } }), [{ kind: 'prep', phase: '4' }]);
+  assert.deepEqual(at({ failed: ['prep-3'] }), [{ kind: 'prep', phase: '4' }], 'failed in this run: no seat');
+  writeJobStatus(root, { kind: 'prep', phase: '3' }, 'prepped');
+  assert.deepEqual(at(), [{ kind: 'prep', phase: '4' }], 'prepped: no seat');
+  // the live case: lookahead 2, phases waiting behind a running phase lane hold no seat when they need no prep, so the
+  // later phases without CONTEXT.md are prepped in the free slots
+  const live = project({ context: ['2', '3'] });
+  const six = [...MORE, { number: '6', name: 'Six', deps: [], complete: false, closed: false }, { number: '7', name: 'Seven', deps: [], complete: false, closed: false }];
+  const lanes = { 2: { job: 'phase', phase: '2' } };
+  writeJobStatus(live, { kind: 'prep', phase: '4' }, 'prepped');
+  assert.deepEqual(pendingJobs({ root: live, config: { ...cfg, prep: { lookahead: 2 } }, lanes, range: null, mode: 'full', failed: [] }, six), [{ kind: 'prep', phase: '5' }, { kind: 'prep', phase: '6' }]);
+});
+
+test('#14 pin: a phase checked off in the ROADMAP that GSD reports unfinished (verification stale) takes no prep seat', () => {
+  // the supervisor's skipped-closed phases (closed, not complete) are finished for scheduling (lib/scheduler.mjs
+  // isFinished): the window reuses that rule
+  const root = project();
+  const stale = MORE.map((p) => (p.number === '2' ? { ...p, closed: true, complete: false, verification: 'stale' } : p));
+  const cfg = { lanes: { mode: 'slots' }, max_lanes: 3 };
+  assert.deepEqual(pendingJobs({ root, config: cfg, lanes: {}, range: null, mode: 'full' }, stale), [{ kind: 'prep', phase: '3' }]);
+});
+
 test('annotate after prep: only when no prep is due or running and no annotate lane runs', () => {
   const root = project({ context: ['2', '3', '4', '5'] });
   assert.deepEqual(pendingJobs(ctx(root), WIDE), [{ kind: 'annotate', phase: null }]);
@@ -211,18 +240,19 @@ test('prep.lookahead (default 1): only the next phase after the running ones; a 
   assert.deepEqual(at({ lanes: { 'prep-2': { job: 'prep', phase: '2' } } }), []);
   assert.deepEqual(at({ lanes: { 2: { job: 'phase', phase: '2' } } }), [{ kind: 'prep', phase: '3' }]);
   assert.deepEqual(at({ config: { ...cfg, prep: { lookahead: 2 } } }), [{ kind: 'prep', phase: '2' }, { kind: 'prep', phase: '3' }]);
-  // a prepped or failed phase fills the window too: nothing further ahead is prepared
-  writeJobStatus(root, { kind: 'prep', phase: '2' }, 'failed', { reason: 'x' });
-  assert.deepEqual(at({}), []);
+  // #14: a phase that failed in this run takes no seat: the next phase that needs a prep gets it
+  assert.deepEqual(at({ failed: ['prep-2'] }), [{ kind: 'prep', phase: '3' }]);
   assert.throws(() => at({ config: { ...cfg, prep: { lookahead: 0 } } }), /invalid turbo config prep\.lookahead/);
 });
 
-test('a plan-only run prepares only the next phase: once it has its CONTEXT.md nothing more is prepared', () => {
+test('#14: a run prepares the next phase that needs a prep; with every phase prepared only the markup is left', () => {
   const root = project({ context: ['2'] });
   const cfg = { lanes: { mode: 'slots' }, max_lanes: 3 };
   const at = (phases) => pendingJobs({ root, config: cfg, lanes: {}, range: null, mode: 'full' }, phases);
-  assert.deepEqual(at(MORE), []);
-  assert.deepEqual(at(WIDE), [{ kind: 'annotate', phase: null }]);
+  assert.deepEqual(at(MORE), [{ kind: 'prep', phase: '3' }]);
+  const ready = project({ context: ['2', '3', '4', '5'] });
+  assert.deepEqual(pendingJobs({ root: ready, config: cfg, lanes: {}, range: null, mode: 'full' }, MORE), []);
+  assert.deepEqual(pendingJobs({ root: ready, config: cfg, lanes: {}, range: null, mode: 'full' }, WIDE), [{ kind: 'annotate', phase: null }]);
 });
 
 test('lane markup needs three independent phases; an answered card always runs', () => {

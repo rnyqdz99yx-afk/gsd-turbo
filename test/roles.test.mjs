@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROLES, fillTemplate, rolePrompt } from '../lib/roles.mjs';
+import { WINDOW_RULE } from '../lib/lane-prompt.mjs';
 import { slicePhase, compactPlan, writePlan, DEMO_INFO } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
@@ -78,9 +79,10 @@ test('ROLES names the three build-path roles', () => {
   assert.ok(Object.isFrozen(ROLES));
 });
 
-test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 6144 bytes', () => {
+// 2026-12-04: 6656 (the no-window rule, 475 bytes; the builder had 4 bytes left)
+test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 6656 bytes', () => {
   const p = rolePrompt('builder', builderCtx());
-  assert.ok(Buffer.byteLength(p) <= 6144, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 6656, `${Buffer.byteLength(p)} bytes`);
   for (const s of [
     `.planning/phases/05-${SLUG}/05-02-PLAN.md`,
     `.planning/phases/05-${SLUG}/05-02-SUMMARY.md`,
@@ -105,6 +107,24 @@ test('v0.9.2: builder and fixer are told to build a secret-shaped test value at 
   assert.match(rolePrompt('fixer', { root, phase: '5', contextPath: '.planning/phases/05-x/05-CONTEXT.md', findingsPath: '.planning/turbo/run/build-p5/tests-full-1.log', lang: 'en' }), rule);
 });
 
+// seen live 2026-12-04: what role sessions started themselves (a research script's headed browser, node.exe consoles
+// started through PowerShell) opened windows on the owner's desktop and took the focus from a full-screen application
+test('every prompt a background session follows carries the no-window rule verbatim: each role, each agent, the lane skills', () => {
+  for (const n of ['Open no window on the desktop', 'Run browsers headless', '--window-position=-32000,-32000', 'never bring it to the front', 'windowsHide: true', '-WindowStyle Hidden', 'Start-Process -NoNewWindow', 'Never start desktop applications']) assert.ok(WINDOW_RULE.includes(n), n);
+  assert.ok(!/["%<>`]/.test(WINDOW_RULE) && !WINDOW_RULE.startsWith('-'), 'a plain argv value');
+  assert.deepEqual(Object.keys(CASES).sort(), [...ROLES].sort(), 'every role is checked');
+  for (const [role, ctx] of Object.entries(CASES)) {
+    for (const lang of ['en', 'ru']) assert.ok(rolePrompt(role, ctx({ lang })).includes(WINDOW_RULE), `${role} (${lang})`);
+  }
+  const agents = fs.readdirSync('agents').filter((f) => f.endsWith('.md')).map((f) => `agents/${f}`);
+  assert.ok(agents.length >= 2, agents.join(', '));
+  // the skills a lane or prep session runs (lib/lane-prompt.mjs, lib/prep.mjs); the owner's own skills are not among them
+  const skills = ['turbo-phase', 'turbo-prep'].map((s) => `skills/${s}/SKILL.md`);
+  for (const f of [...agents, ...skills]) assert.ok(fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n').includes(WINDOW_RULE), f);
+  // subagents never see a skill: the lane skills hand the rule on
+  for (const f of skills) assert.ok(fs.readFileSync(f, 'utf8').includes(`${WINDOW_RULE} Subagents do not see this skill: add this rule, from Open no window to desktop applications, unchanged, at the end of every subagent prompt`), f);
+});
+
 test('builder prompt carries the rules the spec fixes', () => {
   const p = rolePrompt('builder', builderCtx());
   for (const re of [
@@ -122,11 +142,12 @@ test('builder prompt carries the rules the spec fixes', () => {
   assert.ok(d.includes('You may create, change or delete only: src/new.js, old.js (delete);'), d);
 });
 
-test('slicer prompt: the phase, the plan files to write, within 8192 bytes (en; 9216 with Russian instructions)', () => {
+// 2026-12-04: 512 bytes more for the no-window rule
+test('slicer prompt: the phase, the plan files to write, within 8704 bytes (en; 9728 with Russian instructions)', () => {
   const p = rolePrompt('slicer', slicerCtx());
-  assert.ok(Buffer.byteLength(p) <= 9216, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 9728, `${Buffer.byteLength(p)} bytes`);
   const en = rolePrompt('slicer', slicerCtx({ lang: 'en' }));
-  assert.ok(Buffer.byteLength(en) <= 8192, `${Buffer.byteLength(en)} bytes`);
+  assert.ok(Buffer.byteLength(en) <= 8704, `${Buffer.byteLength(en)} bytes`);
   for (const s of [
     'Goal: Owner questions from',
     `1. ${INFO6.successCriteria[0]}`,
@@ -198,7 +219,8 @@ test('slicer prompt: signals in L1\'s words are not repeated, and stay short', (
 
 // v0.6.1: the decide rule and the language line grew the slicer prompt; Russian instructions take two bytes a letter
 // v0.8.1: 9472 for en (two rules more: the pinned files, the owner's live steps)
-test('slicer prompt: the worst case stays within 9472 bytes (en) and 10240 (ru)', () => {
+// 2026-12-04: 9984 for en and 10752 for ru (the no-window rule)
+test('slicer prompt: the worst case stays within 9984 bytes (en) and 10752 (ru)', () => {
   const ctx = slicerCtx({
     info: { ...INFO6, needsResearchItems: TOPICS },
     researchPath: undefined,
@@ -208,7 +230,7 @@ test('slicer prompt: the worst case stays within 9472 bytes (en) and 10240 (ru)'
   const p = rolePrompt('slicer', { ...ctx, info: { ...ctx.info, needsResearchItems: [] }, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const q = rolePrompt('slicer', { ...ctx, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const e = rolePrompt('slicer', { ...ctx, lang: 'en', findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
-  for (const [x, cap] of [[p, 10240], [q, 10240], [e, 9472]]) {
+  for (const [x, cap] of [[p, 10752], [q, 10752], [e, 9984]]) {
     assert.ok(x.includes('## Gap round') && x.includes('Security: ') && x.includes('## Owner answers given ahead'));
     assert.ok(Buffer.byteLength(x) <= cap, `${Buffer.byteLength(x)} bytes`);
   }

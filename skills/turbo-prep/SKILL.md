@@ -17,6 +17,7 @@ This is a prep job (spec §6.1): it saves the phase's lane time later and decide
 - The steps are `/turbo-phase`'s own. Read `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/turbo-phase/SKILL.md` once, before the step loop, and follow its section **Conventions** and its step sections **freshness**, **discuss** and **prologue** exactly, with the changes in **Changes for prep** below. Nothing else of that skill runs here: no plan, no execution, no gates, no owner questions, no push, no UAT.
 - **Lean:** when `turbo-run phase-step N --prep` prints `lean: on` first, that skill's section **Lean mode** applies to those sections too, except its records commit: the bases it leaves uncommitted go into **Finish**'s commit.
 - Run `turbo-run doctor` once at the start: `mode: full` is required; anything else → **Stop** with the reason `doctor: <mode>`.
+- Open no window on the desktop: a new window takes the focus from what the owner is using, a full-screen application included. Run browsers headless; start a headed browser only when the behaviour under test needs one, then off-screen (--window-position=-32000,-32000) and never bring it to the front. Start child processes without a console window (in Node windowsHide: true; in PowerShell -WindowStyle Hidden or Start-Process -NoNewWindow). Never start desktop applications. Subagents do not see this skill: add this rule, from Open no window to desktop applications, unchanged, at the end of every subagent prompt you send or a GSD workflow builds, next to the temporary-files paragraph.
 
 ## Changes for prep
 

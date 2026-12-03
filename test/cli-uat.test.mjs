@@ -458,6 +458,62 @@ test('#30: uat record takes an issue on a class D row; the row then waits for a 
   assert.deepEqual([req.sign.includes(2), req.counts.failed], [false, 1]);
 });
 
+// #30: Fix on the build path's sign-off card records the card's rows as issues (a gap round fixes them); it signs
+// nothing, so the owner's assistant may choose it, while Accept stays the owner's own
+test('#30: uat fix records a sign-off card\'s rows as issues on a Fix answer, the assistant\'s too; it never signs', async () => {
+  const p = project();
+  fs.writeFileSync(path.join(p.root, 'r.json'), JSON.stringify([{ test: 2, result: 'owner', class: 'D' }]));
+  assert.equal(await p.run('record', '3', '--results', path.join(p.root, 'r.json')), 0);
+  const cmd = async (name, ...a) => {
+    const lines = [];
+    const code = await runPhaseCommand(name, a, { root: p.root, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { env: {}, supervisorAlive: () => false, commit: () => ({ committed: true }) } });
+    return { code, text: lines.join('\n') };
+  };
+  const fix = (id) => cmd('uat', 'fix', '3', '--answer', id);
+  const Q = 'Phase 3: please check these items yourself and accept them.';
+  // the lane's own card (turbo-run ask N --sign) has no Fix
+  assert.equal((await cmd('ask', '3', '--sign', '2', '--question', Q)).code, 0);
+  assert.equal((await cmd('answer', '3', 'ask-1', '--option', '2', '--by', 'pane')).code, 0);
+  assert.match((await fix('ask-1')).text, /ask-1 offers no Fix: nothing recorded/);
+  // the build path's card: Accept, Not now, Defer, Fix
+  const card = () => askOwner(p.root, '3', { question: Q, context: '', sign: [2], signText: ['Owner signs the release. the release is signed'], signDefer: true, signFix: true }, { lang: 'en', keepRunning: true }).question.id;
+  assert.equal(card(), 'ask-2');
+  let r = await fix('ask-2');
+  assert.deepEqual([r.code, /ask-2 has no answer yet: nothing recorded/.test(r.text)], [1, true]);
+  // the assistant never accepts; Not now records no issue
+  r = await cmd('answer', '3', 'ask-2', '--option', '1', '--by', 'agent');
+  assert.equal(r.code, 1);
+  assert.match(r.text, /^refused: question ask-2: accepting these items is the owner's own signature; an assistant may answer Not now, Defer or Fix, or ask the owner$/);
+  assert.equal((await cmd('answer', '3', 'ask-2', '--option', '2', '--by', 'agent')).code, 0);
+  r = await fix('ask-2');
+  assert.deepEqual([r.code, /ask-2 was answered «Not now», not «Fix»: nothing recorded/.test(r.text)], [1, true]);
+  // the assistant's Fix
+  assert.equal(card(), 'ask-3');
+  assert.equal((await cmd('answer', '3', 'ask-3', '--option', '4', '--by', 'agent')).code, 0);
+  const uatFile = path.join(p.dir, '03-UAT.md');
+  const before = fs.readFileSync(uatFile, 'utf8');
+  fs.writeFileSync(uatFile, before.replace('expected: the release is signed', 'expected: the contract is signed'));
+  r = await fix('ask-3');
+  assert.deepEqual([r.code, /test 2 changed since the card was asked: nothing recorded; ask again/.test(r.text)], [1, true]);
+  fs.writeFileSync(uatFile, before);
+  r = await fix('ask-3');
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.text, 'recorded 1 row(s) as issues in .planning/phases/03-demo/03-UAT.md: 2 (answer ask-3 by agent: Fix); a gap round fixes them');
+  const text = fs.readFileSync(uatFile, 'utf8');
+  const row = parseUat(text).tests[1];
+  assert.deepEqual([row.result, row.fields.source, row.fields.class, row.fields.signed], ['issue', 'turbo-uat', 'D', undefined]);
+  assert.match(text, /\n- gap_id: G-3-2\n {2}truth: "the release is signed"\n {2}status: failed\n {2}reason: "turbo-uat reported: the owner's assistant chose Fix at the sign-off card ask-3 \(agent, [\d-]+T[\d:.]+Z\): fix what this item names rather than accept it as it is"\n/);
+  assert.equal(await p.run('owner-request', '3', '--json'), 0);
+  assert.equal(JSON.parse(p.lines.at(-1)).sign.includes(2), false);
+  // a Fix answer never signs, and a second run finds the row closed
+  r = await cmd('uat', 'sign', '3', '--answer', 'ask-3');
+  assert.deepEqual([r.code, /ask-3 was answered by agent, not by the owner/.test(r.text)], [1, true]);
+  r = await fix('ask-3');
+  assert.deepEqual([r.code, r.text], [0, 'nothing to record in .planning/phases/03-demo/03-UAT.md: 2 already closed']);
+  assert.equal((await fix('x')).code, 2);
+  assert.equal((await cmd('uat', 'fix', '3')).code, 2);
+});
+
 // F1 (controller): a lane can clear TURBO_LANE, so the owner's sign-off also checks the calling session against the
 // lane sessions turbo recorded (supervisor.json): the lane's job id, a transcript named after it, and the session ids its
 // job state names. Empty TURBO_LANE still means "not a lane" for everything else.

@@ -11,6 +11,8 @@ import { ISOLATED } from './helpers/slots.mjs';
 import { BUILD_STEPS, openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
 import { readQuestions, askOwner } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
+import { runPhaseCommand } from '../lib/cli-phase.mjs';
+import { parseUat } from '../lib/uat.mjs';
 import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { mergeFile } from '../lib/merge.mjs';
@@ -147,7 +149,7 @@ test('uat: human_needed runs turbo-uat and the uat commands in the skill\'s orde
   assert.deepEqual([seen[0].held, seen[0].sign, seen[0].signText.length], [true, [2], 1]);
   // #17: the card has details: the UAT file and what the row is
   assert.equal(seen[0].details[0], `UAT file: ${REL}/05-UAT.md`);
-  assert.match(seen[0].details[1], /^UAT row 2: (?:class [A-D] (?:recorded by turbo-uat|from the row text)|no class) \(.+\); Accept writes result: pass, source: owner on it \(turbo-run uat sign\), Defer records it as an open follow-up$/);
+  assert.match(seen[0].details[1], /^UAT row 2: (?:class [A-D] (?:recorded by turbo-uat|from the row text)|no class) \(.+\); Accept writes result: pass, source: owner on it \(turbo-run uat sign\), Defer records it as an open follow-up, Fix records it as an issue for a gap round \(turbo-run uat fix\)$/);
   assert.ok(s.turbo.args().some((a) => a.join(' ') === `uat sign 5 --answer ${seen[0].id}`));
 
   // a row with an issue starts a gap round with the UAT file as the findings
@@ -778,7 +780,7 @@ test('the sign-off card offers Defer: the rows become open follow-ups with a tru
   });
   const seen = answerNext(t, s.root, '5', 3);
   assert.equal(await runStep(s.ctx, 'uat'), 'done');
-  assert.deepEqual(seen[0].options.map((o) => o.label), ['Accept', 'Not now', 'Defer']);
+  assert.deepEqual(seen[0].options.map((o) => o.label), ['Accept', 'Not now', 'Defer', 'Fix']);
   assert.equal(seen[0].header, 'Checks');
   const calls = s.turbo.args().map((a) => a.join(' '));
   assert.ok(!calls.some((c) => c.startsWith('uat sign')), 'nothing is signed');
@@ -786,6 +788,54 @@ test('the sign-off card offers Defer: the rows become open follow-ups with a tru
   assert.deepEqual(defer.slice(0, 5), ['uat', 'defer', '5', '2', '--reason']);
   assert.equal(defer[5], 'deferred at the sign-off card by the owner: not checked and not signed; it waits for what comes after this phase (its merge or a live step)');
   assert.match(fs.readFileSync(path.join(logsDir(s.root), 'supervisor.log'), 'utf8'), /ask-1: UAT rows 2 deferred by the owner, not signed/);
+});
+
+// #30 (live run: the verifier's owner item «decide on the open warnings of the re-review: fix them or accept them»; the
+// card had no Fix, and the controller had to edit the UAT file by hand)
+test('the sign-off card offers Fix: the assistant\'s Fix records the rows as issues and the step goes into a gap round; nothing is signed', async (t) => {
+  const row = ['### 2. Decide on the open warnings of the re-review', 'expected: fix them or accept them explicitly', 'result: [pending]', 'source: turbo-uat', 'class: D', ''];
+  const uat = uatFile([[1, 'the greeting shows', 'pass']]).replace('## Summary', [...row, '## Summary'].join('\n'));
+  const box = {};
+  // turbo-run uat fix as it runs, on the rig's checkout
+  const fixRun = async (args) => {
+    const lines = [];
+    const code = await runPhaseCommand('uat', args.slice(1), { root: box.root, out: (l) => lines.push(l), err: (l) => lines.push(l) });
+    return { code, out: lines.join('\n') };
+  };
+  const s = await closeRig(t, {
+    script: { plans: { [`${REL}/05-03-PLAN.md`]: compactPlan({ id: '05-03', files: ['src/c.js'], extra: ['gap_closure: true'] }) } },
+    setup: (x) => {
+      for (const [id, req] of [['05-01', 'DEMO-01'], ['05-02', 'DEMO-02']]) {
+        x.write(`${REL}/${id}-PLAN.md`, compactPlan({ id, files: [`src/${id}.js`], reqs: [req] }));
+        x.write(`${REL}/${id}-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: id }));
+      }
+      x.write(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
+      x.write(`${REL}/05-UAT.md`, uat);
+      x.commit('docs: plans, v and uat');
+    },
+    turbo: { 'uat plan': json({ items: [] }), 'uat owner-request': [json({ needsOwner: true, sign: [2], reason: 'row 2' }), json({ needsOwner: false, sign: [] })], 'uat fix': fixRun },
+  });
+  box.root = s.root;
+  const seen = answerBy(t, s.root, 4, 'agent');
+  assert.equal(await runStep(s.ctx, 'uat'), 'gap');
+  assert.deepEqual(seen[0].options.map((o) => [o.label, o.fix === true]), [['Accept', false], ['Not now', false], ['Defer', false], ['Fix', true]]);
+  assert.ok(s.turbo.args().some((a) => a.join(' ') === 'uat fix 5 --answer ask-1'));
+  assert.ok(!s.turbo.args().some((a) => a[1] === 'sign' || (a[1] === 'defer' && a[3] === '2')), 'nothing is signed or deferred');
+  assert.equal(s.ctx.state.gapRounds, 1);
+  const slicer = s.f.calls().find((c) => c.stdin.startsWith('You are the slicer'));
+  assert.ok(slicer.stdin.includes(`${REL}/05-UAT.md`));
+  const subjects = s.git('log', '--format=%s').split(/\r?\n/);
+  for (const subject of ['test(phase-5): UAT rows 2 recorded as issues at the sign-off card, not signed', 'test(phase-5): UAT issues back to pending for the re-test after gap round 1']) assert.ok(subjects.includes(subject), subject);
+  // what the slicer read: the row as an issue with its open gap, the assistant's Fix named
+  const fixSha = s.git('log', '-1', '--format=%H', '--fixed-strings', '--grep=test(phase-5): UAT rows 2 recorded as issues at the sign-off card').trim();
+  const fixed = s.git('show', `${fixSha}:${REL}/05-UAT.md`);
+  assert.match(fixed, /### 2\. Decide on the open warnings of the re-review\nexpected: fix them or accept them explicitly\nresult: issue\nreported: "the owner's assistant chose Fix at the sign-off card ask-1 \(agent, [^)]+\): fix what this item names rather than accept it as it is"\n/);
+  assert.match(fixed, /\n- gap_id: G-5-2\n {2}truth: "fix them or accept them explicitly"\n {2}status: failed\n/);
+  assert.doesNotMatch(fixed, /source: owner|signed:/);
+  // after the round the row waits to be checked again, still the owner's (class D)
+  const back = parseUat(fs.readFileSync(path.join(s.root, ...`${REL}/05-UAT.md`.split('/')), 'utf8')).tests.find((x) => x.number === 2);
+  assert.deepEqual([back.result, back.fields.source, back.fields.class], ['pending', 'turbo-uat', 'D']);
+  assert.match(fs.readFileSync(path.join(logsDir(s.root), 'supervisor.log'), 'utf8'), /ask-1: UAT rows 2 recorded as issues by the owner's assistant, not by the owner \(Fix\), not signed: a gap round fixes them/);
 });
 
 // v0.8.1: `--by agent` must never fail a build: an assistant's Accept on a sign-off card is refused at the answer

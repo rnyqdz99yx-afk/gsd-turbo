@@ -363,7 +363,7 @@ test('a new break no slice ahead is built on gets its fixer and the owner\'s car
   assert.equal(fixer.length, 2);
   assert.ok(fixer[1].stdin.includes('Change only the files of slice 05-02: src/b.js, test/b.test.js.'), fixer[1].stdin);
   // the tests put off are not this slice's: its fixer is told only what its merge turned red
-  assert.ok(fixer[1].stdin.includes('The merge of slice 05-02 turned these tests red: "b", "test/b.test.js > b".'), fixer[1].stdin);
+  assert.ok(fixer[1].stdin.includes('The merge of slice 05-02 turned these tests red: "test/b.test.js > b".'), fixer[1].stdin);
   assert.equal(r.ctx.state.red.after, '05-02');
   assert.equal(r.ctx.state.pendingRed.after, '05-01', 'the planned break stays deferred');
   assert.equal(r.ctx.state.slices['05-03'].state, 'waiting', 'nothing new started while red');
@@ -818,7 +818,9 @@ test('a test red at the phase base makes no merge red: no fixer, every slice mer
   const base = r.ctx.state.baseRed;
   assert.deepEqual([base.sha, base.known, base.tests], [r.ctx.state.base, true, ['old is red', 'test/old.test.js > old is red']]);
   const log = fs.readFileSync(path.join(r.root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8');
-  assert.match(log, /tests after 05-0[12]: only tests red at the phase base already failed \(old is red; test\/old\.test\.js > old is red\); the merge counts green/);
+  assert.match(log, /tests after 05-0[12]: only tests red at the phase base already failed \(test\/old\.test\.js > old is red\); the merge counts green/);
+  // v0.11.7: each test once in the log
+  assert.match(log, /the phase base has 1 red test\(s\): test\/old\.test\.js > old is red(?:\r?\n|$)/);
   assert.equal((log.match(/the tests at the phase base [0-9a-f]{7} run once/g) ?? []).length, 1, 'the base runs once a phase');
   // the base's worktree is gone
   assert.ok(!r.git('worktree', 'list').includes('base-p5'));
@@ -915,7 +917,7 @@ test('with a red base, the fixer of a red merge gets only the tests it turned re
   assert.equal(await runStep(r.ctx, 'build'), 'done');
   const fixer = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
   assert.equal(fixer.length, 1);
-  assert.ok(fixer[0].stdin.includes('The merge of slice 05-01 turned these tests red: "a", "test/a.test.js > a". Other failures in the output were red before this phase: leave them alone.'), fixer[0].stdin);
+  assert.ok(fixer[0].stdin.includes('The merge of slice 05-01 turned these tests red: "test/a.test.js > a". Other failures in the output were red before this phase: leave them alone.'), fixer[0].stdin);
   assert.ok(fixer[0].stdin.includes('Change only the files of slice 05-01: src/a.js, test/a.test.js. Code checks your commits against that list'), fixer[0].stdin);
   assert.ok(!fixer[0].stdin.includes('"old is red"'));
   assert.equal(r.ctx.state.red, null, 'the retest is green but for the base\'s red test');

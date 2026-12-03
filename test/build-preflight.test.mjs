@@ -7,7 +7,7 @@ import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { adoptRound, envSign, haltQuestion, openBuild, runStep, setStep } from '../lib/build.mjs';
-import { laneQuestion, readQuestions } from '../lib/questions.mjs';
+import { askOwner, laneQuestion, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 import { preflightWords } from '../lib/lane-env.mjs';
@@ -186,6 +186,22 @@ test('the retest after the review fixes stopped by the preflight: Try again test
   assert.equal(seen.length, 2, 'Try again ran the tests again, and the preflight stopped them again');
   for (const q of seen) assert.match(q.question, /this machine is not ready for the tests/);
   assert.equal(fixers(r).length, 0);
+  assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'review'));
+});
+
+// review of 0.11.7: a build that goes on after a stop while the machine card of the retest after the review fixes was
+// open takes that card's answer first; its Stop here named the red tests («stay red after one fix») in the lane status
+test('Stop here on the machine card a resumed build waits for: the lane status names the machine', async (t) => {
+  const r = await buildRig({});
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => ctx.release());
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  const card = askOwner(r.root, '5', haltQuestion('red', { phase: '5', lang: 'en', facts: { variant: 'machine', whole: false, now: [], line: LINE, step: 'review' } }), { lang: 'en', keepRunning: true }).question;
+  setStep(ctx.state, 'review', { state: 'owner', halt: 'red', question: card.id, machineStop: true, phase: 'retest', since: r.git('rev-parse', 'HEAD'), findings: [], fixerResult: '' });
+  ctx.save();
+  answerQuestion({ root: r.root, phase: '5', id: card.id, option: 2, by: 'pane', laneRunning: true });
+  assert.equal(await runStep(ctx, 'review'), 'stopped');
+  assert.deepEqual(readQuestions(r.root, '5').filter((q) => q.id !== card.id), [], 'no card more');
   assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'review'));
 });
 

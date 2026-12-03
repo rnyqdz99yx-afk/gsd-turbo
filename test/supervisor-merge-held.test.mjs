@@ -1,0 +1,128 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { COMPLETE_SUBJECT, NEXT_ACTION, completeByHand, fakeGsd, fixOnMain, gapLane, laneProject, mergeCtx } from './helpers/lane-merge.mjs';
+import { lanesHarness, P } from './helpers/lanes.mjs';
+import * as merge from '../lib/merge.mjs';
+import { mergeState } from '../lib/merge.mjs';
+import { tick } from '../lib/supervisor.mjs';
+import { requestResume } from '../lib/attend.mjs';
+import { writeLaneStatus } from '../lib/run-status.mjs';
+
+// Issue #12 (seen live twice), through the supervisor: the real merge (lib/merge.mjs), real git and the
+// fake gsd-tools; the lane is a build lane whose process ended after it reported ready. Live, the owner's resume
+// relaunched the build three times («resumes at step close» … «closed» within milliseconds), noProgress stopped the lane
+// and the run halted. Both ways out the owner took by hand are modelled.
+
+const completes = (calls) => calls.filter((c) => c === 'query phase.complete 3').length;
+
+// A relaunched build finds its close done and its process ends at once.
+function fakeBuild() {
+  let pid = 4300;
+  const b = {
+    calls: [], live: new Set(),
+    pathFor: () => ({ build: true, why: '' }),
+    running: () => null,
+    launch: (o) => { b.calls.push(['launch', o]); pid += 1; return { pid }; },
+    alive: (l) => b.live.has(l.pid),
+    stop: (l) => { b.calls.push(['stop', l.pid]); b.live.delete(l.pid); },
+  };
+  return b;
+}
+const launches = (b) => b.calls.filter((c) => c[0] === 'launch').length;
+
+function supervised(p, m) {
+  const h = lanesHarness({ phases: [P('3')], slots: 1, maxLanes: 1, merge: () => ({ outcome: 'wait' }) });
+  const b = fakeBuild();
+  h.ctx.root = p.root;
+  h.ctx.config = { ...h.ctx.config, ...m.ctx.config };
+  Object.assign(h.ctx.deps, {
+    mergeReady: async (ctx, lane, opts) => { h.merges.push(opts?.again ? 'again' : 'ready'); return merge.mergeReady(ctx, lane, opts); },
+    mergeFollowUp: merge.mergeFollowUp, mergeState: merge.mergeState, mergeHolds: merge.mergeHolds,
+    gitAt: m.ctx.deps.gitAt, git: m.ctx.deps.git, gsd: m.ctx.deps.gsd, stateSync: m.ctx.deps.stateSync, mergeLockWaitMs: 200,
+    build: b,
+  });
+  // the harness's slot 1 holds phase 3, as laneProject's real slot does
+  h.slots[0].job = { kind: 'phase', phase: '3', branch: 'turbo/p3', state: 'active' };
+  const s = { lanesMode: 'slots', finished: false, halted: false, lanes: { 3: { key: '3', job: 'phase', phase: '3', slot: 1, slotPath: p.slot, branch: 'turbo/p3', sessionId: null, path: 'build', pid: 4242, launchedAt: h.at(), restarts: 0, notified: {}, mode: 'full', blockedSince: null } } };
+  return { h, b, s };
+}
+
+// The ticks up to the hold: the lane's ready record merged by the supervisor, GSD's refusal told to the owner once,
+// and nothing more while nobody resumes it
+async function toHold(p, h, s) {
+  gapLane(p);
+  h.advance(1);
+  let st = await tick(s, h.ctx);
+  assert.equal(mergeState(p.root, '3').state, 'needs-owner');
+  for (let i = 0; i < 5; i++) {
+    h.advance(1);
+    st = await tick(st, h.ctx);
+  }
+  assert.deepEqual(h.notes.filter((x) => x.key === 'laneNeedsOwner').map((x) => x.vars.phase), ['3']);
+  return st;
+}
+
+test('way out (i): a resume while still not passed relaunches nothing and halts nothing; after the fix on main the resume completes the phase and releases it', async () => {
+  const p = laneProject();
+  const calls = [];
+  const m = mergeCtx(p, { gsd: fakeGsd({ calls }) });
+  const { h, b, s } = supervised(p, m);
+  let st = await toHold(p, h, s);
+  // turbo-run resume 3 with the supervisor running (F5): the redo, never the build's finished close
+  requestResume(p.root, '3');
+  for (let i = 0; i < 2 + h.ctx.config.max_restarts_without_progress * 2; i++) {
+    h.advance(1);
+    st = await tick(st, h.ctx);
+  }
+  assert.equal(launches(b), 0, 'the finished close is never relaunched');
+  assert.equal(st.halted, false);
+  assert.equal(st.lanes['3'].halted, undefined, 'no noProgress');
+  assert.deepEqual(h.merges, ['ready', 'again'], 'a held merge is not asked again at every check; one redo per resume');
+  const told = h.notes.filter((x) => x.key === 'mergeCloseWaits');
+  assert.deepEqual(told.map((x) => [x.vars.phase, x.vars.action]), [['3', NEXT_ACTION.gaps_found]]);
+  assert.equal(completes(calls), 1);
+  // the owner's fix on main, then turbo-run resume 3 again
+  fixOnMain(p);
+  requestResume(p.root, '3');
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  assert.equal(mergeState(p.root, '3').state, 'merged');
+  assert.equal(p.inMain('log', '-1', '--format=%s'), COMPLETE_SUBJECT);
+  h.phases[0].complete = true;
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  assert.deepEqual(st.lanes, {}, 'released after the merge (push off) and dropped as done');
+  assert.equal(mergeState(p.root, '3').state, 'released');
+  assert.deepEqual(h.notes.filter((x) => x.key === 'phaseDone').map((x) => x.vars.phase), ['3']);
+  assert.equal(launches(b), 0);
+  assert.equal(completes(calls), 2);
+});
+
+for (const resumedFirst of [false, true]) {
+  test(`way out (ii): fixed and completed on main by hand, then lane-status 3 done${resumedFirst ? ', after a resume that found it not passed' : ''}: the slot is released as merged, nothing relaunched`, async () => {
+    const p = laneProject();
+    const calls = [];
+    const m = mergeCtx(p, { gsd: fakeGsd({ calls }) });
+    const { h, b, s } = supervised(p, m);
+    let st = await toHold(p, h, s);
+    if (resumedFirst) {
+      requestResume(p.root, '3');
+      h.advance(1);
+      st = await tick(st, h.ctx);
+      assert.equal(h.notes.filter((x) => x.key === 'mergeCloseWaits').length, 1);
+    }
+    fixOnMain(p);
+    completeByHand(p);
+    h.phases[0].complete = true;
+    h.advance(1);
+    writeLaneStatus(p.root, '3', 'done', { reason: 'closed by hand', at: h.at() });
+    h.advance(1);
+    st = await tick(st, h.ctx);
+    assert.deepEqual(st.lanes, {});
+    assert.deepEqual(h.released, [[1, 'merged']]);
+    assert.ok(h.logs.includes('phase 3 is done without a merge (closed outside turbo, or found closed by its lane): slot 1 released (merged)'), h.logs.join('\n'));
+    assert.equal(launches(b), 0);
+    assert.equal(completes(calls), 1, 'no phase.complete after the owner\'s');
+    assert.equal(st.halted, false);
+  });
+}

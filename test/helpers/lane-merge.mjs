@@ -86,6 +86,14 @@ const fpOf = (text) => ({
   status: /^status: (\w+)\r?$/m.exec(text)?.[1] ?? null,
 });
 
+// GSD 1.24's verification route texts (verification.cjs VERIFICATION_ROUTES), as `verification status` gives them
+export const NEXT_ACTION = {
+  passed: 'Verification passed — continue.',
+  gaps_found: 'Gaps found. Plan the fixes, then re-run execute-phase before shipping.',
+  human_needed: "Human verification required. Complete the manual tests in the phase's *-UAT.md, then re-run the verify step until status is passed.",
+  stale: 'Verification is stale — covered source files changed after the verifier last ran.',
+};
+
 // gsd-tools as lib/merge.mjs calls it (deps.gsd), on the files of cwd: GSD 1.16's verification.fingerprint (--raw),
 // verification status and phase.complete (which refuses a stale or not-passed report, then marks ROADMAP and STATE).
 // fail: { '<first two args>': '<stderr line>' } makes that call fail as gsdText reports it.
@@ -101,7 +109,10 @@ export function fakeGsd({ calls = [], fail = {} } = {}) {
       return v.digest === fakeDigest(cwd, v.files, dir) ? v.status : 'stale';
     };
     if (key === 'query verification.fingerprint') return `${fakeDigest(cwd, args.slice(3).filter((a) => a !== '--raw'), args[2])}\n`;
-    if (key === 'verification status') return JSON.stringify({ status: status(args[2]) });
+    if (key === 'verification status') {
+      const s = status(args[2]);
+      return JSON.stringify({ status: s, next_action: NEXT_ACTION[s] ?? `status ${s}` });
+    }
     if (key === 'query phase.complete') {
       const s = status(path.join(cwd, ...PHASE_DIR.split('/')));
       if (s !== 'passed') throw new Error(`gsd-tools query phase.complete failed: Error: Phase ${args[2]} verification is incomplete: ${s === 'stale' ? 'Verification is stale' : `status ${s}`}`);
@@ -134,4 +145,35 @@ export function mergeCtx(p, { push = { mode: 'off' }, lang = 'en', merge_rounds,
     },
   };
   return { ctx, notes, logs, calls };
+}
+
+// Issue #12 (seen live twice): what led to a merge held after it went into main, and the owner's ways out.
+export const VERIFICATION = `${PHASE_DIR}/03-VERIFICATION.md`;
+export const COMPLETE_SUBJECT = 'docs(phase-3): complete phase (turbo merge)';
+
+// The lane's report has an open goal (gaps_found; the owner's assistant accepted it), fingerprinted like a passed one;
+// the lane reports ready.
+export function gapLane(p) {
+  finishPhase(p);
+  const file = path.join(p.slot, ...VERIFICATION.split('/'));
+  p.writeSlot(VERIFICATION, fs.readFileSync(file, 'utf8').replace('status: passed', 'status: gaps_found'));
+  p.commitSlot('docs(03): verification with one open goal');
+  reportReady(p);
+}
+
+// The owner's fix on main (39.1): the missing docs file written, the verifier run again over main's tree (its report
+// now covers the new file too, status passed), committed on main.
+export function fixOnMain(p) {
+  const parity = `${PHASE_DIR}/03-PARITY.md`;
+  p.writeMain(parity, '# Parity\n');
+  const files = ['src/feature.js', parity];
+  const digest = fakeDigest(p.root, files, path.join(p.root, ...PHASE_DIR.split('/')));
+  p.writeMain(VERIFICATION, ['---', 'phase: 03-demo', 'status: passed', 'score: 3/3 must-haves verified', 'covered_files:', ...files.map((f) => `  - ${f}`), `covered_digest: "${digest}"`, '---', '', '# Verification (run again on main)', ''].join('\n'));
+  return p.commitMain('docs(03): parity report; verification passed');
+}
+
+// ... and GSD's phase.complete run by hand, committed with the subject turbo's merge uses
+export function completeByHand(p) {
+  fakeGsd()(['query', 'phase.complete', '3'], { cwd: p.root });
+  return p.commitMain(COMPLETE_SUBJECT);
 }

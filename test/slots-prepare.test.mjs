@@ -111,6 +111,30 @@ test('dependencies: installed by the lockfile at the first job, again only when 
   assert.deepEqual([r.deps[0].command, r.deps[0].action, t.calls.at(-1).command], ['npm install --offline', 'installed', 'npm install --offline']);
 });
 
+// v0.11.5: a package.json whose dependencies changed while the lockfile did not (lanes.install npm install, or a
+// lockfile not committed with it) was never installed: its dependency fields are in the hash too, its scripts are not.
+test('dependencies: a package.json dependency change installs again without a lockfile change; a scripts edit does not', () => {
+  const { p, t } = ready({ files: LOCK });
+  const next = (phase, edit) => {
+    releaseSlot(p.root, 1, { config: t.config });
+    if (edit) {
+      p.write('package.json', edit);
+      p.git('commit', '-q', '-am', `edit ${phase}`);
+    }
+    return prepareSlot(p.root, 1, { kind: 'phase', phase }, t.deps).deps[0].action;
+  };
+  prepareSlot(p.root, 1, { kind: 'phase', phase: '3' }, t.deps);
+  assert.equal(t.calls.length, 1);
+  assert.equal(next('4', '{"name":"app","private":true,"scripts":{"test":"node --test"}}\n'), 'unchanged');
+  assert.equal(next('5', '{"name":"app","private":true,"scripts":{"test":"node --test"},"dependencies":{"left-pad":"1.3.0"}}\n'), 'installed');
+  assert.equal(t.calls.length, 2);
+  assert.equal(next('6', '{"name":"app","version":"1.0.1","private":true,"scripts":{"test":"node --test x"},"dependencies":{"left-pad":"1.3.0"}}\n'), 'unchanged');
+  assert.equal(next('7', '{"name":"app","private":true,"devDependencies":{"left-pad":"1.3.0"}}\n'), 'installed');
+  assert.equal(next('8', '{ not json'), 'installed', 'a package.json that does not parse counts whole');
+  assert.equal(next('9', null), 'unchanged');
+  assert.equal(t.calls.length, 4);
+});
+
 test('a failed install or a linked node_modules refuses the job: the slot stays free, the deps record unchanged, the link target untouched', () => {
   const { p, t, s1 } = ready({ files: LOCK });
   const failing = { ...t.deps, run: () => ({ code: 1, tail: 'npm ERR! network' }) };

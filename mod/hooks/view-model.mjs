@@ -18,6 +18,8 @@ const BUTTON_MAX = 30;
 // v0.8.1: a question card's context and each option's description are wrapped and shown up to the card's own limit
 // (lib/questions.mjs DESCRIPTION_MAX): a cut at 200 hid where the sentence goes
 const CARD_TEXT_MAX = 400;
+// #17: a sign-off card's context lists every row its Accept signs, each whole (lib/questions.mjs SIGN_CONTEXT_MAX)
+const SIGN_TEXT_MAX = 2000;
 const ACTIVE = new Set(['running', 'quiet']);
 const STOPPED = new Set(['needs-owner', 'failed']);
 // S2's CI states; none and superseded show no mark, cancelled (nothing was tested) shows as unknown
@@ -841,7 +843,7 @@ function questionCard(t, view, q, field) {
   return box({ flexDirection: 'column', borderStyle: 'round', borderColor: (holds ? TONES.bad : TONES.warn).color, paddingX: 1 },
     holds ? text(toned('bad', { bold: true }), t.holds) : text(TONES.dim, t.ahead(running)),
     text({ bold: true, wrap: 'wrap' }, cut(q.question || q.header || '', QUESTION_MAX), where ? text(TONES.dim, ` (${where})`) : null),
-    q.context ? text(toned('dim', { wrap: 'wrap' }), cut(q.context, CARD_TEXT_MAX)) : null,
+    q.context ? text(toned('dim', { wrap: 'wrap' }), cut(q.context, Array.isArray(q.sign) ? SIGN_TEXT_MAX : CARD_TEXT_MAX)) : null,
     listed ? box({ flexDirection: 'column', paddingLeft: 2 }, options.map((o) => text({ wrap: 'wrap' }, `${o.n}. ${o.label}`, o.recommended ? text(TONES.ok, ` ★ ${t.recommended}`) : null, o.description ? text(TONES.dim, ` — ${o.description}`) : null))) : null,
     buttons.length ? box({ flexDirection: 'row', columnGap: 2, flexWrap: 'wrap', paddingLeft: 2 }, buttons) : null,
     other ? box({ flexDirection: 'row', paddingLeft: 2 }, other) : null);

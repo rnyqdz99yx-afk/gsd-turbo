@@ -430,19 +430,20 @@ test('a sign-off card shows each row whole with its class in the card language, 
   const card = (lang, signClass) => laneQuestion({ phase: '5', id: 'ask-1', question: lang === 'ru' ? 'Фаза 5: проверьте эти пункты сами и примите их.' : 'Phase 5: please check these items yourself and accept them.', sign: [2, 3, 4], signText: [row, 'Deploy the hub and open the dashboard', 'The greeting shows'], signClass, signDefer: true, lang });
   const ru = card('ru', ['D', null, null]);
   // whole, never cut mid-word; the class in the card's language (the recorded D, the deploy rule, the floor of the text)
-  assert.equal(ru.context, `На подпись: 2. [это можете только вы: ваш аккаунт, подпись, ключи или деньги] ${row}; 3. [ждёт выкладки] Deploy the hub and open the dashboard; 4. [turbo это не проверял] The greeting shows`);
+  assert.equal(ru.context, `На подпись: 2. [это можете только вы: ваш аккаунт, подпись, ключи, деньги или ваше решение] ${row}; 3. [ждёт выкладки] Deploy the hub and open the dashboard; 4. [turbo это не проверял] The greeting shows`);
   assert.deepEqual(ru.signText, [row, 'Deploy the hub and open the dashboard', 'The greeting shows'], 'what uat sign compares stays the row text');
   assert.match(ru.options[0].description, /turbo не запускал эти проверки/);
   assert.match(card('en', ['D', null, null]).options[0].description, /^turbo ran none of these checks: Accept records each as passed with your signature/);
   assert.deepEqual(ru.details, [
-    'UAT row 2: class D (owner-only); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
-    'UAT row 3: class D (waits for a deploy); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
-    'UAT row 4: class A (turbo did not check it); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
+    'UAT row 2: class D recorded by turbo-uat (owner-only); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
+    'UAT row 3: class D from the row text (waits for a deploy); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
+    'UAT row 4: class A from the row text (turbo did not check it); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
   ]);
   assert.match(card('en', ['C', null, null]).context, /^To sign: 2\. \[a live check on a running system\] Probe/);
-  // a row too long for the card is cut at a word, with an ellipsis
+  // a row too long for the card is cut at a word, with an ellipsis; a row nothing classes is one turbo did not check
   const long = laneQuestion({ phase: '5', id: 'ask-1', question: 'Phase 5: please check these items yourself and accept them.', sign: [2], signText: [`${'word '.repeat(150)}end`], lang: 'en' });
-  assert.match(long.context, /word…$/);
+  assert.match(long.context, /^To sign: 2\. \[turbo did not check it\] word word .*word…$/);
+  assert.match(long.details[0], /^UAT row 2: no class \(turbo did not check it\); /);
 });
 
 test('a lane question is refused without 2-4 options, a recommended one, a question, or with a bare label', () => {

@@ -346,6 +346,15 @@ function flatWords(o, prefix = '') {
   });
 }
 
+// #17: a sign-off card lists every row its Accept signs, each whole: its context is not cut at the 600 of other cards
+test('formatView shows a sign-off card\'s whole context; other cards stay cut at 600', () => {
+  const context = `To sign: 2. [only you can do it] ${'word '.repeat(150)}end of row two; 3. [a live check] the last row`;
+  const q = { id: 'ask-1', phase: '32', question: 'Phase 32: please check these items yourself and accept them.', context, options: [{ label: 'Accept' }, { label: 'Not now' }] };
+  const text = (x) => formatView(textView({ questions: [x] }));
+  assert.ok(text({ ...q, sign: [2, 3] }).includes(`    ${context}\n`));
+  assert.ok(!text(q).includes('the last row'));
+});
+
 test('turbo-run view and status --watch speak the pane\'s words: every phrase equal (functions called alike), and for a view without questions the same lines (review m3)', async () => {
   const pane = await import('../mod/hooks/view-model.mjs');
   const { WORDS, TEXT } = await import('../lib/view.mjs');

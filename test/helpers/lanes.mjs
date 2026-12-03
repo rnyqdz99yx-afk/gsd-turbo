@@ -110,7 +110,13 @@ export function lanesHarness({ phases, slots = 3, maxLanes = 3, lanes = null, me
           return x ? { k: x.k, path: x.path } : null;
         },
       },
-      mergeReady: merge ? async (ctx, lane) => { h.merges.push(lane.key); h.events.push(`merge ${lane.key}`); return merge(lane, h); } : null,
+      // v0.11.4 (#12): the redo of a merge held after it went into main is mergeReady(ctx, lane, { again: true })
+      mergeReady: merge ? async (ctx, lane, opts) => {
+        const key = opts?.again ? `${lane.key} again` : lane.key;
+        h.merges.push(key);
+        h.events.push(`merge ${key}`);
+        return merge(lane, h, opts);
+      } : null,
       mergeFollowUp: merge ? async (ctx, lane) => {
         h.followUps.push(lane.key);
         const r = followUp ? followUp(lane, h) : { outcome: 'released' };

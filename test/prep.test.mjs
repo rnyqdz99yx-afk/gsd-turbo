@@ -43,7 +43,7 @@ test('prep first: every unfinished phase of the range without CONTEXT.md, in pha
   assert.deepEqual(pendingJobs(ctx(root, { config: { ...SLOTS, max_prep: 0 } }), MORE), []);
 });
 
-// Journal 2026-12-03 (obs-chat): phases inserted into the control checkout's ROADMAP and not committed yet got prep
+// Journal 2026-12-03 (a live run): phases inserted into the control checkout's ROADMAP and not committed yet got prep
 // lanes; their slots, prepared from the committed main branch, had no such phase, and both preps failed for the run
 test('a phase only the working tree\'s ROADMAP has waits for its commit: no prep, no failure, and no markup in its place', () => {
   const root = tmpGitRepo();

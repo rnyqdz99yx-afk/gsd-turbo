@@ -19,7 +19,7 @@ import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv 
 import { loadPhases, normalizePhaseId, readVersion, versionClass } from '../lib/gsd.mjs';
 import { NOT_READ_AT_START, SESSION_START_HEAD, briefText, capPage, phasesKey, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
-import { heldAfterMerge, mergeSettled, mergeState } from '../lib/merge.mjs';
+import { closeRefused, heldAfterMerge, mergeSettled, mergeState } from '../lib/merge.mjs';
 import { doctor } from '../lib/doctor.mjs';
 import { runDaemon, resumableLane, resumableLanes, sweepLeftoverTmp } from '../lib/supervisor.mjs';
 import { comparePhase, inRange, isFinished, rangeLabel } from '../lib/scheduler.mjs';
@@ -361,6 +361,27 @@ function limitLine(lane) {
   return `  waits for the account's usage limit to reset (resets ${lim.resets || 'at a time it did not name'}): the supervisor resumes session ${lane.sessionId} after ${lim.until}`;
 }
 
+// v0.11.5: a phase lane whose merge went into main and waits because GSD would not complete the phase (lib/merge.mjs
+// closeRefused): what happened and the next step in plain words, in the owner's language; a resume asked or armed for
+// it redoes the end of the merge (#12), it relaunches nothing. null for any other lane.
+const CLOSE_WAITS = {
+  en: {
+    held: (n, why) => `  merged into the main branch, but GSD refused to complete phase ${n}: ${why}. Fix that in the main branch, then run turbo-run resume ${n}; the other phases go on`,
+    resumed: (running) => `  resume asked: ${running ? 'the running supervisor' : 'the supervisor, once started (turbo-run start),'} checks GSD's verification again and completes the merge when it passes; the lane is not relaunched`,
+  },
+  ru: {
+    held: (n, why) => `  влита в основную ветку, но GSD отказался завершить фазу ${n}: ${why}. Исправьте это в основной ветке, затем запустите turbo-run resume ${n}; остальные фазы идут дальше`,
+    resumed: (running) => `  возобновление запрошено: ${running ? 'работающий супервизор' : 'супервизор после запуска (turbo-run start)'} снова проверит верификацию GSD и завершит слияние, когда она пройдёт; полоса не перезапускается`,
+  },
+};
+function closeWaitsLine(root, l, { lang, asked, running }) {
+  if (!root || l.job !== 'phase') return null;
+  const why = closeRefused(mergeState(root, l.phase));
+  if (!why) return null;
+  const t = CLOSE_WAITS[lang === 'ru' ? 'ru' : 'en'];
+  return asked.has(l.phase) || l.forceRelaunch ? t.resumed(running) : t.held(l.phase, why);
+}
+
 // spec §8 (D16): the summary line, then one block per lane: what it runs, where, and what to do next.
 function printLanes(sup, { root = null, attended, questions, lang, resumes = [], running = false }) {
   const held = new Set(attended.map((a) => a.phase));
@@ -368,17 +389,20 @@ function printLanes(sup, { root = null, attended, questions, lang, resumes = [],
   const lanes = supervisorLanes(sup);
   out(lanesSummary({ lanes: lanes.length, questions, next: sup.next || null }, lang));
   for (const l of lanes) {
+    const closeWaits = closeWaitsLine(root, l, { lang, asked, running });
     if (l.path === 'build') {
       // Stage 6 B4: a build lane runs turbo-run build N, no session
       out(`lane ${l.key}: ${laneLabel(l)} · slot ${l.slot} ${l.slotPath} · ${buildPidWords(root, l)} · restarts ${l.restarts ?? 0} · since ${l.launchedAt || '-'}`);
       printBuildRows(root, l, lang);
+      if (closeWaits) out(closeWaits);
       continue;
     }
     out(`lane ${l.key}: ${laneLabel(l)} · slot ${l.slot} ${l.slotPath} · session ${l.sessionId || 'none yet'} · restarts ${l.restarts ?? 0} · since ${l.launchedAt || '-'}`);
     const limit = limitLine(l);
     if (limit) out(limit);
+    if (closeWaits) out(closeWaits);
     // F5: a resume handed to the running supervisor that it has not taken yet
-    if (l.job === 'phase' && asked.has(l.phase)) out(`  resume asked: ${running ? 'the running supervisor relaunches it at its next check' : 'taken when the supervisor starts (turbo-run start)'}`);
+    else if (l.job === 'phase' && asked.has(l.phase)) out(`  resume asked: ${running ? 'the running supervisor relaunches it at its next check' : 'taken when the supervisor starts (turbo-run start)'}`);
     else if (l.job === 'phase' && held.has(l.phase)) out(`  attended in the owner's session: cd "${l.slotPath}" && claude (hand it back: turbo-run attend ${l.phase} --done)`);
     else if (l.halted) out(`  stopped (${l.halted.why}): try again with turbo-run resume ${l.phase}`);
     else if (l.forceRelaunch) out('  relaunch pending (resume)');
@@ -1430,7 +1454,8 @@ async function main() {
         const r = readLaneStatus(root, phase);
         // the merge record: a lane merged into the main branch keeps its `ready` record until the phase is closed
         const m = mergeState(root, phase);
-        return { phase, status: r?.status ?? null, reason: r?.reason ?? '', merged: Boolean(m?.mergeSha), closed: Boolean(m?.completed), mergeNote: m?.mergeSha && !m?.completed ? String(m.reason ?? '') : '' };
+        // v0.11.5: refused: GSD's words when it would not complete the phase after its merge (lib/merge.mjs closeRefused)
+        return { phase, status: r?.status ?? null, reason: r?.reason ?? '', merged: Boolean(m?.mergeSha), closed: Boolean(m?.completed), mergeNote: m?.mergeSha && !m?.completed ? String(m.reason ?? '') : '', refused: closeRefused(m) };
       });
       // the notes of the phases still open: a closed phase's notes are history
       const notePhases = phases.filter((p) => !p.complete && !p.closed).map((p) => String(p.number));

@@ -38,23 +38,48 @@ function answerNext(t, root, options, seen = [], before = () => {}) {
   t.after(() => clearInterval(timer));
   return seen;
 }
-const MACHINE_STOP = 'phase 5 build stopped at step %s: this machine is not ready for the tests: the services they need are not running, so no test could run';
+const MACHINE_STOP = 'phase 5 build stopped at step %s: this machine is not ready for the tests: the services they need are not running, so the test run says nothing about the code';
+const MACHINE_Q = {
+  en: 'Phase 5: this machine is not ready for the tests: the services they need are not running, so the test run says nothing about the code. What should the build do?',
+  ru: 'Фаза 5: этот компьютер не готов к тестам: нужные им службы не работают, поэтому прогон тестов ничего не говорит о коде. Что делать сборке?',
+};
+const MACHINE_CONTEXT = {
+  en: 'It looks like a fault of this machine, not of the code (the services the tests need were not running, so the tests could not pass): Try again fits here.',
+  ru: 'Похоже на сбой на этом компьютере, а не на ошибку в коде (нужные тестам службы не работали, поэтому тесты не могли пройти): здесь уместно «Ещё раз».',
+};
 const fixers = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
 
-test('the machine card: the services are down, no test could run; plain words in both languages', () => {
+// (review of 0.11.7: true whether the preflight stopped the run before any test or after a red run)
+test('the machine card: the services are down, the run says nothing about the code; plain words in both languages', () => {
   const env = envSign(`[turbo-test] full: no previous full green run\n${LINE}\n`);
-  assert.equal(env.en, 'the services the tests need were not running, so the tests could not run');
+  assert.equal(env.en, 'the services the tests need were not running, so the tests could not pass');
   for (const lang of ['en', 'ru']) {
     const facts = { variant: 'machine', whole: false, now: [], line: LINE, env, log: '/w/run/build-p5/tests-retest-1.log', step: 'build' };
     const h = haltQuestion('red', { phase: '5', lang, facts });
-    assert.equal(h.question, lang === 'en'
-      ? 'Phase 5: this machine is not ready for the tests: the services they need are not running, so no test could run. What should the build do?'
-      : 'Фаза 5: этот компьютер не готов к тестам: нужные им службы не работают, поэтому тесты не запускались. Что делать сборке?');
-    assert.equal(h.context, lang === 'en'
-      ? 'It looks like a fault of this machine, not of the code (the services the tests need were not running, so the tests could not run): Try again fits here.'
-      : 'Похоже на сбой на этом компьютере, а не на ошибку в коде (нужные тестам службы не работали, поэтому тесты не могли пройти): здесь уместно «Ещё раз».');
+    assert.equal(h.question, MACHINE_Q[lang]);
+    assert.equal(h.context, MACHINE_CONTEXT[lang]);
     assert.ok(h.details.includes(`first failing line: ${LINE}`), h.details.join('\n'));
     assert.doesNotThrow(() => laneQuestion({ ...h, phase: '5', id: 'ask-1', lang }));
+  }
+});
+
+// review of 0.11.7: the tests ran and named red tests, then the readiness check failed (exit 75): the card said «no test
+// could run» beside «Red tests now: 2» and their list. The machine card lists no red test, in either language.
+test('a full run red while the services went down (exit 75 after named red tests): the machine card lists no red test, in both languages', async (t) => {
+  for (const lang of ['en', 'ru']) {
+    const during = `[turbo-test] ${preflightWords(lang, { ...WHY, once: true }, { where: 'during', log: '/w/app/.planning/turbo/logs/preflight.log' })}`;
+    const turbo = async () => ({ code: 75, out: `[turbo-test] full: TURBO_FULL=1\n✖ the cache is warm (3ms)\n✖ the queue drains (5ms)\nℹ fail 2\n${during}\n` });
+    const r = await buildRig({ project: { config: { lang } }, deps: { turbo } });
+    const ctx = await openBuild(r.root, '5', { deps: r.deps });
+    t.after(() => ctx.release());
+    ctx.state.base = r.git('rev-parse', 'HEAD');
+    ctx.save();
+    const seen = answerNext(t, r.root, 2);
+    assert.equal(await runStep(ctx, 'tests'), 'stopped', lang);
+    assert.equal(fixers(r).length, 0, lang);
+    assert.equal(seen[0].question, MACHINE_Q[lang]);
+    assert.equal(seen[0].context, MACHINE_CONTEXT[lang]);
+    assert.equal(seen[0].details.some((d) => /^red now|the cache is warm|the queue drains/.test(d)), false, seen[0].details.join('\n'));
   }
 });
 
@@ -160,6 +185,28 @@ test('the retest after the review fixes stopped by the preflight: Try again test
   assert.equal(await runStep(ctx, 'review'), 'stopped');
   assert.equal(seen.length, 2, 'Try again ran the tests again, and the preflight stopped them again');
   for (const q of seen) assert.match(q.question, /this machine is not ready for the tests/);
+  assert.equal(fixers(r).length, 0);
+  assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'review'));
+});
+
+// review of 0.11.7: the retest ran and named its red test, and the services went down during it (the readiness check
+// after the red run failed, exit 75): the machine card, with no red test on it
+test('the retest after the review fixes red while the services went down: the machine card lists no red test', { skip: !hasBash() && 'bash not available' }, async (t) => {
+  const flag = path.join(tmpDir('services'), 'up').replace(/\\/g, '/');
+  const { r, ctx } = await oneSlice(t, `test -f "${flag}"`, { config: { lean: { enabled: false } } });
+  r.write('test/down.test.js', `const test = require('node:test');\nconst fs = require('node:fs');\ntest('the service answers', () => {\n  fs.rmSync(${JSON.stringify(flag)}, { force: true });\n  throw new Error('the service went away');\n});\n`);
+  r.commit('test: a test whose run takes the service down');
+  fs.writeFileSync(flag, 'up');
+  setStep(ctx.state, 'review', { phase: 'retest', since: r.git('rev-parse', 'HEAD'), findings: [], fixerResult: '' });
+  ctx.save();
+  const seen = answerNext(t, r.root, [2]);
+  assert.equal(await runStep(ctx, 'review'), 'stopped');
+  const dir = path.join(ctx.runDir, 'build-p5');
+  const retest = fs.readdirSync(dir).find((f) => f.startsWith('tests-retest-'));
+  assert.match(fs.readFileSync(path.join(dir, retest), 'utf8'), /the service answers[\s\S]*preflight failed: the services the tests need stopped during the run/, 'the test ran, then the check failed');
+  assert.equal(seen[0].question, MACHINE_Q.en);
+  assert.equal(seen[0].context, MACHINE_CONTEXT.en);
+  assert.equal(seen[0].details.some((d) => /^red now|the service answers/.test(d)), false, seen[0].details.join('\n'));
   assert.equal(fixers(r).length, 0);
   assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'review'));
 });

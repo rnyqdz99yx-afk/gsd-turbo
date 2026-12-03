@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { isTestFile, isRunnableTest, classifyScript, relatedTests, planRun, planEntries, runTestChanged } from '../lib/test-changed.mjs';
+import { whichAbsolute } from '../lib/which.mjs';
 const hasBash = () => { try { execFileSync('bash', ['-c', 'exit 0'], { stdio: 'ignore' }); return true; } catch { return false; } };
 
 test('isTestFile', () => {
@@ -276,6 +277,62 @@ test('without bash the full command falls back to the system shell with one log 
     process.env[key] = saved;
   }
   assert.deepEqual(r.logs, ['full: not a git repository', 'bash not found, using system shell']);
+});
+
+// #27: a supervisor autostart starts at logon has the logon PATH, whose bash is WSL's launcher
+const SYS_BASH = 'C:\\Windows\\System32\\bash.exe';
+const onlyLauncher = { platform: 'win32', env: { PATH: 'C:\\Windows\\System32' }, exists: (f) => f === SYS_BASH };
+async function stderrOf(fn) {
+  const write = process.stderr.write;
+  const err = [];
+  process.stderr.write = (s) => { err.push(String(s)); return true; };
+  try {
+    return { result: await fn(), err: err.join('') };
+  } finally {
+    process.stderr.write = write;
+  }
+}
+
+test('#27 with WSL\'s launcher the only bash on Windows, a full run and a targeted jest run never start it: they stop saying what to do', async (t) => {
+  const dir = nonGitDir(t);
+  if (!dir) return;
+  project(dir, { full: 'node -e "process.exit(0)"' });
+  const logs = [];
+  const full = await stderrOf(() => runTestChanged({ root: dir, env: {}, stdio: 'ignore', log: (l) => logs.push(l), bashFrom: onlyLauncher }));
+  assert.equal(full.result, 1);
+  assert.deepEqual(logs, ['full: not a git repository'], 'no fallback to the system shell');
+  assert.equal(full.err, `[turbo-test] cannot run node -e "process.exit(0)": ${SYS_BASH} is WSL's launcher, and no Git Bash was found: turbo runs commands through Git Bash; install Git for Windows, or start turbo from Git Bash\n`);
+
+  // the targeted jest group (bash -c npx jest ...), through --only
+  const repo = tmpGitRepo();
+  const git = gitIn(repo);
+  project(repo, { full: 'npm test' });
+  fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 't', scripts: { test: 'jest' } }));
+  git('add', '-A'); git('commit', '-q', '-m', 'c1');
+  const jest = await stderrOf(() => runTestChanged({ root: repo, env: {}, stdio: 'ignore', log: () => {}, only: ['test/a.test.js'], bashFrom: onlyLauncher }));
+  assert.equal(jest.result, 1);
+  assert.match(jest.err, /^\[turbo-test\] cannot run bash: C:\\Windows\\System32\\bash\.exe is WSL's launcher, and no Git Bash was found: /);
+});
+
+test('#27 on Windows a full run with only Git\'s cmd directory and node in PATH runs in Git Bash', async (t) => {
+  if (process.platform !== 'win32') { t.skip('Windows only'); return; }
+  const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  const gitExe = whichAbsolute('git');
+  if (!gitExe) { t.skip('git.exe is not in PATH'); return; }
+  const dir = nonGitDir(t);
+  if (!dir) return;
+  const saved = process.env[key];
+  process.env[key] = [path.dirname(gitExe), path.dirname(process.execPath)].join(';'); // no System32: WSL is never started
+  try {
+    project(dir, { full: 'X=1; [[ $X == 1 ]]' });
+    const r = runner(dir);
+    assert.equal(await r.run(), 0, 'bash-only syntax succeeds');
+    assert.deepEqual(r.logs, ['full: not a git repository'], 'no fallback to the system shell');
+    project(dir, { full: 'X=1; [[ $X == 2 ]]' });
+    assert.notEqual(await runner(dir).run(), 0, 'and is really evaluated');
+  } finally {
+    process.env[key] = saved;
+  }
 });
 
 test('non-ASCII file names are read unquoted from git, so their tests run targeted', async () => {

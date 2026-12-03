@@ -476,6 +476,44 @@ test('a secret or forbidden file in the range: nothing pushed, file and kind nam
   assert.equal(r.remoteHead(), sha);
 });
 
+test('#22: a refused request the owner then pushes by hand is already pushed at a later check: not scanned, pushed or notified again', async () => {
+  const r = pushRepo();
+  const { ctx, calls, notes, logs } = supervisorCtx(r);
+  const tracked = r.sh('rev-parse', 'refs/remotes/origin/main');
+  const sha = r.commit('data/app.sqlite', 'x');
+  const req = ask(r, ctx.config.push).request;
+  await pushTick(ctx, NOW);
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused');
+  assert.equal(notes.length, 1);
+  const count = (s) => calls.filter((a) => sub(a) === s).length;
+  // not on the remote yet: the refusal stays as it is, nothing scanned again; a fetch at most every 2 min
+  calls.length = 0;
+  await pushTick(ctx, later(1));
+  await pushTick(ctx, later(2));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused');
+  assert.deepEqual([count('log'), count('push'), count('fetch')], [0, 0, 1]);
+  // pushed by hand from elsewhere (this checkout's tracking branch did not move): seen at the next fetch
+  r.sh('push', '-q', 'origin', 'main');
+  r.sh('update-ref', 'refs/remotes/origin/main', tracked);
+  await pushTick(ctx, later(2.5));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused');
+  await pushTick(ctx, later(3.5));
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.requestId, rec.outcome, rec.already, rec.sha, rec.branch], [req.id, 'pushed', true, sha, 'main']);
+  assert.deepEqual(describeRecord(rec), { code: 0, line: `already pushed: ${sha.slice(0, 7)} is on origin/main; nothing to push` });
+  assert.deepEqual([count('log'), count('push'), count('fetch'), notes.length], [0, 0, 2, 1]);
+  assert.match(logs.at(-1), new RegExp(`^push p3: already pushed ${sha.slice(0, 7)}`));
+  // pushed by hand from this checkout: its tracking branch moved, so the next check sees it without a fetch
+  const sha2 = r.commit('logs/run.log', 'x\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(4));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused');
+  r.sh('push', '-q', 'origin', 'main');
+  calls.length = 0;
+  await pushTick(ctx, later(4.5));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, readJson(recordFile(r.root, '3')).sha, count('fetch')], ['pushed', sha2, 0]);
+});
+
 test('a failing pre-push hook runs (no --no-verify) and fails the push: recorded, masked, notified; the next request tries again', async () => {
   const r = pushRepo();
   const { ctx, notes } = supervisorCtx(r);

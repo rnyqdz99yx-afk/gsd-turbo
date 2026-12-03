@@ -291,6 +291,36 @@ test('v0.11.0: a test NAME that mentions a machine fault is no signature; its er
   assert.equal(logTail('short'), 'short');
 });
 
+// v0.11.7 (live run 2026-12-03: a retest red in many test files on connections to this machine that timed out after
+// about 300 ms; the card had no machine line)
+test('v0.11.7: a loopback connect fault is a machine sign when its failures span several test files; in one file it is the code\'s', () => {
+  const fail = (file, name, err) => [`test at ${file}:3:1`, `✖ ${name} (301ms)`, '  TypeError: fetch failed', `    [cause]: Error: ${err}`, '        at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1636:16) {', '      errno: -4039,'];
+  const summary = (...fails) => ['ℹ tests 9', 'ℹ fail 2', '', '✖ failing tests:', '', ...fails.flat()].join('\n');
+  const many = summary(fail('test/a.test.js', 'A1', 'connect ETIMEDOUT 127.0.0.1:51234'), fail('test/b.test.js', 'B1', 'connect ETIMEDOUT 127.0.0.1:51240'));
+  assert.deepEqual(envSign(many), { en: 'connections to this machine itself failed in several test files at once', ru: 'подключения к самому этому компьютеру не удались сразу в нескольких файлах тестов', sign: 'connect ETIMEDOUT 127.0.0.1' });
+  // one file: it can be the code's own server that did not start
+  assert.equal(envSign(summary(fail('test/a.test.js', 'A1', 'connect ECONNREFUSED 127.0.0.1:4100'), fail('test/a.test.js', 'A2', 'connect ECONNREFUSED 127.0.0.1:4100'))), null);
+  for (const host of ['::1:4100', 'localhost:4100', '127.0.0.2:80']) {
+    assert.equal(envSign(summary(fail('test/a.test.js', 'A1', `connect ECONNREFUSED ${host}`), fail('test\\b.test.js', 'B1', `connect ECONNREFUSED ${host}`)))?.en, 'connections to this machine itself failed in several test files at once', host);
+  }
+  // another machine's address is no sign of this one; nor is a line under no named file (the streaming output)
+  assert.equal(envSign(summary(fail('test/a.test.js', 'A1', 'connect ETIMEDOUT 10.0.0.5:443'), fail('test/b.test.js', 'B1', 'connect ETIMEDOUT 10.0.0.5:443'))), null);
+  assert.equal(envSign('✖ A1 (301ms)\n  Error: connect ETIMEDOUT 127.0.0.1:1\n✖ B1 (300ms)\n  Error: connect ETIMEDOUT 127.0.0.1:2'), null);
+  // TAP: each failure's location before its error
+  const tap = ['not ok 1 - A1', '  ---', "  location: '/w/test/a.test.js:3:1'", "  error: 'connect ECONNREFUSED ::1:4100'", '  ...', 'not ok 2 - B1', '  ---', "  location: '/w/test/b.test.js:3:1'", "  error: 'connect ECONNREFUSED ::1:4100'", '  ...'].join('\n');
+  assert.equal(envSign(tap)?.sign, 'connect ECONNREFUSED ::1');
+  // a test NAME that mentions it is no signature
+  assert.equal(envSign(summary(fail('test/a.test.js', 'connect ETIMEDOUT 127.0.0.1 is retried', 'AssertionError: 1 !== 2'), fail('test/b.test.js', 'connect ECONNREFUSED 127.0.0.1 is reported', 'AssertionError: 1 !== 2'))), null);
+  // the card says it in plain words the questions module takes; the matched text goes to the details
+  for (const lang of ['en', 'ru']) {
+    const h = haltQuestion('red', { phase: '5', lang, facts: { now: ['test/a.test.js > A1', 'A1', 'test/b.test.js > B1', 'B1'], env: envSign(many) } });
+    const q = laneQuestion({ ...h, phase: '5', id: 'ask-1', lang, planIds: ['05-01'] });
+    assert.equal(q.context, h.context);
+    assert.match(h.context, lang === 'en' ? /It looks like a fault of this machine, not of the code \(connections to this machine itself failed in several test files at once\)/ : /Похоже на сбой на этом компьютере, а не на ошибку в коде \(подключения к самому этому компьютеру не удались сразу в нескольких файлах тестов\)/);
+    assert.ok(h.details.includes('environment signature: connect ETIMEDOUT 127.0.0.1'), h.details.join(' | '));
+  }
+});
+
 test('v0.9.2: a halt card asked without facts states none, for every kind: it says where the details are', () => {
   // the fallback after a refused explanation (askHalt asks again with no facts), or a caller that passes none
   for (const kind of HALT_KINDS) {

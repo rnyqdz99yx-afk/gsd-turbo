@@ -44,6 +44,13 @@ test('forbiddenName matches the spec list by base name, any case; ordinary files
   }
 });
 
+test('#20: the committed .env templates are no forbidden names (their lines are still scanned); every other .env* name is', () => {
+  for (const file of ['.env.example', 'app/.env.sample', '.env.template', 'cfg/.env.dist', '.ENV.Example']) assert.equal(forbiddenName(file), null, file);
+  for (const file of ['.env', '.env.local', '.env.production', '.env.example.local', '.env.local.example', '.env.examples', '.env.example.bak', '.env-example', '.envrc']) {
+    assert.equal(forbiddenName(file), 'forbidden name .env*', file);
+  }
+});
+
 test('maskOutput masks a whole private key block, not only its first line, and a block cut off at the end', () => {
   // built at run time: no key header literal in this file
   const begin = `-----BEGIN ${'RSA PRIVATE'} KEY-----`;

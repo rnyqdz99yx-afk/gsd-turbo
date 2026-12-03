@@ -2,16 +2,18 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildRig, claudeHome } from './helpers/build-fake.mjs';
+import { execFileSync } from 'node:child_process';
+import { buildRig, claudeHome, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { adoptRound, endedByShutdown, neededPaths, openBuild, resetTime, runStep } from '../lib/build.mjs';
+import { adoptRound, endedByShutdown, neededPaths, openBuild, resetTime, runBuild, runStep, setStep } from '../lib/build.mjs';
 import { askOwner, markDelivered, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 import { clearAttend, writeAttend } from '../lib/attend.mjs';
-import { reconcileBuildState } from '../lib/build-queue.mjs';
+import { loadBuildState, reconcileBuildState, setSlice } from '../lib/build-queue.mjs';
 import { writeOwnerStop } from '../lib/autostart.mjs';
+import { runDir } from '../lib/paths.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -720,6 +722,83 @@ test('attend and stop pause the queue: running slices finish and merge, nothing 
   const old = await loopRig(t, { plans, slices: BUILT, before: (r) => writeOwnerStop(r.root, new Date(Date.now() - 60000).toISOString()) });
   assert.equal(await runStep(old.ctx, 'build'), 'done');
   assert.equal(old.ctx.state.hold, null);
+});
+
+// #13 (seen on 0.11.0): the owner's stop came while the build merged a slice and ran its tests; the loop had read the
+// stop mark at the top of its round, minutes before, so it committed the progress and dispatched the next slice after
+// the stop. The mark is read again right before anything new starts.
+test('a stop written while a merge is tested: the next slice is not dispatched (#13)', async (t) => {
+  const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { wave: 2, deps: ['05-01'] }) };
+  const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a') }, '05-02': { files: files('b') } }, config: { build: { max_builders: 1 } } });
+  r.ctx.deps.checkpoint = (n) => {
+    if (n === 'merged:05-01') writeOwnerStop(r.root);
+  };
+  assert.equal(await runStep(r.ctx, 'build'), 'paused');
+  const s = r.ctx.state.slices;
+  assert.deepEqual([s['05-01'].state, s['05-01'].tests, s['05-02'].state], ['merged', 'green', 'waiting']);
+  assert.equal(r.ctx.state.hold.reason, 'stop');
+  assert.ok(!r.lines.some((l) => / dispatch 05-02$/.test(l)), r.lines.join('\n'));
+  assert.equal(r.a.acts().filter((x) => x.role === 'builder' && x.plan === '05-02').length, 0);
+});
+
+// #9 (a follow-up to #6): GSD 1.16 and later rewrites its published state (.planning/state.json) after its phase.* and
+// state.* calls and never commits it; a tracked one, changed in the phase checkout, blocked every slice merge (the merge
+// needs a clean checkout) and the build retried, then waited on a card. The build puts it back as integrate does.
+const STATE_JSON = '.planning/state.json';
+const gsdState = (x) => {
+  x.write(STATE_JSON, '{"next":{"label":"plan"}}\n');
+  x.commit('chore: GSD state tracked');
+  x.write(STATE_JSON, '{"next":{"label":"execute"}}\n');
+};
+
+test('an uncommitted GSD state.json never blocks a slice merge: it is put back to the committed one (#9)', async (t) => {
+  const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { wave: 2, deps: ['05-01'] }) };
+  const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a') }, '05-02': { files: files('b') } }, before: gsdState });
+  // GSD writes it again between the merges (its progress call after each one)
+  r.ctx.deps.checkpoint = (n) => {
+    if (n === 'merged:05-01') r.write(STATE_JSON, '{"next":{"label":"verify"}}\n');
+  };
+  stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual(Object.values(r.ctx.state.slices).map((s) => [s.state, s.tests]), [['merged', 'green'], ['merged', 'green']]);
+  assert.ok(!r.lines.some((l) => /blocked \(checkout\)/.test(l)), r.lines.join('\n'));
+  assert.equal(r.lines.filter((l) => /put back GSD's own \.planning\/state\.json/.test(l)).length, 2, r.lines.join('\n'));
+  assert.equal(r.git('status', '--porcelain', '--', STATE_JSON), '');
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+
+  // another change beside it: nothing is put back, the merge is refused as before and the checkout stays as it was
+  const o = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a') } }, before: (x) => { gsdState(x); x.write('package.json', '{"name":"changed"}\n'); } });
+  stopOnCard(t, o);
+  assert.equal(await runStep(o.ctx, 'build'), 'stopped');
+  assert.ok(o.lines.some((l) => /merge of 05-01 blocked \(checkout\): uncommitted changes in the phase checkout: .*package\.json/.test(l)), o.lines.join('\n'));
+  assert.equal(o.git('status', '--porcelain', '--', STATE_JSON), ' M .planning/state.json');
+});
+
+test('a resumed build puts GSD state.json back before its reconcile merges a finished slice (#9)', async (t) => {
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a') } }, before: gsdState });
+  const { ctx } = r;
+  // slice 05-01 as its builder left it when the run before died before the merge: a finished branch in its worktree
+  const wt = path.join(tmpDir('wt'), '05-01');
+  const base = r.git('rev-parse', 'HEAD');
+  r.git('worktree', 'add', '-q', '-b', 'turbo-build/05-01', wt, base);
+  for (const [f, text] of Object.entries({ ...files('a'), [`${REL}/05-01-SUMMARY.md`]: summaryText({ phaseSlug: '05-demo', plan: '05-01' }) })) {
+    fs.mkdirSync(path.dirname(path.join(wt, ...f.split('/'))), { recursive: true });
+    fs.writeFileSync(path.join(wt, ...f.split('/')), text);
+  }
+  execFileSync('git', ['add', '-A'], { cwd: wt });
+  execFileSync('git', ['commit', '-q', '-m', 'feat(05-01): build'], { cwd: wt });
+  setSlice(ctx.state, '05-01', 'dispatched', { worktree: wt, branch: 'turbo-build/05-01', base });
+  setSlice(ctx.state, '05-01', 'running', { pid: null });
+  for (const s of ['begin', 'discuss', 'research', 'slice']) setStep(ctx.state, s, { state: 'done' });
+  setStep(ctx.state, 'build', { state: 'running' });
+  ctx.save();
+  ctx.release();
+  stopOnCard(t, r);
+  await assert.rejects(runBuild({ root: r.root, phase: '5', resume: true, deps: { ...r.deps, checkpoint: (n) => { if (n === 'step:build') throw new Error('crash'); } } }), /crash/);
+  const s = loadBuildState(runDir(r.root), '5').slices['05-01'];
+  assert.deepEqual([s.state, s.tests], ['merged', 'green'], r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => /reconcile: 05-01 merged/.test(l)), r.lines.join('\n'));
+  assert.equal(r.git('status', '--porcelain', '--', STATE_JSON), '');
 });
 
 // v0.6.1 (A/B on a real phase: a test red on the base made an unrelated merge red, and the fixer edited another

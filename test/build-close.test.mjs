@@ -265,6 +265,37 @@ test('v0.9.2: a full-run fixer that changes nothing is not followed by the same 
   assert.match(seen[0].context, /The fixer changed nothing, so the run was not repeated\./);
 });
 
+// v0.11.8 (live run 2026-12-04: at close five timing tests of one file went red on a tree a full run had passed seven
+// minutes before, while other jobs loaded the machine; the file passed alone, the fixer rightly changed nothing and a
+// card went out): the full run's red tests get the merge path's run alone before the fixer. The full run is faked red
+// on test/a.test.js; the run alone is a real turbo-run test-changed --only.
+const fullRed = { code: 1, out: ['✖ failing tests:', '', 'test at test/a.test.js:3:1', '✖ a (12ms)', '  Error: timed out under load', ''].join('\n') };
+const specA = (body) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('a', () => { ${body} });\n`;
+test('v0.11.8: a full run red only on tests that pass when run again alone counts green: no fixer, no card; a test red alone keeps the fixer', async (t) => {
+  const setup = (body) => (x) => {
+    x.write('test/a.test.js', specA(body));
+    x.commit('test: a');
+  };
+  const r = await closeRig(t, { turbo: { 'test-changed': [fullRed] }, setup: setup('assert.ok(true);') });
+  assert.equal(await runStep(r.ctx, 'tests'), 'done');
+  assert.equal(r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer')).length, 0);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  assert.equal(r.turbo.calls.filter((c) => c.args[0] === 'test-changed').length, 1);
+  const [f] = r.ctx.state.flakes;
+  assert.deepEqual([f.after, f.run, f.step, f.tests], [null, 'full', 'tests', ['test/a.test.js > a']]);
+  assert.match(f.log, /tests-full-\d+\.log$/);
+  assert.match(f.rerun, /tests-rerun-\d+\.log$/);
+  assert.ok(r.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone (test/a.test.js > a): that red was not the code's, the full run counts green")), r.lines.join('\n'));
+
+  const red = await closeRig(t, { turbo: { 'test-changed': [fullRed] }, setup: setup("assert.fail('red alone too');") });
+  const seen = answerNext(t, red.root, '5', 2);
+  assert.equal(await runStep(red.ctx, 'tests'), 'stopped');
+  assert.equal(red.f.calls().filter((c) => c.stdin.startsWith('You are the fixer')).length, 1, 'the fixer as before');
+  assert.match(seen[0].question, /the tests stay red after one fix/);
+  assert.equal(red.ctx.state.flakes, undefined);
+  assert.ok(red.lines.some((l) => l.endsWith('build: the 1 red test of the full run stays red when run again alone')), red.lines.join('\n'));
+});
+
 test('push: off by default; on, push-request --wait until it ends; CI red → one fixer per round', async (t) => {
   const on = { push: { mode: 'after-phase' } };
   const a = await closeRig(t, { config: on, turbo: { 'push-request 5': [{ code: 3 }, { code: 3 }, { code: 0 }] } });

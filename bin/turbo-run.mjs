@@ -19,7 +19,7 @@ import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv 
 import { loadPhases, normalizePhaseId, readVersion, versionClass } from '../lib/gsd.mjs';
 import { NOT_READ_AT_START, SESSION_START_HEAD, briefText, capPage, phasesKey, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
-import { mergeState } from '../lib/merge.mjs';
+import { heldAfterMerge, mergeState } from '../lib/merge.mjs';
 import { doctor } from '../lib/doctor.mjs';
 import { runDaemon, resumableLane, resumableLanes } from '../lib/supervisor.mjs';
 import { comparePhase, inRange, rangeLabel } from '../lib/scheduler.mjs';
@@ -949,10 +949,13 @@ async function resumePhase(root, id, andStart) {
   // a plan-only run never steps a phase lane, and a supervisor that halted or finished takes nothing more: those go the
   // way below (a start without --plan-only clears the plan-only mark)
   const live = readJson(supPath(root), null);
+  // v0.11.4 (#12): a merge held after it went into main is redone, never relaunched (lib/supervisor.mjs mergeHeldStep)
+  const held = heldAfterMerge(mergeState(root, id));
+  if (held) out(`phase ${id} is merged into main and its close waits: the supervisor checks GSD's verification again and completes the phase when it passes; its lane is not relaunched`);
   if (live?.lanes && !live.planOnly && !live.halted && !live.finished && supAlive(live, pollOf(root))) {
     clearOwnerStop(root);
     requestResume(root, id);
-    const what = laneForPhase(live, root, id) ? 'clears the phase and relaunches its lane' : 'clears the phase';
+    const what = !laneForPhase(live, root, id) ? 'clears the phase' : held ? 'clears the phase and redoes the end of its merge' : 'clears the phase and relaunches its lane';
     out(`phase ${id}: handed to the running supervisor (pid ${live.pid}): at its next check it ${what}; the other lanes keep running`);
     return 0;
   }

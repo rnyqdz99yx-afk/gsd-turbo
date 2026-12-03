@@ -722,6 +722,23 @@ test('attend and stop pause the queue: running slices finish and merge, nothing 
   assert.equal(old.ctx.state.hold, null);
 });
 
+// #13 (seen on 0.11.0): the owner's stop came while the build merged a slice and ran its tests; the loop had read the
+// stop mark at the top of its round, minutes before, so it committed the progress and dispatched the next slice after
+// the stop. The mark is read again right before anything new starts.
+test('a stop written while a merge is tested: the next slice is not dispatched (#13)', async (t) => {
+  const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { wave: 2, deps: ['05-01'] }) };
+  const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a') }, '05-02': { files: files('b') } }, config: { build: { max_builders: 1 } } });
+  r.ctx.deps.checkpoint = (n) => {
+    if (n === 'merged:05-01') writeOwnerStop(r.root);
+  };
+  assert.equal(await runStep(r.ctx, 'build'), 'paused');
+  const s = r.ctx.state.slices;
+  assert.deepEqual([s['05-01'].state, s['05-01'].tests, s['05-02'].state], ['merged', 'green', 'waiting']);
+  assert.equal(r.ctx.state.hold.reason, 'stop');
+  assert.ok(!r.lines.some((l) => / dispatch 05-02$/.test(l)), r.lines.join('\n'));
+  assert.equal(r.a.acts().filter((x) => x.role === 'builder' && x.plan === '05-02').length, 0);
+});
+
 // v0.6.1 (A/B on a real phase: a test red on the base made an unrelated merge red, and the fixer edited another
 // slice's files): a merge is red only by the tests it turned red; the fixer works within the slice that turned them red
 const OLD_RED = { 'test/old.test.js': "const test = require('node:test');\nconst assert = require('node:assert');\ntest('old is red', () => assert.equal(1, 2));\n" };

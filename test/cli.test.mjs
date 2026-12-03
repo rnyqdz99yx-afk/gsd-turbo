@@ -1630,6 +1630,17 @@ test('F5: resume N in slots mode with a running supervisor hands the phase to it
   assert.match((await runAsync(['resume', '7'], p.root, env)).stdout, /^phase 7: handed to the running supervisor \(pid \d+\): at its next check it clears the phase; the other lanes keep running$/m);
 });
 
+// #12: a merge held after it went into main (GSD's phase.complete refused it) is redone at the resume, never relaunched
+test('resume N of a phase whose merge waits on the owner after it went into main says so: the supervisor redoes the end of the merge', async (t) => {
+  const { p, child, env } = slotsProject(t);
+  fs.writeFileSync(path.join(runDirOf(p.root), 'p5-merge.json'), JSON.stringify({ v: 1, phase: '5', state: 'needs-owner', afterMerge: true, reason: 'phase.complete failed after the merge of phase 5: x; the merge stays' }));
+  const r = await runAsync(['resume', '5'], p.root, env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /^phase 5 is merged into main and its close waits: the supervisor checks GSD's verification again and completes the phase when it passes; its lane is not relaunched$/m);
+  assert.match(r.stdout, new RegExp(`^phase 5: handed to the running supervisor \\(pid ${child.pid}\\): at its next check it clears the phase and redoes the end of its merge; the other lanes keep running$`, 'm'));
+  assert.equal(await exited(child, 300), false, 'the supervisor keeps running');
+});
+
 test('review: attend cancels a resume the supervisor has not taken (it would clear the new mark); status without a supervisor says when a resume is taken; a plan-only or halted supervisor is not handed one', async (t) => {
   const { p, child, env } = slotsProject(t);
   const runDir = runDirOf(p.root);

@@ -1101,7 +1101,7 @@ test('the owner\'s «no», or an allowing option without the file in Files, keep
 // scope card was asked three times): an allowance answered once holds for the phase. A registry test outside both
 // slices that names their sources; each slice's merge turns it red, and each fixer has to change it.
 const REGISTRY = (known) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst path = require('node:path');\nconst KNOWN = ${JSON.stringify(known)};\ntest('every source is registered', () => {\n  for (const n of ['a', 'b']) if (fs.existsSync(path.join(__dirname, '..', 'src', n + '.js'))) assert.ok(KNOWN.includes(n), n + ' is not registered');\n});\n`;
-const registryRig = (t) => loopRig(t, {
+const registryRig = (t, ask = null) => loopRig(t, {
   plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'] }) },
   config: { build: { max_builders: 1 } },
   slices: { '05-01': { files: files('a') }, '05-02': { files: files('b') } },
@@ -1109,7 +1109,7 @@ const registryRig = (t) => loopRig(t, {
     x.write('test/registry.test.js', REGISTRY([]));
     x.commit('test: the registry');
   },
-  script: { fixes: [{ files: { 'test/registry.test.js': REGISTRY(['a']) }, message: 'fix(05): register a', result: 'fixed' }, { files: { 'test/registry.test.js': REGISTRY(['a', 'b']) }, message: 'fix(05): register b', result: 'fixed' }] },
+  script: { fixes: [{ ...(ask ? { ask } : {}), files: { 'test/registry.test.js': REGISTRY(['a']) }, message: 'fix(05): register a', result: 'fixed' }, { files: { 'test/registry.test.js': REGISTRY(['a', 'b']) }, message: 'fix(05): register b', result: 'fixed' }] },
 });
 
 test('#25: two slices that turn one registry test outside them red: the scope card is asked once; the next fixer is told the file', async (t) => {
@@ -1140,6 +1140,27 @@ test('#25: two slices that turn one registry test outside them red: the scope ca
   assert.match(log, /ask-\d+ \(by the owner\) allows test\/registry\.test\.js to every later fixer of this phase/);
   assert.match(log, /fixing the red tests after 05-02 \(only its files: src\/b\.js, test\/b\.test\.js\); also allowed earlier in this phase: test\/registry\.test\.js/);
   assert.match(log, /the fixer changed files outside slice 05-02 \(test\/registry\.test\.js\), as allowed earlier in this phase in ask-\d+ \(by the owner\): kept/);
+});
+
+// review of 0.11.7: a directory or a glob granted once to one fixer opened all of it to every later fixer of the phase
+test('#25: a directory or a glob the owner granted on a fixer\'s question holds for that round only; the next slice asks again', async (t) => {
+  for (const grant of ['test', 'test/registry*']) {
+    const ask = `Need you.\n## OWNER QUESTION\nQuestion: May I update the registry test outside this slice?\nContext: It lists every source.\nFiles: ${grant}\nOptions:\n1. Yes — update it (recommended) (grants)\n2. No — leave it red`;
+    const r = await registryRig(t, ask); // the first fixer asks before its change
+    const asked = [];
+    every(t, () => {
+      const q = openCard(r.root);
+      if (!q || asked.some((a) => a.id === q.id)) return false;
+      asked.push(q);
+      answer(r.root, q.id, /^May I update/.test(q.question) ? 1 : 2); // the grant; Go on on the scope card
+      return false;
+    });
+    assert.equal(await runStep(r.ctx, 'build'), 'done', grant);
+    assert.deepEqual(asked.map((q) => /^May I update/.test(q.question) ? 'grant' : /needed changes outside that part/.test(q.question) ? 'scope' : q.question), ['grant', 'scope'], grant);
+    assert.deepEqual(r.ctx.state.fixAllowed, [{ files: ['test/registry.test.js'], by: `${asked[1].id} (by the owner)` }], grant);
+    assert.equal(read(r, 'test/registry.test.js'), REGISTRY(['a', 'b']), grant);
+    assert.ok(r.lines.some((l) => l.endsWith(`${asked[0].id} (by the owner) allows ${grant} to this fixer only: a directory or a glob is not kept for the phase`)), r.lines.join('\n'));
+  }
 });
 
 test('#25: turbo\'s automatic Go on on the scope card allows nothing for the phase: the next slice asks again', async (t) => {

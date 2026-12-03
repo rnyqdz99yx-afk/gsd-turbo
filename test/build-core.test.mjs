@@ -314,6 +314,10 @@ test('v0.11.7: a loopback connect fault is a machine sign when its failures span
   // TAP: each failure's location before its error
   const tap = ['not ok 1 - A1', '  ---', "  location: '/w/test/a.test.js:3:1'", "  error: 'connect ECONNREFUSED ::1:4100'", '  ...', 'not ok 2 - B1', '  ---', "  location: '/w/test/b.test.js:3:1'", "  error: 'connect ECONNREFUSED ::1:4100'", '  ...'].join('\n');
   assert.equal(envSign(tap)?.sign, 'connect ECONNREFUSED ::1');
+  // vitest: FAIL <file> > <suite> > <case> above each error; in one file it is the code's
+  const vitest = [' FAIL  test/a.test.ts > db > reads', 'Error: connect ECONNREFUSED 127.0.0.1:5432', ' ❯ test/a.test.ts:5:11', '', ' FAIL  test/b.test.ts > db > writes', 'Error: connect ECONNREFUSED 127.0.0.1:5432', ' ❯ test/b.test.ts:7:11'].join('\n');
+  assert.equal(envSign(vitest)?.sign, 'connect ECONNREFUSED 127.0.0.1');
+  assert.equal(envSign(vitest.replace('test/b.test.ts >', 'test/a.test.ts >')), null);
   // a test NAME that mentions it is no signature
   assert.equal(envSign(summary(fail('test/a.test.js', 'connect ETIMEDOUT 127.0.0.1 is retried', 'AssertionError: 1 !== 2'), fail('test/b.test.js', 'connect ECONNREFUSED 127.0.0.1 is reported', 'AssertionError: 1 !== 2'))), null);
   // the card says it in plain words the questions module takes; the matched text goes to the details

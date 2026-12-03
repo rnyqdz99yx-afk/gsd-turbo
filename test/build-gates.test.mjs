@@ -75,6 +75,43 @@ test('review: a clean review ends the step', async (t) => {
   assert.equal(ctx.state.steps.review.why, 'no code changed in this phase');
 });
 
+// #16: an adopted phase whose plans plain GSD executed (and main took in) before this build: its code lies before the
+// build's base, so a diff from the base is empty; the commits of those plans name it
+async function executedBeforeRig(t, { script = {}, subjects = ['feat(05-01): greet', 'test(05-01): greet'] } = {}) {
+  const r = await buildRig({ script });
+  r.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js', 'test/a.test.js'] }));
+  r.commit('docs(05): plan');
+  r.write('src/a.js', 'module.exports = (n) => `Hello, ${n}`;\n');
+  const first = r.commit(subjects[0]);
+  r.write('test/a.test.js', 'require("node:test");\n');
+  r.commit(subjects[1]);
+  r.write('src/c.js', 'module.exports = 3;\n');
+  r.commit('feat(05-011): not this plan');
+  r.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+  r.commit('docs(05-01): complete plan');
+  r.write('src/other.js', 'module.exports = 6;\n');
+  r.commit('feat(06-01): another phase, later');
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => ctx.release());
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  adoptRound(ctx, { round: 0 });
+  return { ...r, ctx, first };
+}
+
+test('review: plans executed before this build (an adopted phase) have their own commits\' code reviewed, from before the first of them (#16)', async (t) => {
+  const r = await executedBeforeRig(t, { script: { reviews: [clean] } });
+  assert.equal(await runStep(r.ctx, 'review'), 'done');
+  const [call] = byAgent(r, 'gsd-code-reviewer');
+  assert.ok(call.stdin.includes(`diff_base: ${r.git('rev-parse', `${r.first}^`)}`), call.stdin);
+  assert.ok(call.stdin.includes('files:\n  - src/a.js\n  - test/a.test.js\n</config>'), call.stdin);
+  assert.equal(r.git('log', '-1', '--format=%s'), 'docs(phase-5): code review');
+
+  // no commit names the plan: the skip says the review did not happen, not that nothing changed
+  const none = await executedBeforeRig(t, { subjects: ['greet', 'tests'] });
+  assert.equal(await runStep(none.ctx, 'review'), 'skipped');
+  assert.match(none.ctx.state.steps.review.why, /^no code review: plan 05-01 ran before this build and no commit of it was found \(GSD's subject <type>\(05-01\): …\)$/);
+});
+
 test('review: one fixer pass, then a review of the fix diff only', async (t) => {
   const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hello, ${n ?? "you"}`;\n' }, message: 'fix(05): CR-01 null check', result: 'CR-01 — fixed abc1234\nWR-01 — not fixed: needs a design choice' };
   const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null'), finding('WR-01', 'no trim', 'src/a.js'), finding('IN-01', 'naming')), clean], fixes: [fix] } });

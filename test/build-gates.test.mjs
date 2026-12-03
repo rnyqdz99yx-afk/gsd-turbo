@@ -21,8 +21,8 @@ const verification = (status) => ({ path: `${REL}/05-VERIFICATION.md`, text: `--
 
 // A build project whose base is recorded, with src/a.js (or the file `code` names) and a planning note committed after
 // it.
-async function gatesRig(t, { script = {}, setup = null, code = 'src/a.js' } = {}) {
-  const r = await buildRig({ script });
+async function gatesRig(t, { script = {}, setup = null, code = 'src/a.js', deps = {} } = {}) {
+  const r = await buildRig({ script, deps });
   if (setup) setup(r);
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
   t.after(() => ctx.release());
@@ -169,6 +169,44 @@ test('review: an old critical still open goes to the owner, never a second round
   assert.match(seen[0].question, /the code review still finds a serious problem/);
   assert.equal(seen[0].held, true);
   assert.equal(r.ctx.state.steps.review.accepted, 'ask-1');
+});
+
+// #28: a fix of the review turned a test red; the owner's Try again on the red card ran the review fixer again with the
+// review's findings, fixed already, so it had nothing to aim at and the same red came back. The fixer after the red card
+// gets the red run: its log as the findings and its failing test named. The security step's retest is the same.
+const specOf = (expect) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('a', () => assert.equal(require('../src/a.js')(), ${expect}));\n`;
+const greenBase = { baseTests: async () => ({ green: true, code: 0, tests: [], whole: null, log: null }) };
+const breaks = (code) => ({ files: { 'src/a.js': 'module.exports = () => 2;\n', 'test/a.test.js': specOf(1) }, message: `fix(05): ${code} null check`, result: `${code} — not fixed: the check covers one path only` });
+const mends = { files: { 'test/a.test.js': specOf(2) }, message: 'fix(05): the test expects the new value', result: 'a — fixed def5678' };
+
+test('review: Try again after a red retest gives the fixer that red run, not the review findings again (#28)', async (t) => {
+  const r = await gatesRig(t, { deps: greenBase, script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [breaks('CR-01'), mends] } });
+  const seen = answerCard(t, r.root, 'Try again');
+  assert.equal(await runStep(r.ctx, 'review'), 'done', r.lines.join('\n'));
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].question, /the tests stay red after one fix/);
+  const [first, second, ...more] = fixers(r);
+  assert.equal(more.length, 0);
+  assert.ok(first.stdin.includes('05-REVIEW.md is a GSD code review.'), first.stdin);
+  assert.match(second.stdin, /tests-retest-\d+\.log is the output of tests that failed/);
+  assert.equal(second.stdin.includes('is a GSD code review'), false, second.stdin);
+  assert.match(second.stdin, /The retest after the review fixes is red in this test: test[\\/]a\.test\.js > a\./);
+  // the red pass leaves the review fixer's own report: the re-review still names the finding it left open
+  const rereview = byAgent(r, 'gsd-code-reviewer')[1];
+  assert.ok(rereview.stdin.includes('1. CR-01 (critical, the fixer did not fix it): greet crashes on null'), rereview.stdin);
+  assert.equal(r.ctx.state.steps.review.red, undefined);
+});
+
+test('security: Try again after a red retest gives the fixer that red run, not the audit again (#28)', async (t) => {
+  const OPEN = '## OPEN_THREATS\n\n**threats_open:** 1\n\n### Open (blocking)\n\n| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| T-5-01 | Spoofing | high | session check |\n';
+  const r = await gatesRig(t, { deps: greenBase, script: { audits: [OPEN, '## SECURED\n\n**threats_open:** 0\n'], fixes: [breaks('T-5-01'), mends] } });
+  answerCard(t, r.root, 'Try again');
+  assert.equal(await runStep(r.ctx, 'security'), 'done', r.lines.join('\n'));
+  const [first, second] = fixers(r);
+  assert.match(first.stdin, /05-SECURITY\.md is a GSD security audit\. Fix exactly these: T-5-01;/);
+  assert.match(second.stdin, /tests-retest-\d+\.log is the output of tests that failed/);
+  assert.match(second.stdin, /The retest after the security fixes is red in this test: test[\\/]a\.test\.js > a\./);
+  assert.equal(byAgent(r, 'gsd-security-auditor').length, 2);
 });
 
 test('verify: passed ends; gaps start a gap round through the slicer, at most gap_rounds', async (t) => {

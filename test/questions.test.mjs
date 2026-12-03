@@ -422,6 +422,29 @@ test('a lane question: options in the given order with the recommended one moved
   assert.ok(long.options[0].description.endsWith('…'));
 });
 
+// #17 (live, lang ru): a sign-off card listed the raw English row cut mid-word at 160 code points, said nothing of its
+// class or of what Accept signs, and had no details
+test('a sign-off card shows each row whole with its class in the card language, says Accept signs unrun checks, and has details', () => {
+  const row = 'Probe the owner account live: run the command against the real account and read the reply in the account itself. Until then the command is refused with a plain error that names the missing step';
+  assert.ok([...row].length > 160);
+  const card = (lang, signClass) => laneQuestion({ phase: '5', id: 'ask-1', question: lang === 'ru' ? 'Фаза 5: проверьте эти пункты сами и примите их.' : 'Phase 5: please check these items yourself and accept them.', sign: [2, 3, 4], signText: [row, 'Deploy the hub and open the dashboard', 'The greeting shows'], signClass, signDefer: true, lang });
+  const ru = card('ru', ['D', null, null]);
+  // whole, never cut mid-word; the class in the card's language (the recorded D, the deploy rule, the floor of the text)
+  assert.equal(ru.context, `На подпись: 2. [это можете только вы: ваш аккаунт, подпись, ключи или деньги] ${row}; 3. [ждёт выкладки] Deploy the hub and open the dashboard; 4. [turbo это не проверял] The greeting shows`);
+  assert.deepEqual(ru.signText, [row, 'Deploy the hub and open the dashboard', 'The greeting shows'], 'what uat sign compares stays the row text');
+  assert.match(ru.options[0].description, /turbo не запускал эти проверки/);
+  assert.match(card('en', ['D', null, null]).options[0].description, /^turbo ran none of these checks: Accept records each as passed with your signature/);
+  assert.deepEqual(ru.details, [
+    'UAT row 2: class D (owner-only); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
+    'UAT row 3: class D (waits for a deploy); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
+    'UAT row 4: class A (turbo did not check it); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
+  ]);
+  assert.match(card('en', ['C', null, null]).context, /^To sign: 2\. \[a live check on a running system\] Probe/);
+  // a row too long for the card is cut at a word, with an ellipsis
+  const long = laneQuestion({ phase: '5', id: 'ask-1', question: 'Phase 5: please check these items yourself and accept them.', sign: [2], signText: [`${'word '.repeat(150)}end`], lang: 'en' });
+  assert.match(long.context, /word…$/);
+});
+
 test('a lane question is refused without 2-4 options, a recommended one, a question, or with a bare label', () => {
   const base = { phase: '32', id: 'ask-1', question: RU_Q, options: RU_OPTS, recommended: 1, lang: 'ru' };
   assert.throws(() => laneQuestion({ ...base, options: RU_OPTS.slice(0, 1) }), /2 to 4 options/);

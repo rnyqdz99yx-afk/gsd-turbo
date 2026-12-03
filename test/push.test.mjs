@@ -120,6 +120,22 @@ test('scanRange names forbidden files and secret kinds from every commit of the 
   assert.deepEqual(scanRange(r.git, sha, sha), []);
 });
 
+test('#20: a .env template is pushed when its lines are clean; a secret-shaped line in it is refused like any other, by its line', () => {
+  const r = pushRepo();
+  const base = r.sh('rev-parse', 'HEAD');
+  const clean = r.commit('.env.example', 'FEATURE_X=false\nAPI_TOKEN=\n');
+  assert.deepEqual(scanRange(r.git, base, clean), []);
+  const fps = new Map();
+  // joined at run time, so this source holds no assignment the scan would refuse
+  const dirty = r.commit('.env.example', `FEATURE_X=false\n${['API_TOKEN', GH].join('=')}\n`);
+  assert.deepEqual(scanRange(r.git, clean, dirty, { fingerprints: fps }), [{ file: '.env.example', kind: 'credential assignment' }, { file: '.env.example', kind: 'github token' }]);
+  // a secret-rule hit has a fingerprint, so a reviewed false alarm in a template can be allowed with push-allow
+  assert.deepEqual([...fps.values()].map((w) => [w.file, w.line]), [['.env.example', 2], ['.env.example', 2]]);
+  // a real .env next to it stays refused by its name
+  const env = r.commit('.env', 'FEATURE_X=false\n');
+  assert.deepEqual(scanRange(r.git, dirty, env), [{ file: '.env', kind: 'forbidden name .env*' }]);
+});
+
 test('scanRange names the real path behind a C-quoted diff header and behind a name with a space', () => {
   // git quotes a path with ", \ or control characters ("b/…" with octal byte escapes) and ends an unquoted
   // path that holds a space with a tab
@@ -186,7 +202,34 @@ test('a signed commit is scanned like any other when log.showSignature is on: it
   ]);
 });
 
-test('scanRange shows merges separately whatever log.diffMerges says, and a header of any diff form starts a new file', () => {
+test('#21: a merge is scanned against its first parent: a file only its other side lacks is no finding; whatever a commit of the range adds still is', () => {
+  const r = pushRepo();
+  const fork = r.sh('rev-parse', 'HEAD');
+  // another phase's work, already on the remote (pushed by hand): a forbidden file and a secret-shaped line
+  r.commit('data/app.db', 'x');
+  r.commit('src/conf.mjs', `export const t = '${GH}';\n`);
+  r.sh('push', '-q', 'origin', 'main');
+  const base = r.sh('rev-parse', 'HEAD');
+  // a prep branch forked before them, merged into main: its second-parent diff lists both, the range adds neither
+  r.sh('checkout', '-q', '-b', 'prep', fork);
+  r.commit('src/prep.mjs', 'export const p = 1;\n');
+  r.sh('checkout', '-q', 'main');
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'prep');
+  const merged = r.sh('rev-parse', 'HEAD');
+  assert.deepEqual(scanRange(r.git, base, merged), []);
+  // a commit on the side branch and a merge that adds a file of its own are still scanned
+  r.sh('checkout', '-q', 'prep');
+  r.commit('src/side.mjs', `export const s = '${GH}';\n`);
+  r.sh('checkout', '-q', 'main');
+  r.sh('merge', '-q', '--no-ff', '--no-commit', 'prep');
+  fs.writeFileSync(path.join(r.root, 'run.log'), 'x\n');
+  r.sh('add', '-A');
+  r.sh('commit', '-q', '--no-edit');
+  const evil = r.sh('rev-parse', 'HEAD');
+  assert.deepEqual(scanRange(r.git, merged, evil), [{ file: 'run.log', kind: 'forbidden name *.log' }, { file: 'src/side.mjs', kind: 'github token' }]);
+});
+
+test('scanRange shows merges against their first parent whatever log.diffMerges says, and a header of any diff form starts a new file', () => {
   // a combined-diff header (log.diffMerges=combined) after another file's hunk
   const patch = [
     'diff --git a/x.mjs b/x.mjs',
@@ -206,7 +249,7 @@ test('scanRange shows merges separately whatever log.diffMerges says, and a head
   };
   assert.deepEqual(scanRange(git, 'b', 'h'), [{ file: 'y.mjs', kind: 'github token' }]);
   for (const a of calls.filter((c) => c.includes('-p') || c.includes('--name-only'))) {
-    assert.ok(a.includes('--diff-merges=separate') && !a.includes('-m'), a.join(' '));
+    assert.ok(a.includes('--diff-merges=first-parent') && !a.includes('-m'), a.join(' '));
   }
   assert.ok(calls.find((c) => c.includes('-p')).includes('--text'));
 });
@@ -214,9 +257,9 @@ test('scanRange shows merges separately whatever log.diffMerges says, and a head
 test('a git older than 2.31 fails the scan with its version and the version the scan needs', () => {
   const git = (args) => {
     if (args[0] === 'version') return 'git version 2.30.2\n';
-    throw Object.assign(new Error('fatal: unrecognized argument: --diff-merges=separate'), { status: 128 });
+    throw Object.assign(new Error('fatal: unrecognized argument: --diff-merges=first-parent'), { status: 128 });
   };
-  assert.throws(() => scanRange(git, 'b', 'h'), (e) => e.message === "git version 2.30.2: turbo's push scan needs git 2.31 or newer (--diff-merges); fatal: unrecognized argument: --diff-merges=separate");
+  assert.throws(() => scanRange(git, 'b', 'h'), (e) => e.message === "git version 2.30.2: turbo's push scan needs git 2.31 or newer (--diff-merges); fatal: unrecognized argument: --diff-merges=first-parent");
 });
 
 test('scanRange refuses a file name it cannot read as UTF-8 instead of skipping it', () => {
@@ -431,6 +474,44 @@ test('a secret or forbidden file in the range: nothing pushed, file and kind nam
   ask(r, ctx.config.push);
   await pushTick(ctx, NOW);
   assert.equal(r.remoteHead(), sha);
+});
+
+test('#22: a refused request the owner then pushes by hand is already pushed at a later check: not scanned, pushed or notified again', async () => {
+  const r = pushRepo();
+  const { ctx, calls, notes, logs } = supervisorCtx(r);
+  const tracked = r.sh('rev-parse', 'refs/remotes/origin/main');
+  const sha = r.commit('data/app.sqlite', 'x');
+  const req = ask(r, ctx.config.push).request;
+  await pushTick(ctx, NOW);
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused');
+  assert.equal(notes.length, 1);
+  const count = (s) => calls.filter((a) => sub(a) === s).length;
+  // not on the remote yet: the refusal stays as it is, nothing scanned again; a fetch at most every 2 min
+  calls.length = 0;
+  await pushTick(ctx, later(1));
+  await pushTick(ctx, later(2));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused');
+  assert.deepEqual([count('log'), count('push'), count('fetch')], [0, 0, 1]);
+  // pushed by hand from elsewhere (this checkout's tracking branch did not move): seen at the next fetch
+  r.sh('push', '-q', 'origin', 'main');
+  r.sh('update-ref', 'refs/remotes/origin/main', tracked);
+  await pushTick(ctx, later(2.5));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused');
+  await pushTick(ctx, later(3.5));
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.requestId, rec.outcome, rec.already, rec.sha, rec.branch], [req.id, 'pushed', true, sha, 'main']);
+  assert.deepEqual(describeRecord(rec), { code: 0, line: `already pushed: ${sha.slice(0, 7)} is on origin/main; nothing to push` });
+  assert.deepEqual([count('log'), count('push'), count('fetch'), notes.length], [0, 0, 2, 1]);
+  assert.match(logs.at(-1), new RegExp(`^push p3: already pushed ${sha.slice(0, 7)}`));
+  // pushed by hand from this checkout: its tracking branch moved, so the next check sees it without a fetch
+  const sha2 = r.commit('logs/run.log', 'x\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(4));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused');
+  r.sh('push', '-q', 'origin', 'main');
+  calls.length = 0;
+  await pushTick(ctx, later(4.5));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, readJson(recordFile(r.root, '3')).sha, count('fetch')], ['pushed', sha2, 0]);
 });
 
 test('a failing pre-push hook runs (no --no-verify) and fails the push: recorded, masked, notified; the next request tries again', async () => {

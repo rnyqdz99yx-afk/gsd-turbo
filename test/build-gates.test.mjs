@@ -149,9 +149,9 @@ test('review: one fixer pass, then a review of the fix diff only', async (t) => 
   assert.ok(fs.readdirSync(path.join(runDir(r.root), 'build-p5')).some((n) => /^tests-retest-\d+\.log$/.test(n)), 'a plain test-changed ran after the fixer');
 });
 
-// v0.11.8 (the merge path's run alone, for the retest after the fixes too): a test red in its first run only, the
+// v0.11.7 (the merge path's run alone, for the retest after the fixes too): a test red in its first run only, the
 // phase base green
-test('v0.11.8: a retest after the review fixes red only on tests that pass when run again alone counts green: no card', async (t) => {
+test('v0.11.7: a retest after the review fixes red only on tests that pass when run again alone counts green: no card', async (t) => {
   const flag = path.join(tmpDir('flake'), 'ran-once');
   const flaky = `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('a', () => {\n  if (!fs.existsSync(${JSON.stringify(flag)})) {\n    fs.writeFileSync(${JSON.stringify(flag)}, '');\n    assert.fail('timed out under load');\n  }\n});\n`;
   const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hello, ${n ?? "you"}`;\n' }, message: 'fix(05): CR-01 null check', result: 'CR-01 — fixed abc1234' };
@@ -567,7 +567,7 @@ test('a Go on from the owner\'s assistant is on record as such: the card names t
   assert.throws(() => answerQuestion({ root: r.root, phase: '5', id: 'nope', option: 1, by: 'robot', laneRunning: true }), /unknown channel robot/);
 });
 
-// v0.11.8 (live run 2026-12-04): the verifier called its one failed truth intentional and printed GSD's override; gap
+// v0.11.7 (live run 2026-12-04): the verifier called its one failed truth intentional and printed GSD's override; gap
 // round 1's slicer asked the owner, who chose «accept as is» in Telegram, and nothing wrote the override: the next
 // verification listed the same gap (overrides_applied: 0) and a card recommended one more round
 const GAP_TRUTH = "The greeting speaks the visitor's language";
@@ -591,7 +591,7 @@ async function acceptRig(t) {
 }
 const slicers = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the slicer'));
 
-test('verify: the owner\'s accept on a gap round\'s card is written into the report as GSD\'s override and committed; the gap then asks no round more (v0.11.8)', async (t) => {
+test('verify: the owner\'s accept on a gap round\'s card is written into the report as GSD\'s override and committed; the gap then asks no round more (v0.11.7)', async (t) => {
   const r = await acceptRig(t);
   const { ctx } = r;
   const refused = [];
@@ -632,7 +632,7 @@ test('verify: the owner\'s accept on a gap round\'s card is written into the rep
   assert.equal(ctx.state.steps.verify.accepted, seen[0].id);
 });
 
-test('verify: an accept on a gap round\'s card that is not the owner\'s own writes nothing into the report (v0.11.8)', async (t) => {
+test('verify: an accept on a gap round\'s card that is not the owner\'s own writes nothing into the report (v0.11.7)', async (t) => {
   const r = await acceptRig(t);
   every(t, () => {
     const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
@@ -646,7 +646,7 @@ test('verify: an accept on a gap round\'s card that is not the owner\'s own writ
   assert.ok(r.lines.some((l) => l.endsWith('build: ask-1 accepts verification gaps by turbo itself: that accepts nothing, only the owner\'s own answer does')), r.lines.join('\n'));
 });
 
-test('withOverrides: GSD\'s overrides under the report\'s own key or a new one; one per must_have; line ends kept (v0.11.8)', () => {
+test('withOverrides: GSD\'s overrides under the report\'s own key or a new one; one per must_have; line ends kept (v0.11.7)', () => {
   const e = (must_have) => ({ must_have, reason: 'on "purpose"', accepted_by: 'owner (pane, ask-2)', accepted_at: '2026-12-04T10:00:00.000Z' });
   const lines = (m, ind = '  ') => [`${ind}- must_have: "${m}"`, `${ind}  reason: "on \\"purpose\\""`, `${ind}  accepted_by: "owner (pane, ask-2)"`, `${ind}  accepted_at: "2026-12-04T10:00:00.000Z"`];
   const own = ['---', 'status: gaps_found', 'overrides:', '- must_have: \'Old one\'', '  reason: r', '', 'gaps:', '  - truth: x', '---', '# V'].join('\n');

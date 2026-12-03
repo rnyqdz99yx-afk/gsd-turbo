@@ -357,7 +357,9 @@ test('F1: ask --sign asks for the rows that wait for a signature; uat sign signs
   const q = JSON.parse(r.text).question;
   assert.deepEqual([q.id, q.kind, q.sign, q.autoOk, q.options.map((o) => [o.label, o.recommended])], ['ask-1', 'decision', [2], false, [['Accept', false], ['Not now', false]]]);
   // review 1: the card names the rows its Accept signs, in turbo's words, and the signature is bound to them
-  assert.equal(q.context, 'The automatic checks passed; only your signature is left. To sign: 2. Owner signs the release. the release is signed');
+  // #17: with what the row is (turbo-uat recorded it as class D), and a technical line for whoever helps the owner
+  assert.equal(q.context, 'The automatic checks passed; only your signature is left. To sign: 2. [only you can do it: your own account, a signature, keys, money or your decision] Owner signs the release. the release is signed');
+  assert.deepEqual(q.details, ['UAT row 2: class D recorded by turbo-uat (owner-only); Accept writes result: pass, source: owner on it (turbo-run uat sign)']);
   assert.deepEqual(q.signText, ['Owner signs the release. the release is signed']);
   const sign = async (id) => [await p.run('sign', '3', '--answer', id), p.lines.at(-1)];
   let [code, line] = await sign('ask-1');

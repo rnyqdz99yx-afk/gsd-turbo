@@ -137,7 +137,9 @@ test('applyUatResults refuses foreign rows, lowered classes and mismatched resul
   const apply = (r) => () => applyUatResults(UAT, [r], { head: HEAD, phase: '3' });
   assert.throws(apply({ test: 5, result: 'pass', class: 'A', evidence: EV }), /already has a result/);
   assert.throws(apply({ test: 2, result: 'pass', class: 'A', evidence: EV }), /below the deterministic class D/);
-  assert.throws(apply({ test: 4, result: 'deferred', class: 'A', reason: 'x' }), /cannot have class A/);
+  assert.throws(apply({ test: 4, result: 'deferred', class: 'A', reason: 'x' }), /test 4: a deferred result cannot have class A$/);
+  // #30: the article fits the result («a issue result» was the refusal's wording)
+  assert.throws(apply({ test: 1, result: 'owner', class: 'A' }), /test 1: an owner result cannot have class A$/);
   assert.throws(apply({ test: 9, result: 'pass', class: 'A' }), /no test 9/);
   // a split result cannot bring its own text to lower the floor
   assert.throws(apply({ test: 2, result: 'pass', class: 'A', split: 'hermetic', expected: 'Page shows the value', evidence: EV }), /does not match the deterministic split/);

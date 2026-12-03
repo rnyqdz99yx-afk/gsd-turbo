@@ -209,6 +209,40 @@ test('security: Try again after a red retest gives the fixer that red run, not t
   assert.equal(byAgent(r, 'gsd-security-auditor').length, 2);
 });
 
+// #29: the build stopped while the red card of the review's retest was open; the resumed build ran the retest again by
+// itself, found another red, and applied the answer given to the first card to it without asking. A resume now waits for
+// the open card: its answer is for the red it names, and a red found after it asks a card of its own.
+test('review: a resume while the red card is open waits for it; its answer is for the red it names, a later red asks anew (#29)', async (t) => {
+  // a built phase has its SUMMARY (no lean window: every retest runs, none is skipped)
+  const built = (x) => {
+    x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+    x.commit('docs: summary');
+  };
+  const r = await gatesRig(t, { setup: built, deps: { ...greenBase, checkpoint: (n) => { if (n === 'owner:ask-1') throw new Error('crash'); } }, script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [breaks('CR-01'), mends] } });
+  await assert.rejects(runStep(r.ctx, 'review'), /crash/);
+  r.ctx.release();
+  assert.deepEqual([r.ctx.state.steps.review.halt, r.ctx.state.steps.review.question], ['red', 'ask-1']);
+  // meanwhile another test turned red, and the owner answers the card asked for the first red
+  r.write('test/b.test.js', "const test = require('node:test');\nconst assert = require('node:assert');\ntest('b', () => assert.equal(1, 2));\n");
+  r.commit('test: b');
+  answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option: 1, by: 'agent', laneRunning: true });
+  const ctx = await openBuild(r.root, '5', { resume: true, deps: { ...r.deps, checkpoint: () => {} } });
+  t.after(() => ctx.release());
+  const from = r.lines.length;
+  const seen = answerCard(t, r.root, 'Stop here');
+  assert.equal(await runStep(ctx, 'review'), 'stopped', r.lines.join('\n'));
+  const after = r.lines.slice(from);
+  const answered = after.findIndex((l) => /ask-1 \(halt: red\) answered by the owner's assistant, not by the owner: try again/.test(l));
+  const retested = after.findIndex((l) => /tests red after the review fixes/.test(l));
+  assert.ok(answered >= 0 && retested > answered, `no retest before the answer was taken:\n${after.join('\n')}`);
+  // the answer went to the red it was given for: the fixer after it got that red alone
+  const second = fixers(r)[1];
+  assert.match(second.stdin, /The retest after the review fixes is red in this test: test[\\/]a\.test\.js > a\./);
+  // the red found after it asked a card of its own
+  assert.equal(seen[0].id, 'ask-2');
+  assert.match(seen[0].details[0], /^red now \(1\): test[\\/]b\.test\.js > b$/);
+});
+
 test('verify: passed ends; gaps start a gap round through the slicer, at most gap_rounds', async (t) => {
   const gap = compactPlan({ id: '05-03', files: ['src/c.js'], extra: ['gap_closure: true'] });
   const r = await gatesRig(t, {

@@ -10,6 +10,7 @@ import { runDir } from '../lib/paths.mjs';
 import { askOwner, laneQuestion, liveAnswer, markDelivered, readAnswers, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion, laneDeliveryMessage } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
+import { wslOnly } from '../lib/which.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -327,6 +328,25 @@ test('v0.11.7: a loopback connect fault is a machine sign when its failures span
     assert.equal(q.context, h.context);
     assert.match(h.context, lang === 'en' ? /It looks like a fault of this machine, not of the code \(connections to this machine itself failed in several test files at once\)/ : /Похоже на сбой на этом компьютере, а не на ошибку в коде \(подключения к самому этому компьютеру не удались сразу в нескольких файлах тестов\)/);
     assert.ok(h.details.includes('environment signature: connect ETIMEDOUT 127.0.0.1'), h.details.join(' | '));
+  }
+});
+
+// #27 (a supervisor autostart started at logon ran bash -c through WSL's launcher; every test run failed as a whole and
+// the card read like a code problem)
+test('#27: WSL\'s launcher error, or turbo\'s refusal of a machine whose only bash is that launcher, is a fault of this machine on the card', () => {
+  const run = (...lines) => [...lines, '[turbo-test] (root): failed (exit code 1)', '[turbo-test] frontend: failed (exit code 1)'].join('\n');
+  const wsl = run('<3>WSL (5018 - Relay) ERROR: CreateProcessCommon:881: execvpe(/bin/bash) failed: No such file or directory');
+  const en = "bash here is WSL's launcher, not Git Bash: install Git for Windows, or start turbo from Git Bash";
+  assert.deepEqual(envSign(wsl), { en, ru: 'bash здесь — загрузчик WSL, а не Git Bash: установите Git for Windows или запустите turbo из Git Bash', sign: 'WSL (5018 - Relay) ERROR: CreateProcessCommon:881: execvpe' });
+  // another pid, relay and function of another WSL build; a project's own script that calls bash prints the same
+  assert.equal(envSign('WSL (12) ERROR: CreateProcessEntryCommon:502: execvpe /bin/sh failed 2')?.en, en);
+  assert.equal(envSign(run(`[turbo-test] cannot run npm test: ${wslOnly('C:\\Windows\\System32\\bash.exe')}`))?.en, en);
+  // a test NAME that mentions it, and WSL named in a plain assertion, are no signature
+  assert.equal(envSign('✔ WSL (1 - Relay) ERROR: execvpe is reported (2ms)\nAssertionError: expected WSL to be absent'), null);
+  for (const lang of ['en', 'ru']) {
+    const h = haltQuestion('red', { phase: '5', lang, facts: { now: [], whole: true, line: 'WSL (5018 - Relay) ERROR', env: envSign(wsl) } });
+    assert.match(h.context, lang === 'en' ? /^The test run failed as a whole, not on single tests\. It looks like a fault of this machine, not of the code \(bash here is WSL's launcher, not Git Bash: install Git for Windows, or start turbo from Git Bash\)/ : /Похоже на сбой на этом компьютере, а не на ошибку в коде \(bash здесь — загрузчик WSL, а не Git Bash: установите Git for Windows или запустите turbo из Git Bash\)/);
+    assert.ok(h.details.includes('environment signature: WSL (5018 - Relay) ERROR: CreateProcessCommon:881: execvpe'), h.details.join(' | '));
   }
 });
 

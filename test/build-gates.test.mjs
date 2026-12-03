@@ -78,17 +78,18 @@ test('review: a clean review ends the step', async (t) => {
 
 // #16: an adopted phase whose plans plain GSD executed (and main took in) before this build: its code lies before the
 // build's base, so a diff from the base is empty; the commits of those plans name it
-async function executedBeforeRig(t, { script = {}, subjects = ['feat(05-01): greet', 'test(05-01): greet'] } = {}) {
-  const r = await buildRig({ script });
-  r.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js', 'test/a.test.js'] }));
+async function executedBeforeRig(t, { script = {}, subjects = ['feat(05-01): greet', 'test(05-01): greet'], slug = 'demo', code = 'src/a.js' } = {}) {
+  const r = await buildRig({ project: { slug }, script });
+  const rel = `.planning/phases/05-${slug}`;
+  r.write(`${rel}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: [code, 'test/a.test.js'] }));
   r.commit('docs(05): plan');
-  r.write('src/a.js', 'module.exports = (n) => `Hello, ${n}`;\n');
+  r.write(code,'module.exports = (n) => `Hello, ${n}`;\n');
   const first = r.commit(subjects[0]);
   r.write('test/a.test.js', 'require("node:test");\n');
   r.commit(subjects[1]);
   r.write('src/c.js', 'module.exports = 3;\n');
   r.commit('feat(05-011): not this plan');
-  r.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+  r.write(`${rel}/05-01-SUMMARY.md`, summaryText({ phaseSlug: `05-${slug}`, plan: '05-01' }));
   r.commit('docs(05-01): complete plan');
   r.write('src/other.js', 'module.exports = 6;\n');
   r.commit('feat(06-01): another phase, later');
@@ -111,6 +112,23 @@ test('review: plans executed before this build (an adopted phase) have their own
   const none = await executedBeforeRig(t, { subjects: ['greet', 'tests'] });
   assert.equal(await runStep(none.ctx, 'review'), 'skipped');
   assert.match(none.ctx.state.steps.review.why, /^no code review: plan 05-01 ran before this build and no commit of it was found \(GSD's subject <type>\(05-01\): …\)$/);
+});
+
+// review of 0.11.7: git quotes a path that is not ASCII unless core.quotePath is off; the SUMMARY check of an adopted
+// phase then missed, and quoted names reached the reviewer
+test('review: a phase directory and code files named outside ASCII reach the reviewer as they are (#16)', async (t) => {
+  const slug = 'démo';
+  const code = 'src/grüß.js';
+  const r = await executedBeforeRig(t, { slug, code, script: { reviews: [{ path: `.planning/phases/05-${slug}/05-REVIEW.md`, text: clean.text }] } });
+  assert.equal(await runStep(r.ctx, 'review'), 'done', r.ctx.state.steps.review.why);
+  const [call] = byAgent(r, 'gsd-code-reviewer');
+  assert.ok(call.stdin.includes(`diff_base: ${r.git('rev-parse', `${r.first}^`)}`), call.stdin);
+  assert.ok(call.stdin.includes(`files:\n  - ${code}\n  - test/a.test.js\n</config>`), call.stdin);
+  // the round's own code, a diff from the build's base
+  const g = await gatesRig(t, { code, script: { reviews: [clean] } });
+  assert.equal(await runStep(g.ctx, 'review'), 'done');
+  const [own] = byAgent(g, 'gsd-code-reviewer');
+  assert.ok(own.stdin.includes(`files:\n  - ${code}\n</config>`), own.stdin);
 });
 
 test('review: one fixer pass, then a review of the fix diff only', async (t) => {

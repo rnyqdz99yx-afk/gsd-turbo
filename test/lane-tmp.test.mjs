@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { laneTmpBase, laneTmpDir, prepareLaneTmp, removeLaneTmp } from '../lib/lane-tmp.mjs';
+import { laneTmpBase, laneTmpDir, prepareLaneTmp, removeLaneTmp, sweepLaneTmp } from '../lib/lane-tmp.mjs';
 import { laneSessionName, projectHash } from '../lib/claude.mjs';
 
 // lane temp directories live under turbo's own directory: a throwaway one for this file
@@ -159,4 +159,27 @@ test('a config directory inside the project never puts the lane temp directory b
   } finally {
     process.env.CLAUDE_CONFIG_DIR = was;
   }
+});
+
+// v0.11.5 (seen live 2026-12-03): lane temp directories an ended session still held were left for good
+test('sweepLaneTmp: this project\'s lane directories no lane uses go, and what a removal renamed away; build roles\' and other projects\' stay', () => {
+  const repo = tmpGitRepo();
+  const other = tmpGitRepo();
+  assert.deepEqual(sweepLaneTmp(repo, new Set()), { removed: [], kept: [] });
+  assert.equal(fs.existsSync(laneTmpBase(repo)), false, 'nothing is created');
+  for (const k of ['3', 'prep-44', 'annotate', '3-01', '4.1']) fill(laneTmpDir(repo, k));
+  fs.writeFileSync(path.join(laneTmpBase(repo), 'p3-01.settings.json'), '{}');
+  fill(path.join(laneTmpBase(repo), 'pprep-39.3.removing-123-1700000000000'));
+  fill(laneTmpDir(other, 'prep-44'));
+  const r = sweepLaneTmp(repo, new Set(['3']));
+  assert.deepEqual(r, { removed: ['p4.1', 'pannotate', 'pprep-39.3.removing-123-1700000000000', 'pprep-44'], kept: [] });
+  assert.deepEqual(fs.readdirSync(laneTmpBase(repo)).sort(), ['p3', 'p3-01', 'p3-01.settings.json']);
+  assert.ok(fs.existsSync(path.join(laneTmpDir(other, 'prep-44'), 'stand', 'db.json')), 'another project\'s directory stays');
+  // a refused removal is kept with its reason; a link is never followed
+  const out = precious();
+  fs.symlinkSync(path.join(out, 'tmp', 'p3'), laneTmpDir(repo, 'prep-45'), LINK);
+  const k = sweepLaneTmp(repo, new Set(['3']));
+  assert.deepEqual(k.removed, []);
+  assert.match(k.kept.join('\n'), /^pprep-45 \(.*not removed: it resolves outside/);
+  assert.ok(fs.existsSync(path.join(out, 'tmp', 'p3', 'precious.txt')));
 });

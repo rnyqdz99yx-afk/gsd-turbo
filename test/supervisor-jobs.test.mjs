@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { A, P, annotated, freshLanes, lanesHarness } from './helpers/lanes.mjs';
-import { resumableLanes, tick } from '../lib/supervisor.mjs';
+import { resumableLanes, sweepLeftoverTmp, tick } from '../lib/supervisor.mjs';
 import { readJobStatus, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { acquireGate, heldGates } from '../lib/gate-locks.mjs';
 import { inboxWakePrompt } from '../lib/wake.mjs';
@@ -421,4 +421,78 @@ test('a phase lane released after its merge starts its cost measurement once (St
   assert.ok(h.logs.includes('phase 1 job s1 sessions fork-1'), h.logs.join('\n'));
   s = await tick(s, h.ctx);
   assert.deepEqual(calls, ['1'], 'measured once');
+});
+
+// v0.11.5 (seen live 2026-12-03, Windows): «lane prep-44: temp directory not removed: … EPERM (in use?)»: the ended
+// session still held the directory when its lane was dropped, and nothing tried again.
+test('v0.11.5: a lane temp directory still held when its lane ends is tried again at the next ticks, at most 10 more times', async () => {
+  const h = lanesHarness({ phases: [P('1', [], true)], jobs: (o, hh) => hh.jobList, finish: (lane, hh) => {
+    hh.release(lane.slot, 'merged');
+    return { outcome: 'merged' };
+  } });
+  h.jobList = [{ kind: 'prep', phase: '2' }, { kind: 'prep', phase: '3' }];
+  let held = { 'prep-2': 2, 'prep-3': 99 };
+  const tried = [];
+  h.ctx.deps.removeLaneTmp = (root, key) => {
+    tried.push(key);
+    if ((held[key] ?? 0) > 0) {
+      held[key] -= 1;
+      throw new Error(`${key} not removed: EPERM (in use?)`);
+    }
+    return key;
+  };
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['prep-2', 'prep-3']);
+  h.jobList = [];
+  for (const key of ['prep-2', 'prep-3']) {
+    writeLaneStatus(h.root, key.slice(5), 'prepped', { at: h.at() });
+    h.agentOf(key).state = 'blocked';
+  }
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(s.lanes, {});
+  assert.deepEqual(s.tmpLeft, { 'prep-2': { tries: 0 }, 'prep-3': { tries: 0 } });
+  assert.ok(h.logs.includes('lane prep-2: temp directory not removed: prep-2 not removed: EPERM (in use?)'), h.logs.join('\n'));
+  s = await tick(s, h.ctx);
+  assert.deepEqual(s.tmpLeft, { 'prep-2': { tries: 1 }, 'prep-3': { tries: 1 } });
+  s = await tick(s, h.ctx);
+  assert.deepEqual(s.tmpLeft, { 'prep-3': { tries: 2 } });
+  assert.ok(h.logs.includes('lane prep-2: its temp directory is removed now (try 3)'), h.logs.join('\n'));
+  for (let i = 0; i < 12; i++) s = await tick(s, h.ctx);
+  assert.equal(s.tmpLeft, undefined, 'bounded: given up');
+  assert.equal(tried.filter((k) => k === 'prep-3').length, 11);
+  assert.ok(h.logs.includes('lane prep-3: temp directory still not removed after 11 tries (prep-3 not removed: EPERM (in use?)); the next supervisor start sweeps it'), h.logs.join('\n'));
+  assert.equal(h.logs.filter((l) => l.includes('prep-3') && l.includes('temp directory')).length, 2, 'logged when it failed and when given up, never per try');
+  // a lane of the same key running again takes its directory back: never removed under it
+  s = { ...s, tmpLeft: { 'prep-4': { tries: 0 } }, lanes: { 'prep-4': { key: 'prep-4', job: 'prep', phase: '4', slot: 1, slotPath: h.slots[0].path, sessionId: null, launch: 'new', launchedAt: null, restarts: 0, notified: {}, mode: 'full', blockedSince: null } } };
+  const before = tried.length;
+  s = await tick(s, h.ctx);
+  assert.equal(s.tmpLeft, undefined);
+  assert.equal(tried.slice(before).includes('prep-4'), false);
+});
+
+test('v0.11.5: the bundle of a merged phase\'s salvage branches that a slot prepare made is logged with its path', async () => {
+  const h = lanesHarness({ phases: [P('1', [], true)], jobs: (o, hh) => hh.jobList });
+  h.jobList = [{ kind: 'prep', phase: '42' }];
+  const prepare = h.ctx.deps.slots.prepare;
+  h.ctx.deps.slots.prepare = (slot, job) => ({ ...prepare(slot, job), salvaged: [{ phase: '39.1', bundle: '/run/salvage/p39.1-slot1-20261203T050000Z.bundle', branches: ['turbo-salvage/39.1-08-20261203T010203Z', 'turbo-salvage/39.1-08-20261203T010203Z-2'] }] });
+  const s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['prep-42']);
+  assert.ok(h.logs.includes('slot 1: the salvage branches of phase 39.1, whose merge is over, are kept in /run/salvage/p39.1-slot1-20261203T050000Z.bundle and deleted (turbo-salvage/39.1-08-20261203T010203Z, turbo-salvage/39.1-08-20261203T010203Z-2)'), h.logs.join('\n'));
+});
+
+test('v0.11.5: the daemon start sweeps the lane temp directories no lane uses: kept for the lanes it takes up, the last run recorded and the slots\' jobs', () => {
+  const h = lanesHarness({ phases: [P('1')] });
+  h.slots[1].job = { kind: 'phase', phase: '7', branch: 'turbo/p7', state: 'active' };
+  let inUse = null;
+  h.ctx.deps.sweepLaneTmp = (root, keys) => {
+    inUse = [...keys].sort();
+    return { removed: ['pannotate', 'pprep-44'], kept: ['pprep-45 (pprep-45 not removed: EPERM (in use?))'] };
+  };
+  sweepLeftoverTmp(h.ctx, { prev: { lanes: { 3: {}, 'prep-5': {} }, lane: { phase: 9 } }, initial: { lanes: { 3: {}, annotate: {} } } });
+  assert.deepEqual(inUse, ['3', '7', '9', 'annotate', 'prep-5']);
+  assert.deepEqual(h.logs, ['lane temp directories no lane uses removed: pannotate, pprep-44', 'lane temp directories kept: pprep-45 (pprep-45 not removed: EPERM (in use?))']);
+  h.ctx.deps.sweepLaneTmp = () => { throw new Error('boom'); };
+  sweepLeftoverTmp(h.ctx, {});
+  assert.equal(h.logs.at(-1), 'lane temp directories not swept: boom');
 });

@@ -111,6 +111,30 @@ test('dependencies: installed by the lockfile at the first job, again only when 
   assert.deepEqual([r.deps[0].command, r.deps[0].action, t.calls.at(-1).command], ['npm install --offline', 'installed', 'npm install --offline']);
 });
 
+// v0.11.5: a package.json whose dependencies changed while the lockfile did not (lanes.install npm install, or a
+// lockfile not committed with it) was never installed: its dependency fields are in the hash too, its scripts are not.
+test('dependencies: a package.json dependency change installs again without a lockfile change; a scripts edit does not', () => {
+  const { p, t } = ready({ files: LOCK });
+  const next = (phase, edit) => {
+    releaseSlot(p.root, 1, { config: t.config });
+    if (edit) {
+      p.write('package.json', edit);
+      p.git('commit', '-q', '-am', `edit ${phase}`);
+    }
+    return prepareSlot(p.root, 1, { kind: 'phase', phase }, t.deps).deps[0].action;
+  };
+  prepareSlot(p.root, 1, { kind: 'phase', phase: '3' }, t.deps);
+  assert.equal(t.calls.length, 1);
+  assert.equal(next('4', '{"name":"app","private":true,"scripts":{"test":"node --test"}}\n'), 'unchanged');
+  assert.equal(next('5', '{"name":"app","private":true,"scripts":{"test":"node --test"},"dependencies":{"left-pad":"1.3.0"}}\n'), 'installed');
+  assert.equal(t.calls.length, 2);
+  assert.equal(next('6', '{"name":"app","version":"1.0.1","private":true,"scripts":{"test":"node --test x"},"dependencies":{"left-pad":"1.3.0"}}\n'), 'unchanged');
+  assert.equal(next('7', '{"name":"app","private":true,"devDependencies":{"left-pad":"1.3.0"}}\n'), 'installed');
+  assert.equal(next('8', '{ not json'), 'installed', 'a package.json that does not parse counts whole');
+  assert.equal(next('9', null), 'unchanged');
+  assert.equal(t.calls.length, 4);
+});
+
 test('a failed install or a linked node_modules refuses the job: the slot stays free, the deps record unchanged, the link target untouched', () => {
   const { p, t, s1 } = ready({ files: LOCK });
   const failing = { ...t.deps, run: () => ({ code: 1, tail: 'npm ERR! network' }) };
@@ -270,4 +294,50 @@ test('a linked node_modules refuses every prepare before fetch and clean, instal
   fs.rmSync(depsFile(s1));
   refused(() => prepareSlot(p.root, 1, { kind: 'phase', phase: '4' }, failing), 'install');
   assert.deepEqual([branchOf(s1), readSlotRecord(s1).job.phase, listSlots(p.root, t.config, t.deps)[0].state], ['turbo/p4', '3', 'free'], 'no job recorded: the next prepare starts over');
+});
+
+// v0.11.5 (seen live 2026-12-03): four turbo-salvage/<slice>-<UTC> branches of a phase merged and closed kept their slot
+// from a prep job until they were bundled by hand. Those of a phase whose merge is over (salvageDone) go into a verified
+// bundle under the project's run directory and are deleted; any other branch still refuses, and then nothing changes.
+test('v0.11.5: salvage branches of a phase whose merge is over are bundled, verified and deleted; any other phase\'s keep blocking', () => {
+  const { p, t, s1 } = ready();
+  prepareSlot(p.root, 1, { kind: 'phase', phase: '39.1' }, t.deps);
+  const salvage = (name, file) => {
+    gitIn(s1, 'checkout', '-q', '-b', name, 'origin/main');
+    fs.writeFileSync(path.join(s1, file), file);
+    gitIn(s1, 'add', file);
+    gitIn(s1, 'commit', '-q', '-m', `wip ${file}`);
+    return head(s1);
+  };
+  const ours = ['turbo-salvage/39.1-08-20261203T010203Z', 'turbo-salvage/39.1-08-20261203T010203Z-2', 'turbo-salvage/fix-39.1-08-20261203T020000Z'];
+  const tips = ours.map((b, i) => salvage(b, `w${i}.js`));
+  const other = salvage('turbo-salvage/39.10-01-20261203T010203Z', 'x.js');
+  gitIn(s1, 'checkout', '-q', 'turbo/p39.1');
+  releaseSlot(p.root, 1, { outcome: 'merged', config: t.config });
+  const asked = [];
+  const done = { ...t.deps, salvageDone: (phase) => (asked.push(phase), phase === '39.1') };
+  const bundles = path.join(p.root, '.planning', 'turbo', 'run', 'salvage');
+  // without the check, and with another phase's branch there: refused as before, nothing changed
+  refused(() => prepareSlot(p.root, 1, { kind: 'prep', phase: '42' }, t.deps), 'unmerged', /turbo-salvage\/39\.1-08-20261203T010203Z/);
+  refused(() => prepareSlot(p.root, 1, { kind: 'prep', phase: '42' }, done), 'unmerged', /turbo-salvage\/39\.10-01-20261203T010203Z/);
+  assert.deepEqual(asked.sort(), ['39.1', '39.10']);
+  assert.deepEqual(ours.map((b) => gitIn(s1, 'rev-parse', b)), tips);
+  assert.equal(fs.existsSync(bundles), false);
+  // a branch named otherwise keeps blocking too
+  gitIn(s1, 'branch', '-q', '-D', 'turbo-salvage/39.10-01-20261203T010203Z');
+  gitIn(s1, 'branch', '-q', 'turbo-salvage/39.1-odd', other);
+  refused(() => prepareSlot(p.root, 1, { kind: 'prep', phase: '42' }, done), 'unmerged', /turbo-salvage\/39\.1-odd/);
+  gitIn(s1, 'branch', '-q', '-D', 'turbo-salvage/39.1-odd');
+  // only the merged phase's salvage is left: bundled, checked, deleted; the slot takes the job
+  const r = prepareSlot(p.root, 1, { kind: 'prep', phase: '42' }, done);
+  assert.equal(r.branch, 'turbo/prep-42');
+  assert.equal(r.salvaged.length, 1);
+  const [{ phase, bundle, branches }] = r.salvaged;
+  assert.deepEqual([phase, path.dirname(bundle), branches], ['39.1', bundles, [...ours].sort()]);
+  assert.match(path.basename(bundle), /^p39\.1-slot1-20261013T120000Z\.bundle$/);
+  assert.equal(gitIn(s1, 'branch', '--list', 'turbo-salvage/*'), '');
+  // the bundle holds each branch at its tip and is complete against the main checkout
+  const heads = gitIn(p.root, 'bundle', 'list-heads', bundle).split(/\r?\n/).sort();
+  assert.deepEqual(heads, ours.map((b, i) => `${tips[i]} refs/heads/${b}`).sort());
+  gitIn(p.root, 'bundle', 'verify', '-q', bundle);
 });

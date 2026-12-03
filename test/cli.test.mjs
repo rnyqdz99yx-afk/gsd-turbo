@@ -14,6 +14,8 @@ import { writeAttend } from '../lib/attend.mjs';
 import { LEAN_KEYS } from '../lib/lean.mjs';
 import { ISOLATED, mainProject, slotFixture } from './helpers/slots.mjs';
 import { prepareSlot, readSlotRecord, setupSlots, slotPath } from '../lib/slots.mjs';
+import { liveSupervisors } from '../lib/update.mjs';
+import { dirKey } from '../lib/paths.mjs';
 
 const CLI = path.resolve('bin/turbo-run.mjs');
 // NOT_LANE: turbo's own tests may run inside a turbo lane; a CLI call is the owner's unless a test says otherwise
@@ -557,6 +559,39 @@ test('stop with a stale heartbeat clears the lock too; a daemon that only looked
   assert.ok(await exited(ch, 12000), `daemon still running: ${logOf(p.root)}`);
   assert.equal(readSup(p.root).pid, null);
   assert.match(logOf(p.root), /lease lost/);
+});
+
+// #14: the prep window tells this run's prep records from an earlier run's by the run's start (lib/prep.mjs runStartedAt)
+test('#14: each daemon run records when it started in supervisor.json (runStartedAt), a new run a new time', async () => {
+  const p = fakeProject();
+  const before = Date.now();
+  assert.equal((await runAsync(['daemon'], p.root, p.env)).code, 0);
+  const first = readSup(p.root).runStartedAt;
+  assert.ok(Date.parse(first) >= before - 1000, String(first));
+  writeSup(p.root, { ...readSup(p.root), finished: false });
+  assert.equal((await runAsync(['daemon'], p.root, p.env)).code, 0);
+  assert.ok(Date.parse(readSup(p.root).runStartedAt) > Date.parse(first), 'the next daemon is a new run');
+});
+
+// #10: another project's turbo-run update replaced turbo under this project's running supervisor
+test('#10: a running daemon is in the supervisor registry of its install, where another project\'s update finds it; stop and its own exit end that', async (t) => {
+  const p = fakeProject({ phases: [{ number: '4', name: 'four', phase_complete: false }], config: { notify: { desktop: false, telegram: false }, poll_seconds: 5, lean: { enabled: false } } });
+  const ch = spawnCli(t, ['daemon'], p);
+  const s = await waitFor(() => { const v = readSup(p.root); return v?.pid === ch.pid && v.lane ? v : null; }, 20000);
+  assert.ok(s, logOf(p.root));
+  const registry = path.join(p.env.CLAUDE_CONFIG_DIR, 'turbo', 'supervisors');
+  assert.deepEqual(liveSupervisors({ env: p.env }).map((e) => [dirKey(e.root), e.pid]), [[dirKey(p.root), ch.pid]]);
+  const r = await runAsync(['stop'], p.root, p.env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(await exited(ch, 12000), `daemon still running: ${logOf(p.root)}`);
+  assert.deepEqual(liveSupervisors({ env: p.env }), [], 'a stopped supervisor never blocks an update');
+  // a daemon that ends by itself takes its entry away
+  const q = fakeProject();
+  const done = await runAsync(['daemon'], q.root, q.env);
+  assert.equal(done.code, 0, done.stderr);
+  assert.equal(readSup(q.root).finished, true);
+  assert.deepEqual(fs.readdirSync(path.join(q.env.CLAUDE_CONFIG_DIR, 'turbo', 'supervisors')), []);
+  assert.ok(fs.existsSync(registry));
 });
 
 test('stop revokes the lock lease of a daemon that an unreadable supervisor.json no longer names', async (t) => {
@@ -1593,6 +1628,17 @@ test('F5: resume N in slots mode with a running supervisor hands the phase to it
   assert.equal(await exited(child, 300), false);
   // a phase without a lane: only cleared
   assert.match((await runAsync(['resume', '7'], p.root, env)).stdout, /^phase 7: handed to the running supervisor \(pid \d+\): at its next check it clears the phase; the other lanes keep running$/m);
+});
+
+// #12: a merge held after it went into main (GSD's phase.complete refused it) is redone at the resume, never relaunched
+test('resume N of a phase whose merge waits on the owner after it went into main says so: the supervisor redoes the end of the merge', async (t) => {
+  const { p, child, env } = slotsProject(t);
+  fs.writeFileSync(path.join(runDirOf(p.root), 'p5-merge.json'), JSON.stringify({ v: 1, phase: '5', state: 'needs-owner', afterMerge: true, reason: 'phase.complete failed after the merge of phase 5: x; the merge stays' }));
+  const r = await runAsync(['resume', '5'], p.root, env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /^phase 5 is merged into main and its close waits: the supervisor checks GSD's verification again and completes the phase when it passes; its lane is not relaunched$/m);
+  assert.match(r.stdout, new RegExp(`^phase 5: handed to the running supervisor \\(pid ${child.pid}\\): at its next check it clears the phase and redoes the end of its merge; the other lanes keep running$`, 'm'));
+  assert.equal(await exited(child, 300), false, 'the supervisor keeps running');
 });
 
 test('review: attend cancels a resume the supervisor has not taken (it would clear the new mark); status without a supervisor says when a resume is taken; a plan-only or halted supervisor is not handed one', async (t) => {

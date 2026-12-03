@@ -4,7 +4,7 @@ import { A, P, annotated, freshLanes, lanesHarness } from './helpers/lanes.mjs';
 import { tick } from '../lib/supervisor.mjs';
 import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { laneSessionName } from '../lib/claude.mjs';
-import { writeAttend } from '../lib/attend.mjs';
+import { requestResume, writeAttend } from '../lib/attend.mjs';
 import { acquireGate, releaseGate } from '../lib/gate-locks.mjs';
 import { msg } from '../lib/messages.mjs';
 
@@ -454,4 +454,126 @@ test('a halted lane, or one whose phase GSD no longer lists, recorded done by ha
   assert.deepEqual(s.lanes, {});
   assert.deepEqual(h.released, [[1, 'merged'], [2, 'merged']]);
   assert.ok(!h.logs.some((l) => /no longer in the roadmap/.test(l)), h.logs.join('\n'));
+});
+
+// Issue #12 (seen live twice): a merge held after the lane's head went into main (GSD's phase.complete refused)
+// was relaunched by the owner's resume; the lane's finished close ended at once, three times, and noProgress stopped it
+// and then the run. Such a lane never relaunches and never counts restarts: a resume redoes the merge's last part.
+const HELD = 'phase.complete failed after the merge of phase 1: gsd-tools query phase.complete failed: Error: Phase 1 verification is incomplete: Gaps found; the merge stays';
+for (const legacy of [false, true]) {
+  test(`a merge held after it went into main: a resume redoes the merge's last part, never relaunches the lane, and the other lane goes on${legacy ? ' (a 0.11.3 record)' : ''}`, async () => {
+    const ACTION = 'Gaps found. Plan the fixes, then re-run execute-phase before shipping.';
+    let redo = { outcome: 'needs-owner', reason: `phase 1 is merged into main, but GSD does not complete it yet: its verification is gaps_found (${ACTION}); the merge stays`, verification: 'gaps_found', action: ACTION };
+    const h = lanesHarness({ phases: [P('1'), P('2')], lanes: annotated({ 1: A('a/**'), 2: A('b/**') }), merge: (lane, hh, opts) => (opts?.again ? redo : { outcome: 'wait', reason: 'handled already' }) });
+    let s = await tick(freshLanes(), h.ctx);
+    // lane 1 reported ready, the merge went in and GSD refused the close: its session ended, the record holds
+    const readyAt = h.at();
+    writeLaneStatus(h.root, '1', 'ready', { at: readyAt });
+    h.agentOf('1').state = 'done';
+    h.mergeStates['1'] = { state: 'needs-owner', readyAt, reason: HELD, mergeSha: 'b'.repeat(40), ...(legacy ? {} : { afterMerge: true }) };
+    h.advance(1);
+    s = await tick(s, h.ctx);
+    assert.deepEqual(h.merges, [], 'a held merge is not asked again at every check');
+    // turbo-run resume 1 (F5): its ready record goes, its lane is armed
+    requestResume(h.root, '1');
+    for (let i = 0; i < 3 + h.ctx.config.max_restarts_without_progress * 2; i++) {
+      h.advance(1);
+      s = await tick(s, h.ctx);
+    }
+    assert.deepEqual(h.merges, ['1 again'], 'one redo per resume');
+    assert.deepEqual(h.launched.map((l) => l.id), ['s1', 's2'], 'lane 1 is never relaunched');
+    assert.deepEqual([s.lanes['1'].halted, s.lanes['1'].forceRelaunch, s.lanes['1'].restarts, s.halted], [undefined, undefined, 0, false]);
+    assert.equal(s.lanes['2'].sessionId, 's2');
+    const told = h.notes.filter((x) => x.key === 'mergeCloseWaits');
+    assert.deepEqual(told.map((x) => x.vars), [{ phase: '1', action: ACTION }]);
+    assert.equal(msg('en', 'mergeCloseWaits', told[0].vars).body, `GSD does not mark phase 1 complete yet: ${ACTION} Fix it in the main branch, then run: /turbo-autonomous resume 1. The other phases go on.`);
+    assert.ok(h.logs.includes(`phase 1: the merge is in main and waits for the owner: ${redo.reason}`), h.logs.join('\n'));
+    assert.deepEqual(h.notes.filter((x) => x.key === 'laneStopped' || x.key === 'laneHalted'), []);
+    // the owner fixed it on main and resumes again: the redo merges; the follow-up releases the slot
+    redo = { outcome: 'merged', sha: 'c'.repeat(40) };
+    requestResume(h.root, '1');
+    h.advance(1);
+    s = await tick(s, h.ctx);
+    h.mergeStates['1'] = { state: 'merged' };
+    h.phases[0].complete = true;
+    h.advance(1);
+    s = await tick(s, h.ctx);
+    assert.equal(s.lanes['1'], undefined);
+    assert.deepEqual(h.released, [[1, 'merged']]);
+    assert.deepEqual(h.launched.map((l) => l.id), ['s1', 's2']);
+  });
+}
+
+test('after the redo merged, a lane last launched after its ready record (relaunched before the hold) waits for push and CI: no relaunch', async () => {
+  const h = lanesHarness({
+    phases: [P('1')],
+    merge: (lane, hh, opts) => {
+      if (!opts?.again) return { outcome: 'wait', reason: 'handled already' };
+      // the real redo writes the ready record back as it was (its first time) and records the merge
+      writeLaneStatus(hh.root, '1', 'ready', { at: hh.readyAt });
+      hh.mergeStates['1'] = { state: 'merged', readyAt: hh.readyAt };
+      return { outcome: 'merged', sha: 'c'.repeat(40) };
+    },
+    followUp: (lane, hh) => hh.ci ?? { outcome: 'wait', reason: 'CI pending' },
+  });
+  let s = await tick(freshLanes(), h.ctx);
+  // the ready record is older than the lane's last launch: 0.11.3 relaunched it before it halted
+  h.readyAt = new Date(Date.parse(h.at()) - 60000).toISOString();
+  h.agentOf('1').state = 'done';
+  h.mergeStates['1'] = { state: 'needs-owner', readyAt: h.readyAt, reason: HELD };
+  requestResume(h.root, '1');
+  for (let i = 0; i < 3 + h.ctx.config.max_restarts_without_progress * 2; i++) {
+    h.advance(1);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual(h.merges, ['1 again']);
+  assert.deepEqual(h.launched.map((l) => l.id), ['s1'], 'never relaunched while push and CI run');
+  assert.deepEqual([s.lanes['1'].halted, s.halted], [undefined, false]);
+  h.ci = { outcome: 'released' };
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.released, [[1, 'merged']]);
+});
+
+test('a held merge still merging (a redo a crash cut short, its resume request taken) is redone without a new resume', async () => {
+  const h = lanesHarness({
+    phases: [P('1')],
+    merge: (lane, hh, opts) => {
+      if (!opts?.again) return { outcome: 'wait', reason: 'w' };
+      hh.mergeStates['1'] = { ...hh.mergeStates['1'], state: 'needs-owner' };
+      return { outcome: 'needs-owner', reason: 'phase 1 is merged into main, but GSD does not complete it yet: x; the merge stays', action: 'Gaps found.' };
+    },
+  });
+  let s = await tick(freshLanes(), h.ctx);
+  h.agentOf('1').state = 'done';
+  h.mergeStates['1'] = { state: 'merging', readyAt: h.at(), afterMerge: true };
+  for (let i = 0; i < 4; i++) {
+    h.advance(1);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual(h.merges, ['1 again']);
+  assert.deepEqual(h.launched.map((l) => l.id), ['s1']);
+  assert.equal(h.notes.filter((x) => x.key === 'mergeCloseWaits').length, 1);
+});
+
+test('a held merge whose redo finds the lane\'s head no longer in main relaunches the lane as before; a new ready record merges as usual', async () => {
+  const h = lanesHarness({ phases: [P('1')], merge: (lane, hh, opts) => (opts?.again ? { outcome: 'relaunch', reason: 'the lane\'s head is not in main' } : { outcome: 'wait', reason: 'w' }) });
+  let s = await tick(freshLanes(), h.ctx);
+  const readyAt = h.at();
+  writeLaneStatus(h.root, '1', 'ready', { at: readyAt });
+  h.agentOf('1').state = 'done';
+  h.mergeStates['1'] = { state: 'needs-owner', readyAt, reason: HELD, afterMerge: true };
+  requestResume(h.root, '1');
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.merges, ['1 again']);
+  assert.deepEqual(h.launched.map((l) => l.id), ['s1', 's2'], 'relaunched');
+  // a lane (the owner's attended sitting) that reports a new ready record is merged as usual, the hold aside
+  h.mergeStates['1'] = { state: 'needs-owner', readyAt, reason: HELD, afterMerge: true };
+  h.agentOf('1').state = 'done';
+  h.advance(1);
+  writeLaneStatus(h.root, '1', 'ready', { at: h.at() });
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.merges, ['1 again', '1']);
 });

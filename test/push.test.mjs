@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { createGit, scanRange, scanFingerprint, allowFile, requestPush, requestFile, recordFile, pushTick, describeRecord } from '../lib/push.mjs';
+import { createGit, scanRange, scanFingerprint, allowFile, readAllowed, requestPush, requestFile, recordFile, pushTick, describeRecord } from '../lib/push.mjs';
 import { DEFAULTS, pushSettings } from '../lib/config.mjs';
 import { readJson, writeJsonAtomic } from '../lib/fsx.mjs';
 import { readInbox, inboxFile } from '../lib/inbox.mjs';
@@ -512,6 +512,23 @@ test('#22: a refused request the owner then pushes by hand is already pushed at 
   calls.length = 0;
   await pushTick(ctx, later(4.5));
   assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, readJson(recordFile(r.root, '3')).sha, count('fetch')], ['pushed', sha2, 0]);
+});
+
+// review of 0.11.7: a refusal recorded before the update (a .env template, #20) was only checked for a hand push, never
+// scanned again under the new rules, so its lane stayed held on a refusal they would not make
+test('a refusal recorded under older scan rules is scanned again: a range only they refused is pushed', async () => {
+  const r = pushRepo();
+  const { ctx, notes, logs } = supervisorCtx(r);
+  const sha = r.commit('.env.example', 'FEATURE_X=false\nAPI_TOKEN=\n');
+  const req = ask(r, ctx.config.push).request;
+  // the refusal an older version recorded: no version of its scan rules; the allow file untouched since
+  writeJsonAtomic(recordFile(r.root, '3'), { requestId: req.id, phase: '3', remote: 'origin', at: NOW.toISOString(), outcome: 'refused', branch: 'main', sha, findings: [{ file: '.env.example', kind: 'forbidden name .env*' }], refusal: '0123abcd', allowable: [], lines: [], allowSeen: readAllowed(r.root).stamp });
+  await pushTick(ctx, later(1));
+  assert.equal(r.remoteHead(), sha);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.requestId, rec.outcome, rec.sha], [req.id, 'pushed', sha]);
+  assert.ok(logs.includes(`push p3: the refusal of ${sha.slice(0, 7)} was made under older scan rules; scanning it again`), logs.join('\n'));
+  assert.deepEqual(notes, []);
 });
 
 test('a failing pre-push hook runs (no --no-verify) and fails the push: recorded, masked, notified; the next request tries again', async () => {

@@ -61,7 +61,7 @@ import { buildLaneDeps, runnerOf, runningBuilds, stopBuild, waitBuildPaused } fr
 import { loadBuildState } from '../lib/build-queue.mjs';
 import { buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
 import { recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
-import { runUpdateCommand, updateNotice } from '../lib/update.mjs';
+import { registerSupervisor, runUpdateCommand, updateNotice } from '../lib/update.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief> [args]';
@@ -742,6 +742,8 @@ async function daemon(root, mode = 'safe', range = null, { planOnly: asked = fal
   const poll = ctx.config.poll_seconds;
   const lock = acquireLock(root, poll);
   if (!lock.ok) { out(`already running${lock.pid ? ` (pid ${lock.pid})` : ''}`); return 0; }
+  // #10: every project's turbo-run update sees this supervisor until it exits (a lost lease and a signal exit too)
+  process.on('exit', registerSupervisor(root, { log: ctx.deps.log }));
   const onSignal = (code) => () => { clearDaemonPid(root, null); releaseLock(root); process.exit(code); };
   process.on('SIGINT', onSignal(130));
   process.on('SIGTERM', onSignal(143));
@@ -755,7 +757,8 @@ async function daemon(root, mode = 'safe', range = null, { planOnly: asked = fal
     const planOnly = asked || Boolean(prev && !prev.finished && prev.planOnly);
     // takeover: the first tick relaunches a lane whose session failed or is gone while no supervisor ran (a reboot or
     // a crash), as a continuation instead of a halt (lib/supervisor.mjs takeOver)
-    const base = { finished: false, halted: false, takeover: true, poll_seconds: poll, ...(range ? { range } : {}), ...(planOnly ? { planOnly: true } : {}) };
+    // runStartedAt (#14): the prep window tells this run's prep records from an earlier run's (lib/prep.mjs)
+    const base = { finished: false, halted: false, takeover: true, poll_seconds: poll, runStartedAt: new Date().toISOString(), ...(range ? { range } : {}), ...(planOnly ? { planOnly: true } : {}) };
     let initial;
     // logon: a start at logon tries again only the lanes a crash stopped (Gap 2)
     if (ctx.lanes === 'slots') initial = { lanesMode: 'slots', lanes: resumableLanes(prev, range, ctx, { logon }), ...base };

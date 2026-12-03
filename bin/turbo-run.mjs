@@ -19,10 +19,10 @@ import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv 
 import { loadPhases, normalizePhaseId, readVersion, versionClass } from '../lib/gsd.mjs';
 import { NOT_READ_AT_START, SESSION_START_HEAD, briefText, capPage, phasesKey, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
-import { heldAfterMerge, mergeState } from '../lib/merge.mjs';
+import { heldAfterMerge, mergeSettled, mergeState } from '../lib/merge.mjs';
 import { doctor } from '../lib/doctor.mjs';
 import { runDaemon, resumableLane, resumableLanes, sweepLeftoverTmp } from '../lib/supervisor.mjs';
-import { comparePhase, inRange, rangeLabel } from '../lib/scheduler.mjs';
+import { comparePhase, inRange, isFinished, rangeLabel } from '../lib/scheduler.mjs';
 import { msg } from '../lib/messages.mjs';
 import { notify } from '../lib/notify.mjs';
 import { PHASE_COMMANDS, VALUE_FLAGS as PHASE_VALUE_FLAGS, runPhaseCommand } from '../lib/cli-phase.mjs';
@@ -478,7 +478,17 @@ async function makeCtx(root, mode = 'safe') {
   };
   if (plugins) {
     Object.assign(ctx.deps, {
-      slots: slotDeps(root, config),
+      // v0.11.5: a phase whose merge is over (lib/merge.mjs mergeSettled) lets its salvage branches leave a slot
+      slots: slotDeps(root, config, {
+        salvageDone: (phase) => mergeSettled(mergeState(root, phase), () => {
+          try {
+            const p = ctx.deps.loadPhases().find((x) => String(x.number) === phase);
+            return Boolean(p) && isFinished(p);
+          } catch {
+            return false;
+          }
+        }),
+      }),
       mergeReady: plugins.mergeReady,
       // reconcile R5: the merge is two calls (mergeReady, then mergeFollowUp); mergeHolds keeps new phase lanes back
       mergeFollowUp: plugins.mergeFollowUp,
@@ -511,7 +521,7 @@ function releaseClosedSlot(root, id) {
   }
 }
 
-function slotDeps(root, config) {
+function slotDeps(root, config, { salvageDone = null } = {}) {
   const trusted = (slot) => trustState(slot.path) === 'trusted';
   return {
     list: () => listSlots(root, config),
@@ -521,6 +531,7 @@ function slotDeps(root, config) {
     prepare: (slot, job) => prepareSlot(root, slot, job, {
       background: (o) => launchInstall({ root, ...o, script: SELF, logFile: path.join(logsDir(root), `install-slot${o.k}.log`) }),
       failedInstall: (shas) => failedInstallFor(slotPaths(root, config), shas),
+      ...(salvageDone ? { salvageDone } : {}),
     }),
     installState: (k) => installState(slotPath(root, config, k)),
     release: (k, outcome) => releaseSlot(root, k, { outcome, config }),

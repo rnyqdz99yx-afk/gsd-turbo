@@ -471,6 +471,16 @@ test('v0.11.5: a lane temp directory still held when its lane ends is tried agai
   assert.equal(tried.slice(before).includes('prep-4'), false);
 });
 
+test('v0.11.5: the bundle of a merged phase\'s salvage branches that a slot prepare made is logged with its path', async () => {
+  const h = lanesHarness({ phases: [P('1', [], true)], jobs: (o, hh) => hh.jobList });
+  h.jobList = [{ kind: 'prep', phase: '42' }];
+  const prepare = h.ctx.deps.slots.prepare;
+  h.ctx.deps.slots.prepare = (slot, job) => ({ ...prepare(slot, job), salvaged: [{ phase: '39.1', bundle: '/run/salvage/p39.1-slot1-20261203T050000Z.bundle', branches: ['turbo-salvage/39.1-08-20261203T010203Z', 'turbo-salvage/39.1-08-20261203T010203Z-2'] }] });
+  const s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['prep-42']);
+  assert.ok(h.logs.includes('slot 1: the salvage branches of phase 39.1, whose merge is over, are kept in /run/salvage/p39.1-slot1-20261203T050000Z.bundle and deleted (turbo-salvage/39.1-08-20261203T010203Z, turbo-salvage/39.1-08-20261203T010203Z-2)'), h.logs.join('\n'));
+});
+
 test('v0.11.5: the daemon start sweeps the lane temp directories no lane uses: kept for the lanes it takes up, the last run recorded and the slots\' jobs', () => {
   const h = lanesHarness({ phases: [P('1')] });
   h.slots[1].job = { kind: 'phase', phase: '7', branch: 'turbo/p7', state: 'active' };

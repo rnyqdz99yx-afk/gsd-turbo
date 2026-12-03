@@ -16,6 +16,7 @@ import { ISOLATED, mainProject, slotFixture } from './helpers/slots.mjs';
 import { prepareSlot, readSlotRecord, setupSlots, slotPath } from '../lib/slots.mjs';
 import { liveSupervisors } from '../lib/update.mjs';
 import { dirKey } from '../lib/paths.mjs';
+import { closeRefused } from '../lib/merge.mjs';
 
 const CLI = path.resolve('bin/turbo-run.mjs');
 // NOT_LANE: turbo's own tests may run inside a turbo lane; a CLI call is the owner's unless a test says otherwise
@@ -1639,6 +1640,35 @@ test('resume N of a phase whose merge waits on the owner after it went into main
   assert.match(r.stdout, /^phase 5 is merged into main and its close waits: the supervisor checks GSD's verification again and completes the phase when it passes; its lane is not relaunched$/m);
   assert.match(r.stdout, new RegExp(`^phase 5: handed to the running supervisor \\(pid ${child.pid}\\): at its next check it clears the phase and redoes the end of its merge; the other lanes keep running$`, 'm'));
   assert.equal(await exited(child, 300), false, 'the supervisor keeps running');
+  // v0.11.5: status says the resume redoes the end of the merge, not that it relaunches the lane
+  assert.match(run(['status'], p.root, env), /^lane 5: [^\n]*\n {2}resume asked: the running supervisor checks GSD's verification again and completes the merge when it passes; the lane is not relaunched$/m);
+});
+
+// v0.11.5: a phase whose merge waits because GSD's phase.complete refused it: status says so in plain words, with the
+// next step, in the owner's language (it said «watch: claude attach …» or «relaunch pending» before)
+for (const lang of ['en', 'ru']) {
+  test(`status (${lang}): a merge held because GSD refused to complete the phase is said in plain words with the next step`, (t) => {
+    const { p, env } = slotsProject(t, { lang });
+    fs.writeFileSync(path.join(runDirOf(p.root), 'p4-merge.json'), JSON.stringify({ v: 1, phase: '4', state: 'needs-owner', afterMerge: true, mergeSha: 'a'.repeat(40), reason: 'phase.complete failed after the merge of phase 4: Gaps found in 04-VERIFICATION.md; the merge stays' }));
+    fs.writeFileSync(path.join(runDirOf(p.root), 'p5-merge.json'), JSON.stringify({ v: 1, phase: '5', state: 'needs-owner', afterMerge: false, reason: 'merging phase 5 into main failed: conflict; nothing was merged' }));
+    const text = run(['status'], p.root, env);
+    const line = lang === 'ru'
+      ? '  влита в основную ветку, но GSD отказался завершить фазу 4: Gaps found in 04-VERIFICATION.md. Исправьте это в основной ветке, затем запустите turbo-run resume 4; остальные фазы идут дальше'
+      : '  merged into the main branch, but GSD refused to complete phase 4: Gaps found in 04-VERIFICATION.md. Fix that in the main branch, then run turbo-run resume 4; the other phases go on';
+    assert.ok(text.split(/\r?\n/).includes(line), text);
+    assert.doesNotMatch(text, /claude attach abc111/, 'not the generic watch line');
+    assert.doesNotMatch(text, /GSD refused to complete phase 5|GSD отказался завершить фазу 5/, 'nothing was merged: not a refused close');
+  });
+}
+
+test('v0.11.5: closeRefused reads GSD\'s words from a merge held after it went into main, and nothing else', () => {
+  const held = (reason, extra = {}) => ({ state: 'needs-owner', afterMerge: true, reason, ...extra });
+  assert.equal(closeRefused(held('phase.complete failed after the merge of phase 4: Gaps found; the merge stays')), 'Gaps found');
+  assert.equal(closeRefused(held('phase 4 is merged into main, but GSD does not complete it yet: its verification is gaps_found (fix the gaps); the merge stays')), 'its verification is gaps_found (fix the gaps)');
+  assert.equal(closeRefused(held('the push request for main after phase 4 failed: x; the merge stays')), null);
+  assert.equal(closeRefused(held('phase.complete failed after the merge of phase 4: x; the merge stays', { afterMerge: false })), null);
+  assert.equal(closeRefused({ ...held('phase.complete failed after the merge of phase 4: x; the merge stays'), state: 'merging' }), null);
+  assert.equal(closeRefused(null), null);
 });
 
 test('review: attend cancels a resume the supervisor has not taken (it would clear the new mark); status without a supervisor says when a resume is taken; a plan-only or halted supervisor is not handed one', async (t) => {

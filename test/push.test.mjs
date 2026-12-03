@@ -202,7 +202,34 @@ test('a signed commit is scanned like any other when log.showSignature is on: it
   ]);
 });
 
-test('scanRange shows merges separately whatever log.diffMerges says, and a header of any diff form starts a new file', () => {
+test('#21: a merge is scanned against its first parent: a file only its other side lacks is no finding; whatever a commit of the range adds still is', () => {
+  const r = pushRepo();
+  const fork = r.sh('rev-parse', 'HEAD');
+  // another phase's work, already on the remote (pushed by hand): a forbidden file and a secret-shaped line
+  r.commit('data/app.db', 'x');
+  r.commit('src/conf.mjs', `export const t = '${GH}';\n`);
+  r.sh('push', '-q', 'origin', 'main');
+  const base = r.sh('rev-parse', 'HEAD');
+  // a prep branch forked before them, merged into main: its second-parent diff lists both, the range adds neither
+  r.sh('checkout', '-q', '-b', 'prep', fork);
+  r.commit('src/prep.mjs', 'export const p = 1;\n');
+  r.sh('checkout', '-q', 'main');
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'prep');
+  const merged = r.sh('rev-parse', 'HEAD');
+  assert.deepEqual(scanRange(r.git, base, merged), []);
+  // a commit on the side branch and a merge that adds a file of its own are still scanned
+  r.sh('checkout', '-q', 'prep');
+  r.commit('src/side.mjs', `export const s = '${GH}';\n`);
+  r.sh('checkout', '-q', 'main');
+  r.sh('merge', '-q', '--no-ff', '--no-commit', 'prep');
+  fs.writeFileSync(path.join(r.root, 'run.log'), 'x\n');
+  r.sh('add', '-A');
+  r.sh('commit', '-q', '--no-edit');
+  const evil = r.sh('rev-parse', 'HEAD');
+  assert.deepEqual(scanRange(r.git, merged, evil), [{ file: 'run.log', kind: 'forbidden name *.log' }, { file: 'src/side.mjs', kind: 'github token' }]);
+});
+
+test('scanRange shows merges against their first parent whatever log.diffMerges says, and a header of any diff form starts a new file', () => {
   // a combined-diff header (log.diffMerges=combined) after another file's hunk
   const patch = [
     'diff --git a/x.mjs b/x.mjs',
@@ -222,7 +249,7 @@ test('scanRange shows merges separately whatever log.diffMerges says, and a head
   };
   assert.deepEqual(scanRange(git, 'b', 'h'), [{ file: 'y.mjs', kind: 'github token' }]);
   for (const a of calls.filter((c) => c.includes('-p') || c.includes('--name-only'))) {
-    assert.ok(a.includes('--diff-merges=separate') && !a.includes('-m'), a.join(' '));
+    assert.ok(a.includes('--diff-merges=first-parent') && !a.includes('-m'), a.join(' '));
   }
   assert.ok(calls.find((c) => c.includes('-p')).includes('--text'));
 });
@@ -230,9 +257,9 @@ test('scanRange shows merges separately whatever log.diffMerges says, and a head
 test('a git older than 2.31 fails the scan with its version and the version the scan needs', () => {
   const git = (args) => {
     if (args[0] === 'version') return 'git version 2.30.2\n';
-    throw Object.assign(new Error('fatal: unrecognized argument: --diff-merges=separate'), { status: 128 });
+    throw Object.assign(new Error('fatal: unrecognized argument: --diff-merges=first-parent'), { status: 128 });
   };
-  assert.throws(() => scanRange(git, 'b', 'h'), (e) => e.message === "git version 2.30.2: turbo's push scan needs git 2.31 or newer (--diff-merges); fatal: unrecognized argument: --diff-merges=separate");
+  assert.throws(() => scanRange(git, 'b', 'h'), (e) => e.message === "git version 2.30.2: turbo's push scan needs git 2.31 or newer (--diff-merges); fatal: unrecognized argument: --diff-merges=first-parent");
 });
 
 test('scanRange refuses a file name it cannot read as UTF-8 instead of skipping it', () => {

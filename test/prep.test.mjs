@@ -42,13 +42,30 @@ test('prep first: every unfinished phase of the range without CONTEXT.md, in pha
   assert.deepEqual(pendingJobs(ctx(root, { config: { ...SLOTS, max_prep: 0 } }), MORE), []);
 });
 
-test('a failed or prepped prep is not queued again; checkout mode and safe mode queue nothing', () => {
+test('a prepped prep or one that failed in this run is not queued again; checkout mode and safe mode queue nothing', () => {
   const root = project({ context: ['2'] });
   writeJobStatus(root, { kind: 'prep', phase: '3' }, 'failed', { reason: 'x' });
   writeJobStatus(root, { kind: 'prep', phase: '4' }, 'prepped');
-  assert.deepEqual(pendingJobs(ctx(root), MORE), [{ kind: 'prep', phase: '5' }]);
+  // this run's failure (supervisor.json jobsFailed) holds it back; the record alone may be an earlier run's (defect e)
+  assert.deepEqual(pendingJobs(ctx(root, { failed: ['prep-3'] }), MORE), [{ kind: 'prep', phase: '5' }]);
   assert.deepEqual(pendingJobs(ctx(root, { config: { lanes: { mode: 'checkout' } } }), MORE), []);
   assert.deepEqual(pendingJobs(ctx(root, { mode: 'safe' }), MORE), []);
+});
+
+test('defect e: a prep that failed in an earlier supervisor run is queued once more in a new run, never again in the same run', () => {
+  const root = project({ context: ['2'] });
+  const cfg = { lanes: { mode: 'slots' }, max_lanes: 3 };
+  const at = (over) => pendingJobs({ root, config: cfg, lanes: {}, range: null, mode: 'full', ...over }, MORE);
+  // the first try failed for a reason that later stopped holding (the phase existed only as uncommitted ROADMAP edits);
+  // the owner's commit leaves the ROADMAP text on disk as it was, so only a new run lets it try again
+  writeJobStatus(root, { kind: 'prep', phase: '3' }, 'failed', { reason: 'phase 3 is not in the committed ROADMAP' });
+  assert.deepEqual(at({}), [{ kind: 'prep', phase: '3' }], 'a new run: the earlier failure does not block');
+  // it fails again in this run: supervisor.json jobsFailed keeps it out until the next start; the window moves on
+  assert.deepEqual(at({ failed: ['prep-3'] }), [{ kind: 'prep', phase: '4' }]);
+  assert.deepEqual(at({ failed: ['prep-3', 'prep-4', 'prep-5'] }), []);
+  // a prepped record still holds: the prep's work is merged or on its way
+  writeJobStatus(root, { kind: 'prep', phase: '3' }, 'prepped');
+  assert.deepEqual(at({}), [{ kind: 'prep', phase: '4' }]);
 });
 
 test('#14: the prep window counts only phases that can be prepped: CONTEXT.md, a prepped record or a failure in this run takes no seat; a running prep keeps its seat', () => {

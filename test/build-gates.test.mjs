@@ -4,11 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildRig, claudeHome, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { adoptRound, openBuild, resultWith, runStep, setStep, whoAnswered } from '../lib/build.mjs';
+import { adoptRound, openBuild, resultWith, runStep, setStep, whoAnswered, withOverrides } from '../lib/build.mjs';
 import { needsSecurity, readPhaseInfo } from '../lib/phase-signals.mjs';
-import { readQuestions } from '../lib/questions.mjs';
+import { liveAnswer, readAnswers, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { runDir } from '../lib/paths.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -146,6 +147,29 @@ test('review: one fixer pass, then a review of the fix diff only', async (t) => 
   assert.ok(second.stdin.includes('1. WR-01 (warning, the fixer did not fix it): no trim'), second.stdin);
   assert.equal(r.ctx.state.steps.review.rounds, 1);
   assert.ok(fs.readdirSync(path.join(runDir(r.root), 'build-p5')).some((n) => /^tests-retest-\d+\.log$/.test(n)), 'a plain test-changed ran after the fixer');
+});
+
+// v0.11.8 (the merge path's run alone, for the retest after the fixes too): a test red in its first run only, the
+// phase base green
+test('v0.11.8: a retest after the review fixes red only on tests that pass when run again alone counts green: no card', async (t) => {
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const flaky = `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('a', () => {\n  if (!fs.existsSync(${JSON.stringify(flag)})) {\n    fs.writeFileSync(${JSON.stringify(flag)}, '');\n    assert.fail('timed out under load');\n  }\n});\n`;
+  const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hello, ${n ?? "you"}`;\n' }, message: 'fix(05): CR-01 null check', result: 'CR-01 — fixed abc1234' };
+  const r = await gatesRig(t, {
+    script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [fix] },
+    deps: { baseTests: async () => ({ green: true, code: 0, log: null, tests: [], whole: null, leftover: null }) },
+    setup: (x) => {
+      x.write('test/a.test.js', flaky);
+      x.commit('test: a');
+    },
+  });
+  assert.equal(await runStep(r.ctx, 'review'), 'done');
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  assert.equal(fixers(r).length, 1);
+  const [f] = r.ctx.state.flakes;
+  assert.deepEqual([f.after, f.run, f.step, f.tests], [null, 'retest', 'review', ['test/a.test.js > a']]);
+  assert.match(f.log, /tests-retest-\d+\.log$/);
+  assert.ok(r.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone (test/a.test.js > a): that red was not the code's, the retest counts green")), r.lines.join('\n'));
 });
 
 test('review: a second round only for a new critical', async (t) => {
@@ -541,4 +565,94 @@ test('a Go on from the owner\'s assistant is on record as such: the card names t
   assert.equal(whoAnswered(null), 'on its card');
   // the owner's alone stay the owner's: an assistant's answer parks no phase
   assert.throws(() => answerQuestion({ root: r.root, phase: '5', id: 'nope', option: 1, by: 'robot', laneRunning: true }), /unknown channel robot/);
+});
+
+// v0.11.8 (live run 2026-12-04): the verifier called its one failed truth intentional and printed GSD's override; gap
+// round 1's slicer asked the owner, who chose «accept as is» in Telegram, and nothing wrote the override: the next
+// verification listed the same gap (overrides_applied: 0) and a card recommended one more round
+const GAP_TRUTH = "The greeting speaks the visitor's language";
+const gapReport = { path: `${REL}/05-VERIFICATION.md`, text: `---\nphase: 05-demo\nstatus: gaps_found\nscore: 1/2 must-haves verified\ngaps:\n  - truth: "${GAP_TRUTH}"\n    status: failed\n    reason: "English only"\n---\n\n# Verification\n\n**This looks intentional.**\n` };
+const ACCEPT_ASK = 'One gap is a choice.\n## OWNER QUESTION\nQuestion: The check says the greeting is in English only, as decided. Accept that as it is?\nContext: The greeting is English only on purpose; nothing else is missing.\nGaps: 1\nOptions:\n1. Accept as is — your consent is written into the check in your name, no new work (recommended) (accepts)\n2. Rework — add the other languages';
+async function acceptRig(t) {
+  const r = await gatesRig(t, {
+    script: { verifications: [gapReport, gapReport], results: ['report written', ACCEPT_ASK, 'no slices: the owner accepts the gap'] },
+    setup: (x) => {
+      x.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js'], reqs: ['DEMO-01', 'DEMO-02'] }));
+      x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+      x.commit('docs: plan and summary');
+    },
+  });
+  adoptRound(r.ctx, { round: 0 });
+  for (const s of ['slice', 'build', 'review']) setStep(r.ctx.state, s, { state: 'done' });
+  // rounds left after the first: an accepted gap must not start one more by itself
+  r.ctx.config.gap_rounds = 2;
+  r.ctx.save();
+  return r;
+}
+const slicers = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the slicer'));
+
+test('verify: the owner\'s accept on a gap round\'s card is written into the report as GSD\'s override and committed; the gap then asks no round more (v0.11.8)', async (t) => {
+  const r = await acceptRig(t);
+  const { ctx } = r;
+  const refused = [];
+  every(t, () => {
+    const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+    if (!q) return false;
+    const k = q.options.findIndex((o) => o.label === 'Accept as is') + 1;
+    // an agent's answer accepts no deviation: refused before anything is recorded
+    try {
+      answerQuestion({ root: r.root, phase: '5', id: q.id, option: k, by: 'agent', laneRunning: true });
+    } catch (err) {
+      refused.push(err.message);
+    }
+    answerQuestion({ root: r.root, phase: '5', id: q.id, option: k, by: 'telegram', laneRunning: true });
+    return true;
+  });
+  assert.equal(await runStep(ctx, 'verify'), 'gap');
+  assert.match(refused[0] ?? '', /accepting these gaps as they are is the owner's own decision/);
+  const slicer = slicers(r)[0].stdin;
+  assert.ok(slicer.includes('ask with "Gaps: <its numbers in the report\'s gaps list>" after Context and "(accepts)" ending the accepting option.'), slicer);
+  const at = liveAnswer(readAnswers(r.root, '5'), 'ask-1').at;
+  const report = fs.readFileSync(path.join(r.root, ...gapReport.path.split('/')), 'utf8');
+  assert.ok(report.includes(`reason: "English only"\noverrides:\n  - must_have: "${GAP_TRUTH}"\n    reason: "The greeting is English only on purpose; nothing else is missing."\n    accepted_by: "owner (telegram, ask-1)"\n    accepted_at: "${at}"\n---\n`), report);
+  assert.equal(r.git('status', '--porcelain', '--', gapReport.path), '', 'the override is committed');
+  assert.equal(r.git('log', '-1', '--format=%s'), 'docs(phase-5): the owner accepts 1 verification gap as it is (ask-1)');
+  assert.deepEqual(ctx.state.gapOverrides, [{ truth: GAP_TRUTH, card: 'ask-1', by: 'telegram', at }]);
+  assert.ok(r.lines.some((l) => l.endsWith(`build: ask-1: the owner accepts 1 verification gap as it is (by telegram): written into ${gapReport.path} as GSD's override`)), r.lines.join('\n'));
+
+  // the verifier still lists the gap (it did not honour the override): no round more by itself, and the card
+  // recommends Go on, never another round that would ask the owner the same
+  for (const s of ['build', 'review']) setStep(ctx.state, s, { state: 'done' });
+  const seen = answerCard(t, r.root, 'Go on');
+  assert.equal(await runStep(ctx, 'verify'), 'done');
+  assert.equal(slicers(r).length, 1, 'no second gap round');
+  assert.deepEqual(seen[0].options.map((o) => [o.label, o.recommended]), [['Go on', true], ['Try again', false], ['Stop here', false]]);
+  assert.match(seen[0].question, /still lists only gaps you already accepted as they are/);
+  assert.match(seen[0].context, /You already accepted them as they are/);
+  assert.equal(ctx.state.steps.verify.accepted, seen[0].id);
+});
+
+test('verify: an accept on a gap round\'s card that is not the owner\'s own writes nothing into the report (v0.11.8)', async (t) => {
+  const r = await acceptRig(t);
+  every(t, () => {
+    const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+    if (!q) return false;
+    answerQuestion({ root: r.root, phase: '5', id: q.id, option: q.options.findIndex((o) => o.label === 'Accept as is') + 1, by: 'auto', laneRunning: true });
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'verify'), 'gap');
+  assert.equal(fs.readFileSync(path.join(r.root, ...gapReport.path.split('/')), 'utf8'), gapReport.text);
+  assert.equal(r.ctx.state.gapOverrides, undefined);
+  assert.ok(r.lines.some((l) => l.endsWith('build: ask-1 accepts verification gaps by turbo itself: that accepts nothing, only the owner\'s own answer does')), r.lines.join('\n'));
+});
+
+test('withOverrides: GSD\'s overrides under the report\'s own key or a new one; one per must_have; line ends kept (v0.11.8)', () => {
+  const e = (must_have) => ({ must_have, reason: 'on "purpose"', accepted_by: 'owner (pane, ask-2)', accepted_at: '2026-12-04T10:00:00.000Z' });
+  const lines = (m, ind = '  ') => [`${ind}- must_have: "${m}"`, `${ind}  reason: "on \\"purpose\\""`, `${ind}  accepted_by: "owner (pane, ask-2)"`, `${ind}  accepted_at: "2026-12-04T10:00:00.000Z"`];
+  const own = ['---', 'status: gaps_found', 'overrides:', '- must_have: \'Old one\'', '  reason: r', '', 'gaps:', '  - truth: x', '---', '# V'].join('\n');
+  assert.equal(withOverrides(own, [e('old  ONE'), e('New one')]), ['---', 'status: gaps_found', 'overrides:', '- must_have: \'Old one\'', '  reason: r', ...lines('New one', ''), '', 'gaps:', '  - truth: x', '---', '# V'].join('\n'));
+  assert.equal(withOverrides('---\r\noverrides: []\r\nstatus: x\r\n---\r\n', [e('a')]), ['---', 'overrides:', ...lines('a'), 'status: x', '---', ''].join('\r\n'));
+  assert.equal(withOverrides('---\nstatus: x\n---\n', [e('a'), e('a')]), ['---', 'status: x', 'overrides:', ...lines('a'), '---', ''].join('\n'));
+  assert.equal(withOverrides('---\noverrides: [{ must_have: a }]\n---\n', [e('b')]), null);
+  assert.equal(withOverrides('# no frontmatter\n', [e('b')]), null);
 });

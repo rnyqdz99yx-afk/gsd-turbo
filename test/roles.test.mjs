@@ -162,6 +162,13 @@ test('slicer prompt: open questions without research, the security signal, a gap
   assert.ok(gap.includes(`## Gap round\n.planning/phases/05-${SLUG}/05-VERIFICATION.md is the verification report; its gaps are why you run again.`), gap);
   assert.ok(gap.includes('gap_closure: true, numbered from 03'));
   assert.ok(gap.includes(`Write .planning/phases/05-${SLUG}/05-NN-PLAN.md, NN two digits from 03 up:`));
+  assert.ok(!gap.includes('(accepts)'), 'a report that cannot be read lists no gaps');
+  // v0.11.8: the report's gaps by number, and how a gap that needs only the owner's acceptance is asked
+  const report = path.join(phaseDir(ctx.root), '05-VERIFICATION.md');
+  fs.writeFileSync(report, '---\nstatus: gaps_found\ngaps:\n  - truth: "The greeting speaks the visitor\'s language"\n    status: failed\n    reason: "English only"\n  - truth: Cards reach Telegram\n    status: partial\n---\n\n# Verification\n');
+  const listed = rolePrompt('slicer', { ...ctx, findingsPath: report });
+  assert.ok(listed.includes("The report's gaps, by number: 1. The greeting speaks the visitor's language; 2. Cards reach Telegram."), listed);
+  assert.ok(listed.includes('add the line "Gaps: <their numbers>" right after Context') && listed.includes('end the option that accepts them as they are with "(accepts)"'), listed);
 
   const none = rolePrompt('slicer', slicerCtx({ info: { ...INFO6, requirements: [], successCriteria: [], goal: '' } }));
   assert.ok(none.includes('Requirements (each id goes into the requirements of at least one slice):\n- none mapped to this phase\n'), none);

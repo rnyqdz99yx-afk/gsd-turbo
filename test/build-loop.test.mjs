@@ -830,38 +830,61 @@ test('a test red at the phase base makes no merge red: no fixer, every slice mer
 // v0.11.7 (live run 2026-12-03: the base run's checkout had no whole dependencies that minute; its one red test, on
 // «Cannot find module» of a bare package, stayed excused for the whole phase): a base run with a fault of the machine is
 // no base. A guard test that needs a package nobody installed, in every run.
-const MISSING = { 'test/old.test.js': "const test = require('node:test');\ntest('old guard', () => { require('no-such-package-q7'); });\n" };
+const MISSING = { 'test/guard.test.js': "const test = require('node:test');\ntest('old guard', () => { require('no-such-package-q7'); });\n" };
 
-test('v0.11.7: a phase base faulty twice on a machine fault keeps no list: its red test counts as the phase\'s, with a card that names the fault', async (t) => {
+// review of 0.11.7: a test that always fails on a machine fault in two base runs once made the whole base unknown, and
+// every other test red before the phase then counted as the phase's own
+test('v0.11.7: a phase base faulty twice with the same red tests keeps them as its red, the others too: no fixer, no card', async (t) => {
   const r = await loopRig(t, {
     plans: { '05-01': plan('05-01', 'a') },
     slices: { '05-01': { files: files('a') } },
     script: { fixes: [{ files: {}, result: 'nothing to change' }] },
     before: (x) => {
-      for (const [f, text] of Object.entries(MISSING)) x.write(f, text);
-      x.commit('test: a guard that needs a package');
+      for (const [f, text] of Object.entries({ ...MISSING, ...OLD_RED })) x.write(f, text);
+      x.commit('test: a guard that needs a package, and a test red before the phase');
     },
   });
-  let card = null;
-  every(t, () => {
-    const q = openCard(r.root);
-    if (!q) return false;
-    card = q;
-    answer(r.root, q.id, 2); // Stop here
-    return true;
-  });
-  assert.equal(await runStep(r.ctx, 'build'), 'stopped');
+  every(t, () => Boolean(openCard(r.root)) && (answer(r.root, openCard(r.root).id, 2), true)); // a card: Stop here
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
   const base = r.ctx.state.baseRed;
-  assert.deepEqual([base.known, base.tests], [false, []]);
-  assert.equal(base.why, "a fault of this machine in both runs: a dependency is not installed (Cannot find module 'no-such-package-q7')");
+  assert.deepEqual([base.known, base.fault, base.tests], [true, undefined, ['old guard', 'old is red', 'test/guard.test.js > old guard', 'test/old.test.js > old is red']]);
+  assert.equal(base.sign, "a dependency is not installed (Cannot find module 'no-such-package-q7')");
   const log = read(r, '.planning/turbo/logs/supervisor.log');
   assert.match(log, /the tests at the phase base failed on a fault of this machine \(a dependency is not installed: Cannot find module 'no-such-package-q7'\): that run is no base; the dependencies are made ready and the base runs once more/);
-  assert.match(log, /the tests at the phase base failed on a fault of this machine again \(.*\): no list of tests red before this phase is kept, so every red test of this phase counts as its own/);
+  assert.match(log, /the tests at the phase base failed on a fault of this machine again \(.*\), with the same red tests: they are kept as red before this phase \(the base carries that fault\)/);
   assert.equal((log.match(/the tests at the phase base [0-9a-f]{7} run once/g) ?? []).length, 1);
-  // the guard is no excused red: the fixer, then the card that names the fault
+  // both red tests were red before the phase: the merge counts green
+  assert.equal(fixerActs(r), 0);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  assert.deepEqual([r.ctx.state.slices['05-01'].state, r.ctx.state.slices['05-01'].tests], ['merged', 'green']);
+});
+
+test('v0.11.7: a phase base faulty twice with other red tests each time keeps no list yet; the next red run takes the base again', async (t) => {
+  const counter = path.join(tmpDir('base-differ'), 'count').replace(/\\/g, '/');
+  // in the base's worktree only: run 1 two red guards on «Cannot find module», run 2 one, then none
+  const guard = `const test = require('node:test');\nconst fs = require('node:fs');\nconst f = ${JSON.stringify(counter)};\nlet n = 0;\nif (__dirname.includes('base-p')) {\n  n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;\n  fs.writeFileSync(f, String(n));\n}\ntest('guard one', () => { if (n === 1 || n === 2) require('no-such-package-q7'); });\ntest('guard two', () => { if (n === 1) require('no-such-package-q7'); });\n`;
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    config: { build: { flake_rerun: false } },
+    slices: { '05-01': { files: files('a') } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+    before: (x) => {
+      for (const [f, text] of Object.entries({ 'test/guard.test.js': guard, ...OLD_RED })) x.write(f, text);
+      x.commit('test: guards, and a test red before the phase');
+    },
+  });
+  every(t, () => Boolean(openCard(r.root)) && (answer(r.root, openCard(r.root).id, 2), true)); // a card: Stop here
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(fs.readFileSync(counter, 'utf8'), '3', 'two faulty base runs, then the base taken again at the retest');
+  const log = read(r, '.planning/turbo/logs/supervisor.log');
+  assert.match(log, /the tests at the phase base failed on a fault of this machine again \(.*\), with other red tests than the run before: no list of tests red before this phase is kept yet, so this red run counts every red test as the phase's; the next red run takes the base again/);
+  assert.equal((log.match(/the tests at the phase base [0-9a-f]{7} run once/g) ?? []).length, 2);
+  // the merge's red could not be told from the base: one fixer; at the retest the base is known and the old red excused
   assert.equal(fixerActs(r), 1);
-  assert.match(card.question, /the tests stay red after one fix/);
-  assert.match(card.context, /It looks like a fault of this machine, not of the code \(a dependency is not installed\)/);
+  const base = r.ctx.state.baseRed;
+  assert.deepEqual([base.known, base.fault, base.tests], [true, undefined, ['old is red', 'test/old.test.js > old is red']]);
+  assert.match(log, /the retest is green but for tests red at the phase base already \(test\/old\.test\.js > old is red\)/);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
 });
 
 test('v0.11.7: a phase base faulty once runs again and is taken from the second run; a base red that passes alone is not kept', async (t) => {

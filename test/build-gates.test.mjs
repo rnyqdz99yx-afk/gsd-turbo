@@ -9,6 +9,7 @@ import { needsSecurity, readPhaseInfo } from '../lib/phase-signals.mjs';
 import { liveAnswer, readAnswers, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { runDir } from '../lib/paths.mjs';
+import { readLaneStatus } from '../lib/run-status.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
 const H = claudeHome();
@@ -631,6 +632,53 @@ test('verify: the owner\'s accept on a gap round\'s card is written into the rep
   assert.match(seen[0].context, /You already accepted them as they are/);
   assert.equal(ctx.state.steps.verify.accepted, seen[0].id);
 });
+
+// review of 0.11.7 (reproduced on the fake build): the owner accepted the gap on the slicer's card, the verifier still
+// listed it, the verify card recommended Go on and the assistant answered so (--by agent), as recommended; the close then
+// took that Go on for an unsigned one and asked the owner the same again (gap round 2's slicer, or with gap_rounds 1 the
+// unsigned card). Gaps the owner's overrides cover are signed: the close completes the phase.
+for (const rounds of [2, 1]) {
+  test(`close: gaps the owner accepted on a gap round's card are signed after the assistant's Go on at the verify card; no round, no card (gap_rounds ${rounds}, review of 0.11.7)`, async (t) => {
+    const r = await gatesRig(t, {
+      script: { verifications: [gapReport, gapReport, gapReport], results: ['report written', ACCEPT_ASK, 'no slices: the owner accepts the gap', 'report written', ACCEPT_ASK, 'no slices again'] },
+      setup: (x) => {
+        x.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js'], reqs: ['DEMO-01', 'DEMO-02'] }));
+        x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+        x.commit('docs: plan and summary');
+      },
+    });
+    const { ctx } = r;
+    adoptRound(ctx, { round: 0 });
+    for (const s of ['slice', 'build', 'review']) setStep(ctx.state, s, { state: 'done' });
+    ctx.config.gap_rounds = rounds;
+    ctx.save();
+    // every card answered so the run ends: Accept as is by the owner (Telegram), the verify card's Go on by the
+    // assistant, any other card Stop here
+    const seen = [];
+    every(t, () => {
+      const q = readQuestions(r.root, '5').find((x) => x.state === 'open' && !seen.some((y) => y.id === x.id));
+      if (!q) return false;
+      const k = (label) => q.options.findIndex((o) => o.label === label) + 1;
+      if (k('Accept as is')) answerQuestion({ root: r.root, phase: '5', id: q.id, option: k('Accept as is'), by: 'telegram', laneRunning: true });
+      else if (/still lists only gaps you already accepted/.test(q.question)) answerQuestion({ root: r.root, phase: '5', id: q.id, option: k('Go on'), by: 'agent', laneRunning: true });
+      else answerQuestion({ root: r.root, phase: '5', id: q.id, option: q.options.length, by: 'pane', laneRunning: true });
+      seen.push(q);
+      return false;
+    });
+    assert.equal(await runStep(ctx, 'verify'), 'gap');
+    for (const s of ['build', 'review']) setStep(ctx.state, s, { state: 'done' });
+    assert.equal(await runStep(ctx, 'verify'), 'done');
+    assert.equal(ctx.state.steps.verify.acceptedBy, 'agent');
+    for (const s of ['security', 'uat', 'tests']) setStep(ctx.state, s, { state: 'done' });
+    ctx.save();
+    assert.equal(await runStep(ctx, 'close'), 'done');
+    assert.equal(slicers(r).length, 1, 'no second gap round');
+    assert.equal(ctx.state.gapRounds, 1);
+    assert.deepEqual(seen.map((q) => q.id), ['ask-1', 'ask-2'], 'no card more');
+    assert.equal(r.lines.some((l) => /signs nothing/.test(l)), false, r.lines.join('\n'));
+    assert.equal(readLaneStatus(r.root, '5').status, 'done');
+  });
+}
 
 test('verify: an accept on a gap round\'s card that is not the owner\'s own writes nothing into the report (v0.11.7)', async (t) => {
   const r = await acceptRig(t);

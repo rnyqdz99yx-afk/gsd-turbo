@@ -281,6 +281,21 @@ test('status without a supervisor prints not running', () => {
   assert.match(run(['status'], root), /not running/i);
 });
 
+// #24: a reader that stops early (status | head, grep -m, a pager quit) closes the pipe; any command then ends
+// quietly with exit 0, never with an EPIPE stack trace
+test('a closed stdout pipe ends a command quietly with exit 0, not an EPIPE stack', async () => {
+  const root = plainProject();
+  for (const args of [['status'], ['context']]) {
+    const child = spawn(process.execPath, [CLI, ...args], { cwd: root, env: NOT_LANE, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    child.stdout.destroy(); // the reader is gone before the command writes its first line
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(code, 0, `${args.join(' ')}: ${stderr}`);
+    assert.doesNotMatch(stderr, /EPIPE|EOF|\bat .+:\d+:\d+/, args.join(' '));
+  }
+});
+
 test('unknown command exits non-zero with usage', () => {
   const root = tmpDir('cli');
   fs.mkdirSync(path.join(root, '.planning'));

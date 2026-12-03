@@ -145,6 +145,9 @@ test('uat: human_needed runs turbo-uat and the uat commands in the skill\'s orde
   const seen = answerNext(t, s.root, '5', 1);
   assert.equal(await runStep(s.ctx, 'uat'), 'done');
   assert.deepEqual([seen[0].held, seen[0].sign, seen[0].signText.length], [true, [2], 1]);
+  // #17: the card has details: the UAT file and what the row is
+  assert.equal(seen[0].details[0], `UAT file: ${REL}/05-UAT.md`);
+  assert.match(seen[0].details[1], /^UAT row 2: (?:class [A-D] (?:recorded by turbo-uat|from the row text)|no class) \(.+\); Accept writes result: pass, source: owner on it \(turbo-run uat sign\), Defer records it as an open follow-up$/);
   assert.ok(s.turbo.args().some((a) => a.join(' ') === `uat sign 5 --answer ${seen[0].id}`));
 
   // a row with an issue starts a gap round with the UAT file as the findings

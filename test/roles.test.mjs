@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROLES, fillTemplate, rolePrompt } from '../lib/roles.mjs';
-import { WINDOW_RULE } from '../lib/lane-prompt.mjs';
+import { WINDOW_RULE, WINDOW_RULE_LINE, laneSystemPrompt } from '../lib/lane-prompt.mjs';
+import { jobSystemPrompt } from '../lib/prep.mjs';
 import { slicePhase, compactPlan, writePlan, DEMO_INFO } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
@@ -109,7 +110,7 @@ test('v0.9.2: builder and fixer are told to build a secret-shaped test value at 
 
 // seen live 2026-12-04: what role sessions started themselves (a research script's headed browser, node.exe consoles
 // started through PowerShell) opened windows on the owner's desktop and took the focus from a full-screen application
-test('every prompt a background session follows carries the no-window rule verbatim: each role, each agent, the lane skills', () => {
+test('every prompt a background session follows carries the no-window rule verbatim: each role, each agent, the lane skills, the lane and job system prompts, each step prompt', async () => {
   for (const n of ['Open no window on the desktop', 'Run browsers headless', '--window-position=-32000,-32000', 'never bring it to the front', 'windowsHide: true', '-WindowStyle Hidden', 'Start-Process -NoNewWindow', 'Never start desktop applications']) assert.ok(WINDOW_RULE.includes(n), n);
   assert.ok(!/["%<>`]/.test(WINDOW_RULE) && !WINDOW_RULE.startsWith('-'), 'a plain argv value');
   assert.deepEqual(Object.keys(CASES).sort(), [...ROLES].sort(), 'every role is checked');
@@ -123,6 +124,24 @@ test('every prompt a background session follows carries the no-window rule verba
   for (const f of [...agents, ...skills]) assert.ok(fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n').includes(WINDOW_RULE), f);
   // subagents never see a skill: the lane skills hand the rule on
   for (const f of skills) assert.ok(fs.readFileSync(f, 'utf8').includes(`${WINDOW_RULE} Subagents do not see this skill: add this rule, from Open no window to desktop applications, unchanged, at the end of every subagent prompt`), f);
+  // the other sessions that can start programs, the rule once in each: a lane's and a prep or markup job's system
+  // prompt (handed on to every subagent) and the build path's step prompts
+  const once = (p, what) => assert.equal(p.split(WINDOW_RULE).length, 2, what);
+  assert.ok(WINDOW_RULE_LINE.includes(`${WINDOW_RULE} Add that rule, unchanged, at the end of every subagent prompt`));
+  assert.ok(!/["%<>`]/.test(WINDOW_RULE_LINE) && !WINDOW_RULE_LINE.startsWith('-'), 'a plain argv value');
+  for (const mode of ['safe', 'full']) {
+    const s = laneSystemPrompt({ phase: '3', turboRun: 'node x', contextPct: 55, autonomy: 'standard', mode });
+    once(s, `lane (${mode})`);
+    assert.ok(s.split('\n').includes(WINDOW_RULE_LINE), `lane (${mode})`);
+  }
+  for (const job of [{ kind: 'prep', phase: '5' }, { kind: 'annotate', phase: null }]) {
+    const s = jobSystemPrompt({ job, turboRun: 'node x', contextPct: 55 });
+    once(s, job.kind);
+    assert.ok(s.split('\n').includes(WINDOW_RULE_LINE), job.kind);
+  }
+  const { stepPrompt } = await import('../lib/build.mjs');
+  const v = { core: 'C:/gsd', phase: '5', name: 'Demo', phaseDir: '.planning/phases/05-demo', padded: '05', section: 'Ship it', reqIds: ['DEMO-01'], reviewPath: '.planning/phases/05-demo/05-REVIEW.md', base: 'abc1234', files: ['src/a.js'], goal: 'Ship it', asvs: 1, blockOn: 'high', lang: 'en' };
+  for (const kind of ['discuss', 'research', 'review', 'verify', 'security', 'uat', 'verify-work', 'integrate']) once(stepPrompt(kind, v), kind);
 });
 
 test('builder prompt carries the rules the spec fixes', () => {

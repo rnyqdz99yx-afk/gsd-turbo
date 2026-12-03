@@ -10,7 +10,7 @@ import { readAnnotateAttempt, readJobStatus, writeAnnotateAttempt, writeJobStatu
 import { roadmapFile, writeLanesFile } from '../lib/lanes-file.mjs';
 import { roadmapDigest } from '../lib/roadmap-lanes.mjs';
 import { ANNOTATE_PHASE, MARKUP_MIN_INDEPENDENT, annotateReason, finishJob, independentCount, jobName, jobPrompts, jobSystemPrompt, jobUserPrompt, pendingJobs } from '../lib/prep.mjs';
-import { tmpRule } from '../lib/lane-prompt.mjs';
+import { WINDOW_RULE_LINE, tmpRule } from '../lib/lane-prompt.mjs';
 
 const MORE = [...PHASES, { number: '5', name: 'Ops', deps: ['4'], complete: false, closed: false }];
 const ROADMAP5 = ROADMAP.replace('## Progress', '### Phase 5: Ops\n**Goal**: Deploy it\n**Depends on**: Phase 4\n\n## Progress');
@@ -257,6 +257,8 @@ test('job prompts: plain argv values that name the skill, the analyst and the jo
   assert.ok(sp.includes('at the end of every subagent prompt'), 'handed to the subagents');
   const sa = jobSystemPrompt({ job: ann, turboRun: t, contextPct: 55 });
   for (const n of [`${t} lane-status annotate annotated`, `only through ${t} annotate apply`]) assert.ok(sa.includes(n), n);
+  // seen live 2026-12-04 (sessions opened windows on the owner's desktop): both jobs, with or without a temp directory
+  for (const p of [sp, sa]) assert.ok(p.split('\n').includes(WINDOW_RULE_LINE), p.slice(0, 60));
   for (const p of [jobUserPrompt(prep), jobUserPrompt(prep, { resume: true }), a, sp, sa]) {
     assert.ok(!/["%]/.test(p), p.slice(0, 60));
     assert.ok(!p.startsWith('-'));

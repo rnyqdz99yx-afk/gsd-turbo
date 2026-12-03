@@ -1284,7 +1284,6 @@ async function main() {
     case 'status': {
       if (!root) die('no .planning directory found');
       if (args.includes('--watch')) {
-        quietOnClosedPipe(process.stdout);
         // the live view without the mod: view's text form, redrawn every view.refresh_seconds until Ctrl+C, in the
         // pane's colours on a terminal (useColor)
         const color = useColor({ isTTY: process.stdout.isTTY });
@@ -1699,4 +1698,7 @@ function crashed(e) {
   die(`${e?.stack || String(e)}${line ? `\n${line}` : ''}`);
 }
 process.on('uncaughtException', crashed);
+// #24: a reader that stops early (status | head, grep -m, a pager quit) closes the pipe; every command then ends
+// quietly with exit 0, as most CLIs do, never with an EPIPE stack
+quietOnClosedPipe(process.stdout);
 main().then((code) => { process.exitCode = code ?? 0; }, crashed);

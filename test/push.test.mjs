@@ -120,6 +120,22 @@ test('scanRange names forbidden files and secret kinds from every commit of the 
   assert.deepEqual(scanRange(r.git, sha, sha), []);
 });
 
+test('#20: a .env template is pushed when its lines are clean; a secret-shaped line in it is refused like any other, by its line', () => {
+  const r = pushRepo();
+  const base = r.sh('rev-parse', 'HEAD');
+  const clean = r.commit('.env.example', 'FEATURE_X=false\nAPI_TOKEN=\n');
+  assert.deepEqual(scanRange(r.git, base, clean), []);
+  const fps = new Map();
+  // joined at run time, so this source holds no assignment the scan would refuse
+  const dirty = r.commit('.env.example', `FEATURE_X=false\n${['API_TOKEN', GH].join('=')}\n`);
+  assert.deepEqual(scanRange(r.git, clean, dirty, { fingerprints: fps }), [{ file: '.env.example', kind: 'credential assignment' }, { file: '.env.example', kind: 'github token' }]);
+  // a secret-rule hit has a fingerprint, so a reviewed false alarm in a template can be allowed with push-allow
+  assert.deepEqual([...fps.values()].map((w) => [w.file, w.line]), [['.env.example', 2], ['.env.example', 2]]);
+  // a real .env next to it stays refused by its name
+  const env = r.commit('.env', 'FEATURE_X=false\n');
+  assert.deepEqual(scanRange(r.git, dirty, env), [{ file: '.env', kind: 'forbidden name .env*' }]);
+});
+
 test('scanRange names the real path behind a C-quoted diff header and behind a name with a space', () => {
   // git quotes a path with ", \ or control characters ("b/…" with octal byte escapes) and ends an unquoted
   // path that holds a space with a tab

@@ -1,12 +1,15 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { adoptRound, envSign, haltQuestion, openBuild, runStep } from '../lib/build.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
+import { adoptRound, envSign, haltQuestion, openBuild, runStep, setStep } from '../lib/build.mjs';
 import { laneQuestion, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
+import { readLaneStatus } from '../lib/run-status.mjs';
 import { preflightWords } from '../lib/lane-env.mjs';
 
 // #26: a test run lanes.preflight stopped (the services the tests need are down) is a fault of this machine on the
@@ -18,20 +21,24 @@ const REL = '.planning/phases/05-demo';
 const WHY = { step: 'check', code: 1, seconds: 1, once: false };
 const LINE = `[turbo-test] ${preflightWords('en', WHY, { log: '/w/app/.planning/turbo/logs/preflight.log' })}`;
 
-// Answers the next open card of phase 5 with option (2: Stop here) and keeps it.
-function answerNext(t, root, option, seen = []) {
+// Answers the next open cards of phase 5 with these options in turn (1: Try again, 2: Stop here) and keeps them;
+// before(i) runs before the i-th answer.
+function answerNext(t, root, options, seen = [], before = () => {}) {
+  const list = [options].flat();
   const timer = setInterval(() => {
     try {
-      const q = readQuestions(root, '5').find((x) => x.state === 'open');
+      const q = readQuestions(root, '5').find((x) => x.state === 'open' && !seen.some((y) => y.id === x.id));
       if (!q) return;
+      before(seen.length);
       seen.push(q);
-      answerQuestion({ root, phase: '5', id: q.id, option, by: 'pane', laneRunning: true });
-      clearInterval(timer);
+      answerQuestion({ root, phase: '5', id: q.id, option: list[seen.length - 1], by: 'pane', laneRunning: true });
+      if (seen.length === list.length) clearInterval(timer);
     } catch { /* again */ }
   }, 15);
   t.after(() => clearInterval(timer));
   return seen;
 }
+const MACHINE_STOP = 'phase 5 build stopped at step %s: this machine is not ready for the tests: the services they need are not running, so no test could run';
 const fixers = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
 
 test('the machine card: the services are down, no test could run; plain words in both languages', () => {
@@ -69,6 +76,7 @@ test('the full test run stopped by the preflight: no fixer, the card names the m
   assert.match(seen[0].question, /this machine is not ready for the tests/);
   assert.match(seen[0].context, /^It looks like a fault of this machine, not of the code/);
   assert.doesNotMatch(seen[0].context, /Red tests|failed as a whole/);
+  assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'tests'), 'the stop says so too');
 });
 
 const hasBash = () => { try { execFileSync('bash', ['-c', 'exit 0'], { stdio: 'ignore', windowsHide: true }); return true; } catch { return false; } };
@@ -94,4 +102,47 @@ test('a merge whose test run the preflight stops: no fixer, the retest runs the 
   const retest = fs.readFileSync(ctx.state.red.retest, 'utf8');
   assert.match(retest, /^\[turbo-test\] preflight failed: this machine is not ready for the tests/m);
   assert.doesNotMatch(retest, /✔|✖|ℹ tests/, 'no test ran');
+  assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'build'));
+});
+
+// A build of one slice 05-01 whose test is red (fix: a fixer that makes it green), with lanes.preflight check.
+async function oneSlice(t, check, { red = false, config = {} } = {}) {
+  const r = await buildRig({
+    project: { config: { lanes: { preflight: { check, timeout_seconds: 1 } }, ...config } },
+    script: {
+      slices: { '05-01': { files: { 'src/a.js': 'module.exports = () => 1;\n', 'test/a.test.js': spec('a', red ? 2 : 1) } } },
+      fixes: [{ files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: 'fix(05): the red test', result: 'fixed' }],
+    },
+  });
+  r.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js', 'test/a.test.js'] }));
+  r.commit('docs: plans');
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => ctx.release());
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  adoptRound(ctx, { round: 0 });
+  return { r, ctx };
+}
+
+test('Try again at the machine card once the services run: a real red then is worked on as any red (one fixer)', { skip: !hasBash() && 'bash not available' }, async (t) => {
+  const flag = path.join(tmpDir('services'), 'up').replace(/\\/g, '/');
+  const { r, ctx } = await oneSlice(t, `test -f "${flag}"`, { red: true });
+  const seen = answerNext(t, r.root, [1], [], () => fs.writeFileSync(flag, 'up'));
+  assert.equal(await runStep(ctx, 'build'), 'done');
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].question, /this machine is not ready for the tests/);
+  assert.equal(fixers(r).length, 1, 'the real red got its fixer');
+  assert.ok(r.lines.some((l) => /the tests ran again after the machine stop and are red/.test(l)), r.lines.join('\n'));
+});
+
+test('the retest after the review fixes stopped by the preflight: Try again tests again, never the fixer again', { skip: !hasBash() && 'bash not available' }, async (t) => {
+  // lean off: inside a lean phase's window a full retest is a skip (lib/test-changed.mjs applyLean)
+  const { r, ctx } = await oneSlice(t, 'exit 1', { config: { lean: { enabled: false } } });
+  setStep(ctx.state, 'review', { phase: 'retest', since: r.git('rev-parse', 'HEAD'), findings: [], fixerResult: '' });
+  ctx.save();
+  const seen = answerNext(t, r.root, [1, 2]);
+  assert.equal(await runStep(ctx, 'review'), 'stopped');
+  assert.equal(seen.length, 2, 'Try again ran the tests again, and the preflight stopped them again');
+  for (const q of seen) assert.match(q.question, /this machine is not ready for the tests/);
+  assert.equal(fixers(r).length, 0);
+  assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'review'));
 });

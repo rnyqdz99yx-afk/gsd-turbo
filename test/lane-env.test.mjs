@@ -8,6 +8,7 @@ import { ISOLATED } from './helpers/slots.mjs';
 import { PREFLIGHT_FAILED, PREFLIGHT_STOP, checkoutPlace, preflightWords, runPreflight, slotEnv, startPreflight, whyWords } from '../lib/lane-env.mjs';
 import { preflight, runTestChanged } from '../lib/test-changed.mjs';
 import { msg } from '../lib/messages.mjs';
+import { dirKey } from '../lib/paths.mjs';
 import { buildBgArgs, laneSettings } from '../lib/claude.mjs';
 import { sessionSettings } from '../lib/headless.mjs';
 import { tick } from '../lib/supervisor.mjs';
@@ -257,18 +258,22 @@ function slotted({ full = 'node --test', preflight: pf } = {}) {
   git(control, 'worktree', 'add', '-q', '-b', 'turbo-build/05-02', own);
   const elsewhere = path.join(tmpDir('elsewhere'), 'wt');
   git(control, 'worktree', 'add', '-q', '-b', 'other', elsewhere);
-  return { control, slots, slot, slice, base, own, elsewhere };
+  const inSlot = path.join(tmpDir('in-slot'), 'wt');
+  git(slot, 'worktree', 'add', '-q', '-b', 'agent', inSlot);
+  return { control, slots, slot, slice, base, own, elsewhere, inSlot };
 }
 
 test('checkoutPlace and slotEnv: a slot is its number, a build worktree b_<name>, the main checkout and others no slot', () => {
   const x = slotted();
-  const at = (dir) => { const p = checkoutPlace(dir); return [path.resolve(p.control) === path.resolve(x.control) ? 'control' : p.control, p.slot]; };
+  const at = (dir) => { const p = checkoutPlace(dir); return [dirKey(p.control) === dirKey(x.control) ? 'control' : p.control, p.slot]; };
   assert.deepEqual(at(x.control), ['control', null]);
   assert.deepEqual(at(x.slot), ['control', '2']);
   assert.deepEqual(at(x.slice), ['control', 'b_05_01']);
   assert.deepEqual(at(x.base), ['control', 'b_base_p5']);
   assert.deepEqual(at(x.own), ['control', 'b_05_02']);
-  assert.equal(checkoutPlace(x.elsewhere).slot, null);
+  // another worktree is the checkout it was made from: the preflight's log stays under the main checkout
+  assert.deepEqual(at(x.elsewhere), ['control', null]);
+  assert.deepEqual(at(x.inSlot), ['control', '2']);
   assert.equal(checkoutPlace(tmpDir('no-git')).slot, null);
   const config = { lanes: { env: ENV } };
   assert.deepEqual(slotEnv(config, x.slot), { slot: '2', env: { TEST_DB: 'app_test_2', FIXED: '1' } });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { comparePhase, nextPhase, relaunchDecision, isFinished, inRange, rangeBlocker, rangeLabel, ANY_AREA, annotationOf, areasOverlap, criticalPath, maskPrefix, pickPhases } from '../lib/scheduler.mjs';
+import { comparePhase, nextPhase, relaunchDecision, isFinished, inRange, rangeBlocker, rangeLabel, ANY_AREA, annotationOf, areaClashes, areasOverlap, criticalPath, maskPrefix, pickPhases } from '../lib/scheduler.mjs';
 
 const P = (number, deps = [], complete = false) => ({ number, deps, complete });
 // checked off in the ROADMAP and fully implemented, but GSD reports it unfinished (verification stale)
@@ -105,18 +105,20 @@ test('areasOverlap (spec §6.3): one static prefix is a prefix of the other by s
   const yes = [
     [['src/**'], ['src/api/x.ts']],
     [['src/api/'], ['src/api']],
-    [['src/a*'], ['src/ab/c.ts']],
+    [['src/a*'], ['src/ab']],
     [['src/a*'], ['src/ab*']],
     [['src'], ['src/x/y.ts']],
     [['**'], ['docs/a.md']],
     [['src\\api\\*.ts'], ['./SRC/Api/user.ts']],
     [['!src/x'], ['lib/y']],
-    [['src/*.ts'], ['src/deep/a.js']],
     [['lib/{a,b}.js'], ['lib/c.js']],
     [['a.md', 'src/**'], ['src/z']],
     [['README.md'], ['readme.md']],
   ];
   const no = [
+    // v0.11.5: * stays within one path segment
+    [['src/*.ts'], ['src/deep/a.js']],
+    [['src/a*'], ['src/ab/c.ts']],
     [['src/a*'], ['src/b/c.ts']],
     [['src/api/**'], ['src/apix/**']],
     [['src/a.ts'], ['src/b.ts']],
@@ -132,6 +134,58 @@ test('areasOverlap (spec §6.3): one static prefix is a prefix of the other by s
     assert.equal(areasOverlap(b, a), false, `${b} / ${a}`);
   }
   assert.equal(areasOverlap(undefined, ['x']), true, 'no list is everything');
+});
+
+// v0.11.5 (seen live 2026-12-03): the markup marked two phases ok and Parallel with, but the scheduler kept them apart:
+// its * crossed /, so scripts/*.js overlapped scripts/dashboard-smoke/** and scripts/spikes/**. Glob semantics now: *
+// and ? within one segment, ** across segments; conservative only where the masks cannot be told apart.
+test('areasOverlap (v0.11.5): * matches within one path segment, ** across; conservative where it cannot decide', () => {
+  const no = [
+    [['scripts/*.js'], ['scripts/dashboard-smoke/**']],
+    [['scripts/*.js'], ['scripts/spikes/**']],
+    [['a/*.js'], ['a/b/**']],
+    [['a/*'], ['a/b/c']],
+    [['backend/test/tip-*'], ['backend/test/dash-*']],
+    [['src/*.ts'], ['src/*.js']],
+    [['src/x?.ts'], ['src/yz.ts']],
+    [['a/**/x.js'], ['a/**/y.js']],
+    [['a/**/*.md'], ['b/**']],
+    [['test/*/unit/*.js'], ['test/x/e2e/*.js']],
+  ];
+  const yes = [
+    [['scripts/*.js'], ['scripts/build.js']],
+    [['scripts/*.js'], ['scripts/**']],
+    [['scripts/*.js'], ['**/*.js']],
+    [['a/*'], ['a/b']],
+    [['a/*'], ['a/b/']],
+    [['backend/test/tip-*'], ['backend/test/tip-x.test.mjs']],
+    [['backend/test/t*'], ['backend/test/tip-*']],
+    [['src/*.ts'], ['src/a*']],
+    [['src/[ab].ts'], ['src/a.ts']],
+    [['src/[ab].ts'], ['src/*.ts']],
+    [['a/**/b/**'], ['a/**/c/**']],
+    [['**/x/**'], ['**/y/**']],
+    [['a/**'], ['a']],
+    [['a/b'], ['a/*']],
+    [['lib/@(a|b)/**'], ['lib/c/d.js']],
+    [['src/{a,b/c}/x.ts'], ['src/b/c/x.ts']],
+  ];
+  for (const [a, b] of no) {
+    assert.equal(areasOverlap(a, b), false, `${a} / ${b}`);
+    assert.equal(areasOverlap(b, a), false, `${b} / ${a}`);
+  }
+  for (const [a, b] of yes) {
+    assert.equal(areasOverlap(a, b), true, `${a} / ${b}`);
+    assert.equal(areasOverlap(b, a), true, `${b} / ${a}`);
+  }
+  // the clashing patterns, named (annotate apply refuses an ok pair with them)
+  assert.deepEqual(areaClashes(['scripts/*.js', 'docs/**'], ['scripts/**', 'docs/a.md', 'web/**']), [['scripts/*.js', 'scripts/**'], ['docs/**', 'docs/a.md']]);
+  assert.deepEqual(areaClashes(['scripts/*.js'], ['scripts/spikes/**']), []);
+  assert.deepEqual(areaClashes(undefined, ['x']), [['**', 'x']], 'no list is everything');
+  // the live pair is no longer kept apart
+  const file = { fresh: true, phases: { 39.2: A(['scripts/*.js', 'backend/**']), 41: A(['scripts/dashboard-smoke/**', 'scripts/spikes/**']) } };
+  const r = pickPhases([P('39.2'), P('41')], { slots: 2, annotation: (n) => annotationOf(file, n) });
+  assert.deepEqual([r.picked.map((p) => p.number), r.next], [['39.2', '41'], null]);
 });
 
 test('annotationOf: lanes.json areas and gates; a missing phase, low confidence or no file is ** with its gates', () => {

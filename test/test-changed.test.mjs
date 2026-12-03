@@ -314,7 +314,7 @@ test('#27 with WSL\'s launcher the only bash on Windows, a full run and a target
   assert.match(jest.err, /^\[turbo-test\] cannot run bash: C:\\Windows\\System32\\bash\.exe is WSL's launcher, and no Git Bash was found: /);
 });
 
-test('#27 on Windows a full run with only Git\'s cmd directory and node in PATH runs in Git Bash', async (t) => {
+test('#27 on Windows a full run with only Git\'s cmd directory and node in PATH runs in Git Bash, with Git\'s tools', async (t) => {
   if (process.platform !== 'win32') { t.skip('Windows only'); return; }
   const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
   const gitExe = whichAbsolute('git');
@@ -324,11 +324,12 @@ test('#27 on Windows a full run with only Git\'s cmd directory and node in PATH 
   const saved = process.env[key];
   process.env[key] = [path.dirname(gitExe), path.dirname(process.execPath)].join(';'); // no System32: WSL is never started
   try {
-    project(dir, { full: 'X=1; [[ $X == 1 ]]' });
+    // basename is in Git's usr\bin, which that PATH lacks: Git's bin\bash.exe puts it in the shell's PATH
+    project(dir, { full: 'X=$(basename /a/b); [[ $X == b ]]' });
     const r = runner(dir);
-    assert.equal(await r.run(), 0, 'bash-only syntax succeeds');
+    assert.equal(await r.run(), 0, 'bash-only syntax and a Git Bash tool succeed');
     assert.deepEqual(r.logs, ['full: not a git repository'], 'no fallback to the system shell');
-    project(dir, { full: 'X=1; [[ $X == 2 ]]' });
+    project(dir, { full: 'X=$(basename /a/b); [[ $X == c ]]' });
     assert.notEqual(await runner(dir).run(), 0, 'and is really evaluated');
   } finally {
     process.env[key] = saved;

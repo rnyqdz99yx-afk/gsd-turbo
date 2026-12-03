@@ -307,7 +307,7 @@ test('Stage 5 B13: plan_drafts defaults, digit strings accepted, every invalid v
 test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strings, partial objects, every invalid value names its key', () => {
   assert.deepEqual(EFFORTS, ['low', 'medium', 'high', 'xhigh', 'max']);
   assert.deepEqual(BUILD_ROLES, ['slicer', 'builder', 'fixer', 'researcher', 'reviewer', 'verifier']);
-  const build = { enabled: true, maxBuilders: 4, maxSessions: 6, effort: { slicer: 'high', builder: 'high', fixer: 'high', researcher: 'medium', reviewer: 'high', verifier: 'medium' }, stallMin: 15, timeoutMin: 120, adoptPlans: false };
+  const build = { enabled: true, maxBuilders: 4, maxSessions: 6, effort: { slicer: 'high', builder: 'high', fixer: 'high', researcher: 'medium', reviewer: 'high', verifier: 'medium' }, stallMin: 15, timeoutMin: 120, adoptPlans: false, flakeRerun: true };
   assert.deepEqual(leanSettings(DEFAULTS), { enabled: true, stateBudgetKb: 16, keep: [] });
   assert.deepEqual(prepSettings(DEFAULTS), { lookahead: 1 });
   assert.equal(laneEffort(DEFAULTS), 'high');
@@ -354,6 +354,7 @@ test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strin
     [{ build: { timeout_min: 721 } }, 'build.timeout_min', /from 5 to 720/],
     [{ build: { stall_min: 60, timeout_min: 60 } }, 'build.stall_min', /must be less than build\.timeout_min/],
     [{ build: { adopt_plans: 'no' } }, 'build.adopt_plans', /must be true or false/],
+    [{ build: { flake_rerun: 'yes' } }, 'build.flake_rerun', /must be true or false/],
     [{ lean: { keep: 'context_window' } }, 'lean.keep', /must be a list of lean keys \(workflow\.nyquist_validation, .*context_window\)$/],
     [{ lean: { keep: ['workflow.research'] } }, 'lean.keep', /names "workflow\.research", which is not a lean key/],
   ];

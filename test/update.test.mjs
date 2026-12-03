@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { installedVersion, latestRelease, liveSessions, newer, readUpdateCheck, releaseNotes, runUpdateCommand, updateNotice } from '../lib/update.mjs';
+import { installedVersion, latestRelease, liveSessions, liveSupervisors, newer, readUpdateCheck, registerSupervisor, releaseNotes, runUpdateCommand, updateNotice } from '../lib/update.mjs';
 
 // A stand-in for turbo's repository: an installer that writes the install manifest of the Claude home it is given, two
 // released versions (0.9.0, then 0.10.0: a later version by number, not by spelling) and tags that are no release.
@@ -145,6 +145,99 @@ test('liveSessions counts the role sessions whose holder lives and whose heartbe
   assert.equal(liveSessions({ env: m.env }), 2);
   assert.equal(liveSessions({ env: m.env, alive: () => false }), 0);
   assert.equal(liveSessions({ env: m.env, now: Date.now() + 31 * 60000 }), 0);
+});
+
+// #10: a project whose supervisor runs: its supervisor.json names the daemon's pid with a fresh heartbeat
+function runningProject(pid = process.pid, { updatedAt = new Date().toISOString(), poll = 20 } = {}) {
+  const root = tmpDir('upd-proj');
+  fs.mkdirSync(path.join(root, '.planning', 'turbo', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'run', 'supervisor.json'), JSON.stringify({ pid, updatedAt, poll_seconds: poll, finished: false }));
+  return root;
+}
+const registryOf = (home) => path.join(home, 'turbo', 'supervisors');
+const DEAD_PID = 2147483644;
+
+test('#10: update refuses while the supervisor of another project that uses this install runs, and names that project and its stop command', async () => {
+  const m = machine('0.9.0');
+  const a = runningProject();
+  const b = runningProject();
+  const leaveA = registerSupervisor(a, { env: m.env });
+  registerSupervisor(b, { env: m.env });
+  assert.deepEqual(liveSupervisors({ env: m.env }).map((e) => e.root).sort(), [a, b].map((r) => path.resolve(r)).sort());
+  // the command runs in a third project (or none): neither supervisor is the caller's own
+  assert.equal(await m.run(), 3);
+  const line = m.lines.at(-1);
+  assert.match(line, /^refused: 2 turbo supervisors run on this machine and use this install: /);
+  for (const r of [a, b]) assert.ok(line.includes(`project ${path.resolve(r)} (pid ${process.pid}; stop: turbo-run stop --project "${path.resolve(r)}")`), line);
+  assert.match(line, /; turbo is never replaced while it runs: stop it at a pause \(\/turbo-autonomous stop\), update, then start it again$/);
+  assert.equal(m.version(), '0.9.0', 'nothing was installed');
+  // --check only looks; --dry-run is refused like the install
+  assert.equal(await m.run(['--check']), 0);
+  assert.equal(await m.run(['--dry-run']), 3);
+  // one supervisor left: named alone; the caller's own project is the caller's busy check (bin/turbo-run.mjs)
+  leaveA();
+  assert.equal(await m.run(), 3);
+  assert.match(m.lines.at(-1), new RegExp(`^refused: a turbo supervisor runs on this machine and uses this install: project ${path.resolve(b).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')} \\(pid `));
+  const lines = [];
+  assert.equal(await runUpdateCommand([], { root: b, out: (l) => lines.push(l), env: m.env, deps: { busy: () => null } }), 0, 'the caller\'s own project is not named twice');
+  assert.equal(m.version(), '0.10.0');
+});
+
+test('#10: the registry never blocks for good: a crashed, stopped, stale, moved or unreadable entry is no running supervisor', async () => {
+  const m = machine('0.9.0');
+  const live = runningProject();
+  registerSupervisor(live, { env: m.env });
+  assert.deepEqual(liveSupervisors({ env: m.env, alive: () => false }), [], 'its daemon was killed: no exit handler ran, the pid is gone');
+  fs.rmSync(live, { recursive: true, force: true });
+  const dead = runningProject(DEAD_PID);
+  registerSupervisor(dead, { env: m.env, pid: DEAD_PID });
+  const stopped = runningProject(null); // turbo-run stop clears supervisor.json's pid
+  registerSupervisor(stopped, { env: m.env });
+  const stale = runningProject(process.pid, { updatedAt: new Date(Date.now() - 11 * 60000).toISOString() }); // a crash long ago; the pid may be reused
+  registerSupervisor(stale, { env: m.env });
+  const other = runningProject(process.pid + 1); // supervisor.json names another daemon
+  registerSupervisor(other, { env: m.env });
+  const moved = runningProject();
+  registerSupervisor(moved, { env: m.env });
+  fs.rmSync(moved, { recursive: true, force: true });
+  fs.writeFileSync(path.join(registryOf(m.home), '0123456789abcdef.json'), '{ not json');
+  assert.deepEqual(liveSupervisors({ env: m.env }), []);
+  // a slow poll widens the heartbeat window, as for status, start and stop
+  const slow = runningProject(process.pid, { updatedAt: new Date(Date.now() - 20 * 60000).toISOString(), poll: 600 });
+  registerSupervisor(slow, { env: m.env });
+  // TURBO_UPTIME_SECONDS stands in for the machine's uptime (a heartbeat from before the boot is a dead daemon's)
+  assert.deepEqual(liveSupervisors({ env: { ...m.env, TURBO_UPTIME_SECONDS: '999999' } }).map((e) => e.root), [path.resolve(slow)]);
+  assert.deepEqual(liveSupervisors({ env: { ...m.env, TURBO_UPTIME_SECONDS: '60' } }), [], 'beat before the boot');
+  fs.rmSync(slow, { recursive: true, force: true });
+  assert.equal(await m.run(), 0);
+  assert.equal(m.version(), '0.10.0');
+});
+
+test('#10: registerSupervisor writes one entry per project under the install; its remover takes away only its own pid', () => {
+  const m = machine();
+  const root = runningProject();
+  const first = registerSupervisor(root, { env: m.env, pid: 4242 });
+  const names = fs.readdirSync(registryOf(m.home));
+  assert.equal(names.length, 1);
+  assert.match(names[0], /^[0-9a-f]{16}\.json$/);
+  const entry = JSON.parse(fs.readFileSync(path.join(registryOf(m.home), names[0]), 'utf8'));
+  assert.deepEqual([entry.pid, entry.root], [4242, path.resolve(root)]);
+  // the next daemon of the same project takes the entry over; the first one's late exit leaves it alone
+  const second = registerSupervisor(root, { env: m.env, pid: 4343 });
+  first();
+  assert.equal(JSON.parse(fs.readFileSync(path.join(registryOf(m.home), names[0]), 'utf8')).pid, 4343);
+  second();
+  second();
+  assert.deepEqual(fs.readdirSync(registryOf(m.home)), []);
+  // a registry that cannot be written is told, never thrown: the daemon runs on
+  const told = [];
+  const blocked = machine();
+  fs.mkdirSync(path.join(blocked.home, 'turbo'), { recursive: true });
+  fs.writeFileSync(registryOf(blocked.home), 'a file, not a directory');
+  const leave = registerSupervisor(root, { env: blocked.env, log: (l) => told.push(l) });
+  assert.equal(told.length, 1);
+  assert.match(told[0], /^supervisor registry: not written/);
+  leave();
 });
 
 test('releaseNotes: the versions after the installed one up to the newest, oldest first; silent when GitHub does not answer', async () => {

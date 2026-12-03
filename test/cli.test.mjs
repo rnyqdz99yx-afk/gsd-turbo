@@ -14,6 +14,8 @@ import { writeAttend } from '../lib/attend.mjs';
 import { LEAN_KEYS } from '../lib/lean.mjs';
 import { ISOLATED, mainProject, slotFixture } from './helpers/slots.mjs';
 import { prepareSlot, readSlotRecord, setupSlots, slotPath } from '../lib/slots.mjs';
+import { liveSupervisors } from '../lib/update.mjs';
+import { dirKey } from '../lib/paths.mjs';
 
 const CLI = path.resolve('bin/turbo-run.mjs');
 // NOT_LANE: turbo's own tests may run inside a turbo lane; a CLI call is the owner's unless a test says otherwise
@@ -557,6 +559,27 @@ test('stop with a stale heartbeat clears the lock too; a daemon that only looked
   assert.ok(await exited(ch, 12000), `daemon still running: ${logOf(p.root)}`);
   assert.equal(readSup(p.root).pid, null);
   assert.match(logOf(p.root), /lease lost/);
+});
+
+// #10: another project's turbo-run update replaced turbo under this project's running supervisor
+test('#10: a running daemon is in the supervisor registry of its install, where another project\'s update finds it; stop and its own exit end that', async (t) => {
+  const p = fakeProject({ phases: [{ number: '4', name: 'four', phase_complete: false }], config: { notify: { desktop: false, telegram: false }, poll_seconds: 5, lean: { enabled: false } } });
+  const ch = spawnCli(t, ['daemon'], p);
+  const s = await waitFor(() => { const v = readSup(p.root); return v?.pid === ch.pid && v.lane ? v : null; }, 20000);
+  assert.ok(s, logOf(p.root));
+  const registry = path.join(p.env.CLAUDE_CONFIG_DIR, 'turbo', 'supervisors');
+  assert.deepEqual(liveSupervisors({ env: p.env }).map((e) => [dirKey(e.root), e.pid]), [[dirKey(p.root), ch.pid]]);
+  const r = await runAsync(['stop'], p.root, p.env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(await exited(ch, 12000), `daemon still running: ${logOf(p.root)}`);
+  assert.deepEqual(liveSupervisors({ env: p.env }), [], 'a stopped supervisor never blocks an update');
+  // a daemon that ends by itself takes its entry away
+  const q = fakeProject();
+  const done = await runAsync(['daemon'], q.root, q.env);
+  assert.equal(done.code, 0, done.stderr);
+  assert.equal(readSup(q.root).finished, true);
+  assert.deepEqual(fs.readdirSync(path.join(q.env.CLAUDE_CONFIG_DIR, 'turbo', 'supervisors')), []);
+  assert.ok(fs.existsSync(registry));
 });
 
 test('stop revokes the lock lease of a daemon that an unreadable supervisor.json no longer names', async (t) => {

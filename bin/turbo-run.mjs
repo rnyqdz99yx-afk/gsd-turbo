@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { claudeHome, findProjectRoot, gsdCoreDir, runDir, logsDir, locksDir, dirKey, isSlot, stateRoot } from '../lib/paths.mjs';
 import { cwdInside, laneSessionIds, ownSessionId } from '../lib/transcripts.mjs';
-import { DEFAULTS, loadConfig, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, pushSettings, leanSettings, prepSettings, laneEffort, buildSettings } from '../lib/config.mjs';
+import { DEFAULTS, loadConfig, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, pushSettings, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight } from '../lib/config.mjs';
 import { LEAN_USAGE, effortApply, effortOffHint, leanApply, leanBoundary, runLeanCommand } from '../lib/lean.mjs';
 import { acquireGate, gateDeclaredBy, releaseGate } from '../lib/gate-locks.mjs';
 import { InitAborted, initProject } from '../lib/project-init.mjs';
@@ -209,6 +209,9 @@ function runtimeConfig(config) {
   prepSettings(c);
   laneEffort(c);
   buildSettings(c);
+  // #19, #26: lanes.env and lanes.preflight the same way
+  laneEnv(c);
+  lanePreflight(c);
   return c;
 }
 // stop/resume must work even when the config is broken.
@@ -691,6 +694,13 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
   // doctor takes seconds: another start may have launched a daemon meanwhile
   sup = running();
   if (sup) return already(sup);
+  // #26: lanes.preflight, the services the tests need, before any lane (a plan-only run starts no test: none). Failing,
+  // nothing is started; at logon, where nobody reads this output, you are notified too
+  if (!planOnly && lanePreflight(config)) {
+    const [{ preflight }, { startPreflight }] = await Promise.all([import('../lib/test-changed.mjs'), import('../lib/lane-env.mjs')]);
+    const words = await startPreflight({ root, config, logon, out, run: preflight, tell: (why) => notify(config, msg(config.lang, 'preflightFailed', { why })) });
+    if (words) die(words);
+  }
   // a supervisor.json a crash damaged: kept aside, the lanes rebuilt before the daemon reads them
   recoverDamaged(root, config, { mode: r.mode === 'full' ? 'full' : 'safe', range: requested ?? null });
   const kept = requested === undefined ? keptRange(readJson(supPath(root), null)) : null;

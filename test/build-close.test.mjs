@@ -267,13 +267,13 @@ test('v0.9.2: a full-run fixer that changes nothing is not followed by the same 
   assert.match(seen[0].context, /The fixer changed nothing, so the run was not repeated\./);
 });
 
-// v0.11.8 (live run 2026-12-04: at close five timing tests of one file went red on a tree a full run had passed seven
+// v0.11.7 (live run 2026-12-04: at close five timing tests of one file went red on a tree a full run had passed seven
 // minutes before, while other jobs loaded the machine; the file passed alone, the fixer rightly changed nothing and a
 // card went out): the full run's red tests get the merge path's run alone before the fixer. The full run is faked red
 // on test/a.test.js; the run alone is a real turbo-run test-changed --only.
 const fullRed = { code: 1, out: ['✖ failing tests:', '', 'test at test/a.test.js:3:1', '✖ a (12ms)', '  Error: timed out under load', ''].join('\n') };
 const specA = (body) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('a', () => { ${body} });\n`;
-test('v0.11.8: a full run red only on tests that pass when run again alone counts green: no fixer, no card; a test red alone keeps the fixer', async (t) => {
+test('v0.11.7: a full run red only on tests that pass when run again alone counts green: no fixer, no card; a test red alone keeps the fixer', async (t) => {
   const setup = (body) => (x) => {
     x.write('test/a.test.js', specA(body));
     x.commit('test: a');

@@ -213,7 +213,7 @@ test('an OWNER QUESTION may name the files it asks for (Files, never on the card
   assert.equal(parseOwnerQuestion('## OWNER QUESTION\nQuestion: Q?\nOptions:\n1. A\n2. B').files, undefined);
 });
 
-// v0.11.8 (live run 2026-12-04: the owner accepted a verification gap on a gap round's card and nothing wrote it down)
+// v0.11.7 (live run 2026-12-04: the owner accepted a verification gap on a gap round's card and nothing wrote it down)
 test('an OWNER QUESTION may name the verification gaps it asks about (Gaps, never on the card) and mark the option that accepts them (accepts)', () => {
   const q = parseOwnerQuestion('## OWNER QUESTION\nQuestion: Accept the greeting as it is?\nContext: It is English only on purpose.\nGaps: 2, 1 2\nOptions:\n1. Accept as is — your consent goes into the check (recommended) (accepts)\n2. Rework — add the other languages');
   assert.equal(q.context, 'It is English only on purpose.');

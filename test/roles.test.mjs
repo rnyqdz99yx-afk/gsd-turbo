@@ -163,12 +163,11 @@ test('slicer prompt: open questions without research, the security signal, a gap
   assert.ok(gap.includes('gap_closure: true, numbered from 03'));
   assert.ok(gap.includes(`Write .planning/phases/05-${SLUG}/05-NN-PLAN.md, NN two digits from 03 up:`));
   assert.ok(!gap.includes('(accepts)'), 'a report that cannot be read lists no gaps');
-  // v0.11.8: the report's gaps by number, and how a gap that needs only the owner's acceptance is asked
+  // v0.11.8: how a gap that needs only the owner's acceptance is asked, when the report lists gaps
   const report = path.join(phaseDir(ctx.root), '05-VERIFICATION.md');
-  fs.writeFileSync(report, '---\nstatus: gaps_found\ngaps:\n  - truth: "The greeting speaks the visitor\'s language"\n    status: failed\n    reason: "English only"\n  - truth: Cards reach Telegram\n    status: partial\n---\n\n# Verification\n');
-  const listed = rolePrompt('slicer', { ...ctx, findingsPath: report });
-  assert.ok(listed.includes("The report's gaps, by number: 1. The greeting speaks the visitor's language; 2. Cards reach Telegram."), listed);
-  assert.ok(listed.includes('add the line "Gaps: <their numbers>" right after Context') && listed.includes('end the option that accepts them as they are with "(accepts)"'), listed);
+  fs.writeFileSync(report, '---\nstatus: gaps_found\ngaps:\n  - truth: "The greeting speaks the visitor\'s language"\n    status: failed\n    reason: "English only"\n---\n\n# Verification\n');
+  const asks = rolePrompt('slicer', { ...ctx, findingsPath: report });
+  assert.ok(asks.includes('its gaps are why you run again.') && asks.includes(' A gap only the owner can accept as it is: no slice; ask with "Gaps: <its numbers in the report\'s gaps list>" after Context and "(accepts)" ending the accepting option.'), asks);
 
   const none = rolePrompt('slicer', slicerCtx({ info: { ...INFO6, requirements: [], successCriteria: [], goal: '' } }));
   assert.ok(none.includes('Requirements (each id goes into the requirements of at least one slice):\n- none mapped to this phase\n'), none);
@@ -212,11 +211,14 @@ test('slicer prompt: the worst case stays within 9472 bytes (en) and 10240 (ru)'
     signals: { research: { yes: true, why: `external API: "${'Q'.repeat(300)} API" in the goal` }, security: L1_SECURITY },
   });
   for (const id of ['05-01', '05-02']) writePlan(ctx.root, id, compactPlan({ id }), SLUG);
+  // v0.11.8: a report with many long gaps, listed by number in the gap round
+  const gaps = Array.from({ length: 12 }, (_, i) => `  - truth: "${long(`gap ${i + 1}`, 400)}"\n    status: failed`).join('\n');
+  fs.writeFileSync(path.join(phaseDir(ctx.root), '05-VERIFICATION.md'), `---\nstatus: gaps_found\ngaps:\n${gaps}\n---\n`);
   const p = rolePrompt('slicer', { ...ctx, info: { ...ctx.info, needsResearchItems: [] }, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const q = rolePrompt('slicer', { ...ctx, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const e = rolePrompt('slicer', { ...ctx, lang: 'en', findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   for (const [x, cap] of [[p, 10240], [q, 10240], [e, 9472]]) {
-    assert.ok(x.includes('## Gap round') && x.includes('Security: ') && x.includes('## Owner answers given ahead'));
+    assert.ok(x.includes('## Gap round') && x.includes('Security: ') && x.includes('## Owner answers given ahead') && x.includes('"(accepts)"'));
     assert.ok(Buffer.byteLength(x) <= cap, `${Buffer.byteLength(x)} bytes`);
   }
   assert.ok(p.includes('Research signal: ') && q.includes('## Open questions'));

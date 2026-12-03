@@ -539,7 +539,7 @@ test('verify: the owner\'s accept on a gap round\'s card is written into the rep
   assert.equal(await runStep(ctx, 'verify'), 'gap');
   assert.match(refused[0] ?? '', /accepting these gaps as they are is the owner's own decision/);
   const slicer = slicers(r)[0].stdin;
-  assert.ok(slicer.includes(`The report's gaps, by number: 1. ${GAP_TRUTH}.`), slicer);
+  assert.ok(slicer.includes('ask with "Gaps: <its numbers in the report\'s gaps list>" after Context and "(accepts)" ending the accepting option.'), slicer);
   const at = liveAnswer(readAnswers(r.root, '5'), 'ask-1').at;
   const report = fs.readFileSync(path.join(r.root, ...gapReport.path.split('/')), 'utf8');
   assert.ok(report.includes(`reason: "English only"\noverrides:\n  - must_have: "${GAP_TRUTH}"\n    reason: "The greeting is English only on purpose; nothing else is missing."\n    accepted_by: "owner (telegram, ask-1)"\n    accepted_at: "${at}"\n---\n`), report);

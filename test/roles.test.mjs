@@ -152,6 +152,9 @@ test('slicer prompt: open questions without research, the security signal, a gap
   assert.ok(sec.includes('## Signals\nSecurity: it changes files under auth/. Keep auth, private data and data routing between users in slices of their own, each protection with a must_haves truth and a test.\n'), sec);
   assert.ok(!sec.includes('Research signal:'));
   assert.ok(!rolePrompt('slicer', slicerCtx({ signals: NO_SIGNALS })).includes('## Signals'));
+  // #23: an audit that runs only by default asks for no security slices
+  const byDefault = { research: { yes: false, why: '' }, security: { yes: true, byDefault: true, why: 'no planned or changed file to judge: the audit runs' } };
+  assert.ok(!rolePrompt('slicer', slicerCtx({ signals: byDefault })).includes('## Signals'));
 
   const ctx = slicerCtx({ findingsPath: undefined });
   for (const id of ['05-01', '05-02']) writePlan(ctx.root, id, compactPlan({ id }), SLUG);

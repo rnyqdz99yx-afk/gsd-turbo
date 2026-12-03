@@ -66,6 +66,33 @@ test('HEAD != base: a reintegrate message in the lane\'s inbox, once per ready r
   assert.equal(mergeState(p.root, '3').rounds, 0);
 });
 
+// #18: prep jobs merging other phases' planning files while a phase waits for its merge cost it no reintegrate round
+test('HEAD != base only by other phases\' planning files (prep merges): merged at once, no round; a move into the phase\'s own directory still reintegrates', async () => {
+  const p = laneProject();
+  finishPhase(p);
+  const rec = reportReady(p) && readLaneStatus(p.root, '3');
+  p.writeMain('.planning/phases/04-next/04-CONTEXT.md', '# Phase 4 context\n');
+  p.commitMain('docs(04): context (prep)');
+  p.writeMain('.planning/phases/05-later/05-RESEARCH.md', '# Phase 5 research\n');
+  const moved = p.commitMain('docs(05): research (prep)');
+  const m = mergeCtx(p);
+  const r = await mergeReady(m.ctx, laneOf(p));
+  assert.equal(r.outcome, 'merged', r.reason);
+  const merge = mergeOf(p);
+  assert.deepEqual([p.inMain('rev-parse', `${merge}^1`), p.inMain('rev-parse', `${merge}^2`)], [moved, rec.head]);
+  assert.equal(readInbox(p.root, '3').length, 0, 'no reintegrate message');
+  assert.equal(mergeState(p.root, '3').rounds, 0);
+  assert.ok(m.logs.some((l) => /^merge p3: main moved to [0-9a-f]{12} after the lane's base [0-9a-f]{12} only in other phases' directories \(2 files\): merged without another round$/.test(l)), m.logs.join('\n'));
+
+  const own = laneProject();
+  finishPhase(own);
+  reportReady(own);
+  own.writeMain(`${PHASE_DIR}/03-NOTE.md`, '# a note on phase 3\n');
+  own.writeMain('.planning/phases/04-next/04-CONTEXT.md', '# Phase 4 context\n');
+  own.commitMain('docs(03): a note in the phase\'s own directory');
+  assert.equal((await mergeReady(mergeCtx(own).ctx, laneOf(own))).outcome, 'reintegrate');
+});
+
 test('more than merge_rounds in a row: a card for the owner instead; the owner\'s wait (a hold) gives a fresh budget', async () => {
   const p = laneProject();
   finishPhase(p);

@@ -79,6 +79,23 @@ test('the full test run stopped by the preflight: no fixer, the card names the m
   assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'tests'), 'the stop says so too');
 });
 
+// review of 0.11.7: a project's own test output may hold the preflight's line (turbo's own tests do): with an exit code
+// other than PREFLIGHT_FAILED the run is an ordinary red, its fixer and its card as any red's
+test('a red full run (exit 1) whose output quotes the preflight\'s line is an ordinary red: a fixer, the red card', async (t) => {
+  const turbo = async () => ({ code: 1, out: `[turbo-test] full: TURBO_FULL=1\n✖ the stop line is printed (2ms)\n${LINE}\nℹ fail 1\n` });
+  const r = await buildRig({ deps: { turbo } });
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => ctx.release());
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  ctx.save();
+  const seen = answerNext(t, r.root, 2);
+  assert.equal(await runStep(ctx, 'tests'), 'stopped');
+  assert.equal(fixers(r).length, 1, 'its fixer ran');
+  assert.equal(seen[0].question, 'Phase 5: the tests stay red after one fix. What should the build do?');
+  assert.doesNotMatch(seen[0].context, /fault of this machine/);
+  assert.equal(readLaneStatus(r.root, '5').reason, 'phase 5 build stopped at step tests: the tests stay red after one fix');
+});
+
 const hasBash = () => { try { execFileSync('bash', ['-c', 'exit 0'], { stdio: 'ignore', windowsHide: true }); return true; } catch { return false; } };
 const spec = (name, expect) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('${name}', () => assert.equal(require('../src/${name}.js')(), ${expect}));\n`;
 

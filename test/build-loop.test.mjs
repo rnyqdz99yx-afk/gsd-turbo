@@ -1120,3 +1120,68 @@ test('the owner keeps a fix that went outside the slice after the branch moved: 
   assert.match(read(r, '.planning/turbo/logs/supervisor.log'), /the owner keeps the fix of the tests after 05-01: its commits are back from turbo-salvage\/fix-05-01-/);
   assert.equal(r.a.acts().filter((x) => x.role === 'fixer').length, 1, 'no second fixer');
 });
+
+// v0.11.7 (live runs 2026-12-01 and 2026-12-03: a red after a merge under load took a fixer round that changed nothing;
+// the test passed alone): before the first fixer the red tests' files run once more, alone. A test that fails on its
+// first run only.
+const flakySpec = (flag) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('a', () => {\n  if (!fs.existsSync(${JSON.stringify(flag)})) {\n    fs.writeFileSync(${JSON.stringify(flag)}, '');\n    assert.fail('a port was taken');\n  }\n  assert.equal(require('../src/a.js')(), 1);\n});\n`;
+
+test('v0.11.7: red tests that pass when run again alone before the first fixer: no fixer, no card, the merge green and recorded', async (t) => {
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': flakySpec(flag) } } } });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(fixerActs(r), 0);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  assert.deepEqual([r.ctx.state.slices['05-01'].state, r.ctx.state.slices['05-01'].tests, r.ctx.state.red], ['merged', 'green', null]);
+  assert.equal(r.ctx.state.flakes.length, 1);
+  const [f] = r.ctx.state.flakes;
+  assert.deepEqual([f.after, f.run, f.tests], ['05-01', 'merge', ['test/a.test.js > a']]);
+  assert.match(f.log, /tests-[0-9a-f]{7}\.log$/);
+  assert.match(f.rerun, /tests-rerun-\d+\.log$/);
+  assert.ok(r.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone (test/a.test.js > a): that red was not the code's, no fixer")), r.lines.join('\n'));
+});
+
+test('v0.11.7: the rerun alone off (build.flake_rerun: false), or a red that stays red alone: the fixer as before', async (t) => {
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const off = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    config: { build: { flake_rerun: false } },
+    slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': flakySpec(flag) } } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+  });
+  assert.equal(await runStep(off.ctx, 'build'), 'done');
+  assert.equal(fixerActs(off), 1);
+  assert.equal(off.ctx.state.flakes ?? null, null);
+  assert.equal(fs.readdirSync(path.join(off.ctx.runDir, 'build-p5')).some((x) => x.startsWith('tests-rerun-')), false);
+  const red = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) } },
+    script: { fixes: [{ files: src('a', 2), message: 'fix(05): the red test', result: 'fixed' }] },
+  });
+  assert.equal(await runStep(red.ctx, 'build'), 'done');
+  assert.equal(fixerActs(red), 1);
+  assert.equal(red.ctx.state.flakes ?? null, null);
+  assert.ok(red.lines.some((l) => l.endsWith('build: the 1 red test after 05-01 stays red when run again alone')), red.lines.join('\n'));
+});
+
+// v0.11.7 (live run 2026-12-03: the fixer changed nothing; the retest of the same tree was red in 179 tests where the
+// run before had 8, 6 of them shared, and a card went out): a test file whose tests read its run count. a: red in the
+// first three runs (the merge's, the run alone, the retest); other: red in the third only.
+const countSpec = (counter) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst f = ${JSON.stringify(counter)};\nconst n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;\nfs.writeFileSync(f, String(n));\ntest('a', () => assert.ok(n > 3, 'red in the first three runs'));\ntest('other', () => assert.ok(n !== 3, 'red in the third run only'));\n`;
+
+test('v0.11.7: a fixer that changed nothing and a retest red in another set: one run more before any card', async (t) => {
+  const counter = path.join(tmpDir('runs'), 'count');
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': countSpec(counter) } } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  assert.equal(fixerActs(r), 1);
+  assert.equal(fs.readFileSync(counter, 'utf8'), '4');
+  const log = read(r, '.planning/turbo/logs/supervisor.log');
+  assert.match(log, /the fixer changed nothing, yet the red is not the one before \(1 red test\(s\) before, 2 now\): the same code gave two results, so one run more before the owner is asked/);
+  assert.match(log, /the run after it is green: that red was not the code's/);
+  assert.equal(r.ctx.state.red, null);
+});

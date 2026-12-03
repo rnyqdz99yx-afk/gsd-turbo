@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { gitIn } from './helpers/slots.mjs';
 import { buildRepo } from './helpers/build.mjs';
-import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingTests, mergeSlice, mergeSubject, redLine, runMergeTests, wholeRed } from '../lib/build-queue.mjs';
+import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingFiles, failingTests, mergeSlice, mergeSubject, redLine, runMergeTests, testIdFile, wholeRed } from '../lib/build-queue.mjs';
 
 const PLANS = ['33-01', '33-02', '33-03', '33-04'].map((id) => ({ id, files: [`src/${id}.js`] }));
 const TEST_OF = (name) => `import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { ${name} } from '../src/${name}.js';\ntest('${name}', () => assert.equal(${name}, 1));\n`;
@@ -276,4 +276,33 @@ test('wholeRed: an exit code other than 1, no test named, or a red entry that na
   assert.equal(wholeRed(two('', 2), 1), 'backend: exit code 2');
   assert.equal(wholeRed(['[turbo-test] frontend: failed (its directory frontend is missing)'].join('\n') + `\n${named}`, 1), 'frontend: its directory is missing');
   assert.equal(wholeRed([' FAIL  src/a.test.ts > a', '[turbo-test] frontend: failed (exit code 1)', '✖ b (1ms)', '[turbo-test] backend: failed (exit code 1)'].join('\n'), 1), null);
+});
+
+// v0.11.7 (the rerun alone before a fixer): node names a failing test's file relative to the directory its entry ran
+// in, or absolute
+test('failingFiles: the project-relative test files of the fresh red tests, each entry read in its directory; null when one names no file', () => {
+  const root = path.resolve('flake-root');
+  const summary = (file, name) => ['✖ failing tests:', '', `test at ${file}:4:3`, `✖ ${name} (1ms)`, '  Error: x'];
+  const one = summary('test\\a.test.js', 'works').join('\n');
+  assert.deepEqual(failingFiles(one, failingTests(one, { roots: [root] }), { root }), ['test/a.test.js']);
+  const two = [
+    '[turbo-test] backend: full: no full green run yet', ...summary('test\\x.test.js', 'P3 revoke'), ...summary('test/old.test.js', 'red before'), '[turbo-test] backend: failed (exit code 1)',
+    ...summary(path.join(root, 'agent', 'test', 'y.test.js'), 'RD1 dial'), '[turbo-test] agent: failed (exit code 1)',
+  ].join('\n');
+  const fresh = failingTests(two, { roots: [root] }).filter((x) => !x.includes('red before'));
+  assert.deepEqual(failingFiles(two, fresh, { root }), ['agent/test/y.test.js', 'backend/test/x.test.js']);
+  assert.deepEqual(failingFiles(two, ['P3 revoke'], { root }), ['backend/test/x.test.js'], 'the bare name finds its file');
+  assert.equal(failingFiles('not ok 1 - tap name\n', ['tap name'], { root }), null, 'a TAP failure without its location');
+  assert.equal(failingFiles(`${one}\n● Suite › it works`, ['works', 'Suite › it works'], { root }), null, 'one of them names no file');
+  assert.equal(failingFiles(one, [], { root }), null);
+  // a test whose own name holds ' > ' is found by its whole name
+  const nested = summary('test/n.test.js', 'hub > reconnects').join('\n');
+  assert.deepEqual(failingFiles(nested, failingTests(nested, { roots: [root] }), { root }), ['test/n.test.js']);
+});
+
+test('testIdFile: the file of a <file> > <name> id; a name that holds \' > \' itself is no file', () => {
+  assert.deepEqual(testIdFile('test/a.test.js > a'), { file: 'test/a.test.js', name: 'a' });
+  assert.deepEqual(testIdFile('a.test.js > hub > reconnects'), { file: 'a.test.js', name: 'hub > reconnects' });
+  assert.deepEqual(testIdFile('C:\\w\\t.test.js > a'), { file: 'C:\\w\\t.test.js', name: 'a' });
+  for (const id of ['a', 'hub > reconnects', 'v1.2 > upgrade', 'the hub > a.js', '> a']) assert.equal(testIdFile(id), null, id);
 });

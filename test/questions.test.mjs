@@ -422,6 +422,50 @@ test('a lane question: options in the given order with the recommended one moved
   assert.ok(long.options[0].description.endsWith('…'));
 });
 
+// #17 (live, lang ru): a sign-off card listed the raw English row cut mid-word at 160 code points, said nothing of its
+// class or of what Accept signs, and had no details
+test('a sign-off card shows each row whole with its class in the card language, says Accept signs unrun checks, and has details', () => {
+  const row = 'Probe the owner account live: run the command against the real account and read the reply in the account itself. Until then the command is refused with a plain error that names the missing step';
+  assert.ok([...row].length > 160);
+  const card = (lang, signClass) => laneQuestion({ phase: '5', id: 'ask-1', question: lang === 'ru' ? 'Фаза 5: проверьте эти пункты сами и примите их.' : 'Phase 5: please check these items yourself and accept them.', sign: [2, 3, 4], signText: [row, 'Deploy the hub and open the dashboard', 'The greeting shows'], signClass, signDefer: true, lang });
+  const ru = card('ru', ['D', null, null]);
+  // whole, never cut mid-word; the class in the card's language (the recorded D, the deploy rule, the floor of the text)
+  assert.equal(ru.context, `На подпись: 2. [это можете только вы: ваш аккаунт, подпись, ключи, деньги или ваше решение] ${row}; 3. [ждёт выкладки] Deploy the hub and open the dashboard; 4. [turbo это не проверял] The greeting shows`);
+  assert.deepEqual(ru.signText, [row, 'Deploy the hub and open the dashboard', 'The greeting shows'], 'what uat sign compares stays the row text');
+  assert.match(ru.options[0].description, /turbo не запускал эти проверки/);
+  assert.match(card('en', ['D', null, null]).options[0].description, /^turbo ran none of these checks: Accept records each as passed with your signature/);
+  assert.deepEqual(ru.details, [
+    'UAT row 2: class D recorded by turbo-uat (owner-only); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
+    'UAT row 3: class D from the row text (waits for a deploy); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
+    'UAT row 4: class A from the row text (turbo did not check it); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
+  ]);
+  assert.match(card('en', ['C', null, null]).context, /^To sign: 2\. \[a live check on a running system\] Probe/);
+  // a row too long for the card is cut at a word, with an ellipsis; a row nothing classes is one turbo did not check
+  const long = laneQuestion({ phase: '5', id: 'ask-1', question: 'Phase 5: please check these items yourself and accept them.', sign: [2], signText: [`${'word '.repeat(150)}end`], lang: 'en' });
+  assert.match(long.context, /^To sign: 2\. \[turbo did not check it\] word word .*word…$/);
+  assert.match(long.details[0], /^UAT row 2: no class \(turbo did not check it\); /);
+});
+
+// #30: a card for the verifier's «fix them or accept them» item had no way to fix: Accept signs, Defer closes the phase
+// with the defects open. The build path's card offers Fix last, in the card's language, marked for turbo-run uat fix.
+test('the build path\'s sign-off card offers Fix last, marked fix, with its consequence; other sign-off cards do not', () => {
+  const card = (lang, more) => laneQuestion({ phase: '5', id: 'ask-1', question: lang === 'ru' ? 'Фаза 5: проверьте эти пункты сами и примите их.' : 'Phase 5: please check these items yourself and accept them.', sign: [2, 3], signText: ['Owner signs the release', 'The greeting shows'], signClass: ['D', null], lang, ...more });
+  const en = card('en', { signDefer: true, signFix: true });
+  assert.deepEqual(en.options.map((o) => [o.label, o.recommended, o.fix === true]), [['Accept', false, false], ['Not now', false, false], ['Defer', false, false], ['Fix', false, true]]);
+  assert.equal(en.options[3].description, 'Nothing is signed: these items are recorded as problems to fix, and instead of waiting the phase runs a round of fixes for them; then they are checked again.');
+  assert.equal(en.options[3].signal, 'Fix');
+  const ru = card('ru', { signDefer: true, signFix: true });
+  assert.deepEqual(ru.options.map((o) => o.label), ['Принимаю', 'Не сейчас', 'Отложить', 'Исправить']);
+  assert.equal(ru.options[3].description, 'Ничего не подписано: эти пункты записываются как проблемы, и вместо ожидания фаза проводит по ним круг доработки; потом их проверят снова.');
+  assert.deepEqual(ru.details, [
+    'UAT row 2: class D recorded by turbo-uat (owner-only); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up, Fix records it as an issue for a gap round (turbo-run uat fix)',
+    'UAT row 3: class A from the row text (turbo did not check it); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up, Fix records it as an issue for a gap round (turbo-run uat fix)',
+  ]);
+  // the lane's own card (turbo-run ask N --sign) keeps Accept and Not now
+  assert.deepEqual(card('en', {}).options.map((o) => [o.label, o.fix === true]), [['Accept', false], ['Not now', false]]);
+  assert.deepEqual(card('en', { signDefer: true }).options.map((o) => o.label), ['Accept', 'Not now', 'Defer']);
+});
+
 test('a lane question is refused without 2-4 options, a recommended one, a question, or with a bare label', () => {
   const base = { phase: '32', id: 'ask-1', question: RU_Q, options: RU_OPTS, recommended: 1, lang: 'ru' };
   assert.throws(() => laneQuestion({ ...base, options: RU_OPTS.slice(0, 1) }), /2 to 4 options/);

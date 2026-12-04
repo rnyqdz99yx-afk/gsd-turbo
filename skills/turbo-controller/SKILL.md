@@ -25,7 +25,7 @@ The run's questions are in `turbo-run questions --open --json`; `/turbo-autonomo
 
 - **The user's own question, written clearly** (their accounts, money, a signature, a product decision, a sign-off): ask it as it is, with one plain sentence of your reading.
 - **Technical, vague, repeated, or asking what turbo should know itself:** never forward it as it is. Rewrite it in plain words with your recommendation first; it is also a turbo defect (§5).
-- **Answering yourself.** Only when the user has told you to decide such questions (for example "decide the technical cards yourself"): answer with `--by agent`. What the user picked in `AskUserQuestion` is `--by session`. Never record your choice as the user's. An agent answer signs nothing: acceptance and sign-offs stay the user's.
+- **Answering yourself.** Only when the user has told you to decide such questions (for example "decide the technical cards yourself"): answer with `--by agent`. What the user picked in `AskUserQuestion` is `--by session`. Never record your choice as the user's. An agent answer signs nothing: acceptance and sign-offs stay the user's. On a sign-off card any option but Accept is yours to choose: Not now, and on the build path's card Defer or Fix (its rows become issues and the phase goes into a gap round).
 - When you decide in the user's place, choose the best result for the project, not the least work, and say in one line why.
 
 ## 3. Steer the worker, keep the user's list short

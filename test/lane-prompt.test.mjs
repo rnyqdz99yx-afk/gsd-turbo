@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GAP_PLAN_RULE, HUMAN_ACTION_RULE, LEAN_CHECKER_RULE, LEAN_EXECUTOR_REFS, LEAN_PLANNER_RULE, LEAN_RESEARCH_RULE, RELEASE_RULE, TMP_RULE_LEAD, laneSystemPrompt, laneUserPrompt, lockRule, tmpRule } from '../lib/lane-prompt.mjs';
+import { GAP_PLAN_RULE, HUMAN_ACTION_RULE, LEAN_CHECKER_RULE, LEAN_EXECUTOR_REFS, LEAN_PLANNER_RULE, LEAN_RESEARCH_RULE, RELEASE_RULE, TMP_RULE_LEAD, WINDOW_RULE, WINDOW_RULE_LINE, laneSystemPrompt, laneUserPrompt, lockRule, tmpRule } from '../lib/lane-prompt.mjs';
 
 test('system prompt carries rules, no double quotes or percent signs', () => {
   const s = laneSystemPrompt({ phase: '3', turboRun: 'node /h/.claude/turbo/bin/turbo-run.mjs', contextPct: 55, autonomy: 'standard' });
@@ -173,6 +173,19 @@ test('S4 lane rules: releases and gap plans in both modes, before the push rule;
   for (const n of ['UTC time under the release directory', 'leave the running copy alone', 'never kill or stop that process', 'checkpoint:human-action', 'the exact step for the owner']) assert.ok(RELEASE_RULE.includes(n), n);
   for (const n of ['only the checks of the items that failed', 'never re-runs the whole live run']) assert.ok(GAP_PLAN_RULE.includes(n), n);
   for (const r of [RELEASE_RULE, GAP_PLAN_RULE]) assert.ok(!/["%<>]/.test(r), r);
+});
+
+// seen live 2026-12-04: sessions opened windows on the owner's desktop; the lane runs commands itself and hands the rule on
+test('the no-window rule: one line in both modes, before the push rule, handed on to every subagent; a plain argv value', () => {
+  for (const mode of ['safe', 'full']) {
+    const s = laneSystemPrompt({ phase: '3', turboRun: 'node x', contextPct: 55, autonomy: 'standard', mode, pushMode: 'after-phase' });
+    const lines = s.split('\n');
+    const win = lines.indexOf(WINDOW_RULE_LINE);
+    assert.ok(win > 0 && win < lines.findIndex((l) => l.startsWith('Push and CI')), `${mode}: ${win}`);
+    assert.equal(s.split(WINDOW_RULE).length, 2, `${mode}: once`);
+    assert.ok(!s.includes('"') && !s.includes('%') && !s.startsWith('-'), mode);
+  }
+  for (const n of ['No windows: Open no window on the desktop', 'Add that rule, unchanged, at the end of every subagent prompt you send or a GSD workflow builds.']) assert.ok(WINDOW_RULE_LINE.includes(n), n);
 });
 
 test('a step for the owner that did not work: both modes get the rule to diagnose it themselves and ask with the shortest fix, never the same instructions; a plain argv value', () => {

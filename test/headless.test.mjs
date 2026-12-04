@@ -213,6 +213,17 @@ test('an OWNER QUESTION may name the files it asks for (Files, never on the card
   assert.equal(parseOwnerQuestion('## OWNER QUESTION\nQuestion: Q?\nOptions:\n1. A\n2. B').files, undefined);
 });
 
+// v0.11.7 (live run 2026-12-04: the owner accepted a verification gap on a gap round's card and nothing wrote it down)
+test('an OWNER QUESTION may name the verification gaps it asks about (Gaps, never on the card) and mark the option that accepts them (accepts)', () => {
+  const q = parseOwnerQuestion('## OWNER QUESTION\nQuestion: Accept the greeting as it is?\nContext: It is English only on purpose.\nGaps: 2, 1 2\nOptions:\n1. Accept as is — your consent goes into the check (recommended) (accepts)\n2. Rework — add the other languages');
+  assert.equal(q.context, 'It is English only on purpose.');
+  assert.deepEqual(q.gaps, [2, 1]);
+  assert.deepEqual(q.options, [{ label: 'Accept as is', description: 'your consent goes into the check', recommended: true, accepts: true }, { label: 'Rework', description: 'add the other languages', recommended: false }]);
+  assert.equal(parseOwnerQuestion('## OWNER QUESTION\nQuestion: Q?\nOptions:\n1. A\n2. B').gaps, undefined);
+  // a line of an option's description is no Gaps line
+  assert.equal(parseOwnerQuestion('## OWNER QUESTION\nQuestion: Q?\nOptions:\n1. A — x\ngaps: 3\n2. B').gaps, undefined);
+});
+
 // v0.8.1 (live run 2026-11-12): the run's result is the last message; a notice after the answer replaces it there
 test('foldEvent keeps the text of every assistant message, in order (messagesOf)', () => {
   const say = (id, ...blocks) => ({ type: 'assistant', message: { id, usage: { input_tokens: 1 }, content: blocks } });

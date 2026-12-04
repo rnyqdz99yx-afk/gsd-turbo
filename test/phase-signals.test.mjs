@@ -118,7 +118,21 @@ test('needsSecurity: auth, private data and cross-user routing words, then plann
   assert.deepEqual(at('Store personal data of buyers'), { yes: true, why: 'private data: "personal data" in the goal' });
   assert.deepEqual(at('Messages go to the right chat between users'), { yes: true, why: 'cross-user data: "between users" in the goal' });
   assert.deepEqual(at('Tidy the page', { 'phases/04-tidy/04-01-PLAN.md': '---\nfiles_modified: [src/auth/session.js]\n---\n' }), { yes: true, why: 'planned file "src/auth/session.js" (auth path)' });
-  assert.deepEqual(at('Tidy the page', { 'phases/04-tidy/04-01-PLAN.md': '---\nfiles_modified: [src/ui/page.js, src/author.js]\n---\n' }), { yes: false, why: 'no auth, private data or cross-user words in the goal, requirements or success criteria, no planned file on an auth path' });
+});
+
+// #23: a phase serving other people's private media through new routes, its goal in Russian and about tabs, media and
+// counters, matched no word: the audit now runs unless every planned or changed file is clearly no attack surface
+test('needsSecurity runs by default: any code file, or no file to judge; only documentation, tests, styles and assets skip it (#23)', () => {
+  const at = (goal, planned, opts) => needsSecurity(readPhaseInfo(project({ phases: [{ n: 4, goal }], files: planned ? { 'phases/04-x/04-01-PLAN.md': `---\nfiles_modified: [${planned.join(', ')}]\n---\n` } : {} }), 4), opts);
+  const DEFAULT = 'the audit runs unless every planned or changed file is documentation, a test, a style or an asset';
+  assert.deepEqual(at('Вкладки медиа и счётчики', ['server/routes/media.js', 'web/tabs.css']), { yes: true, byDefault: true, why: `code file "server/routes/media.js": ${DEFAULT}` });
+  assert.deepEqual(at('Tidy the page', ['src/ui/page.js', 'src/author.js']), { yes: true, byDefault: true, why: `code file "src/author.js": ${DEFAULT}` });
+  assert.deepEqual(at('Tidy the page'), { yes: true, byDefault: true, why: 'no planned or changed file to judge: the audit runs' });
+  const quiet = ['README.md', 'docs/guide.md', 'test/page.test.js', 'src/ui/page.spec.ts', 'web/tabs.css', 'public/logo.png', 'tests/fixtures/data.json'];
+  assert.deepEqual(at('Tidy the page', quiet), { yes: false, why: 'no auth, private data or cross-user words in the goal, requirements or success criteria, and every planned or changed file is documentation, a test, a style or an asset' });
+  // the build's changed files count too
+  assert.deepEqual(at('Tidy the page', quiet, { files: ['src/api/media.js'] }), { yes: true, byDefault: true, why: `code file "src/api/media.js": ${DEFAULT}` });
+  assert.deepEqual(at('Tidy the page', quiet, { files: ['src/auth/session.js'] }), { yes: true, why: 'changed file "src/auth/session.js" (auth path)' });
 });
 
 test('SIGNALS: frozen sets of regular expressions; a Cyrillic stem never matches inside a word', () => {

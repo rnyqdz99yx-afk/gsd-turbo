@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { DEFAULTS, GATE_NAMES, LANE_MODES, loadConfig, initConfig, deepMerge, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, planDraftsSettings, pushSettings, EFFORTS, BUILD_ROLES, leanSettings, prepSettings, laneEffort, buildSettings } from '../lib/config.mjs';
+import { DEFAULTS, GATE_NAMES, LANE_MODES, loadConfig, initConfig, deepMerge, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, planDraftsSettings, pushSettings, EFFORTS, BUILD_ROLES, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight } from '../lib/config.mjs';
 import { findProjectRoot, turboDir, claudeHome } from '../lib/paths.mjs';
 import { writeJsonAtomic, readJson } from '../lib/fsx.mjs';
 
@@ -108,6 +108,19 @@ test('tmpGitRepo ignores the global git config (hooks, autocrlf)', (t) => {
   const get = (key) => execFileSync('git', ['config', key], { cwd: repo, encoding: 'utf8' }).trim();
   assert.equal(get('core.autocrlf'), 'false');
   assert.notEqual(path.resolve(repo, get('core.hooksPath')), path.resolve(hooks));
+});
+
+test('a test run started by git (GIT_DIR and GIT_WORK_TREE inherited) never acts on the caller\'s repository', () => {
+  const host = tmpGitRepo();
+  const state = () => [execFileSync('git', ['rev-parse', 'HEAD'], { cwd: host, encoding: 'utf8' }), fs.readFileSync(path.join(host, '.git', 'config'), 'utf8')];
+  const before = state();
+  const helper = new URL('./helpers/tmp.mjs', import.meta.url).href;
+  const code = `import { tmpGitRepo } from ${JSON.stringify(helper)}; process.stdout.write(tmpGitRepo());`;
+  const env = { ...process.env, GIT_DIR: path.join(host, '.git'), GIT_WORK_TREE: host };
+  const made = execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env, windowsHide: true });
+  assert.notEqual(path.resolve(made), path.resolve(host));
+  assert.ok(fs.existsSync(path.join(made, '.git', 'config')));
+  assert.deepEqual(state(), before);
 });
 
 test('writeJsonAtomic throws and leaves no tmp file when the rename fails', () => {
@@ -307,7 +320,7 @@ test('Stage 5 B13: plan_drafts defaults, digit strings accepted, every invalid v
 test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strings, partial objects, every invalid value names its key', () => {
   assert.deepEqual(EFFORTS, ['low', 'medium', 'high', 'xhigh', 'max']);
   assert.deepEqual(BUILD_ROLES, ['slicer', 'builder', 'fixer', 'researcher', 'reviewer', 'verifier']);
-  const build = { enabled: true, maxBuilders: 4, maxSessions: 6, effort: { slicer: 'high', builder: 'high', fixer: 'high', researcher: 'medium', reviewer: 'high', verifier: 'medium' }, stallMin: 15, timeoutMin: 120, adoptPlans: false };
+  const build = { enabled: true, maxBuilders: 4, maxSessions: 6, effort: { slicer: 'high', builder: 'high', fixer: 'high', researcher: 'medium', reviewer: 'high', verifier: 'medium' }, stallMin: 15, timeoutMin: 120, adoptPlans: false, flakeRerun: true };
   assert.deepEqual(leanSettings(DEFAULTS), { enabled: true, stateBudgetKb: 16, keep: [] });
   assert.deepEqual(prepSettings(DEFAULTS), { lookahead: 1 });
   assert.equal(laneEffort(DEFAULTS), 'high');
@@ -354,6 +367,7 @@ test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strin
     [{ build: { timeout_min: 721 } }, 'build.timeout_min', /from 5 to 720/],
     [{ build: { stall_min: 60, timeout_min: 60 } }, 'build.stall_min', /must be less than build\.timeout_min/],
     [{ build: { adopt_plans: 'no' } }, 'build.adopt_plans', /must be true or false/],
+    [{ build: { flake_rerun: 'yes' } }, 'build.flake_rerun', /must be true or false/],
     [{ lean: { keep: 'context_window' } }, 'lean.keep', /must be a list of lean keys \(workflow\.nyquist_validation, .*context_window\)$/],
     [{ lean: { keep: ['workflow.research'] } }, 'lean.keep', /names "workflow\.research", which is not a lean key/],
   ];
@@ -361,5 +375,49 @@ test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strin
   for (const [cfg, key, re] of bad) {
     const get = getter[key.split('.')[0]];
     assert.throws(() => get(cfg), (e) => e.message.startsWith(`invalid turbo config ${key}: `) && re.test(e.message), `${key} ${JSON.stringify(cfg)}`);
+  }
+});
+
+test('lanes.preflight and lanes.env (#26, #19): optional, off without them, malformed values refused with the key named', () => {
+  // absent, or both commands empty: no preflight; absent: no variables (a project without them runs as before)
+  for (const cfg of [{}, DEFAULTS, { lanes: { preflight: {} } }, { lanes: { preflight: { command: ' ', check: '' } } }]) assert.equal(lanePreflight(cfg), null, JSON.stringify(cfg));
+  for (const cfg of [{}, DEFAULTS, { lanes: { env: {} } }]) assert.deepEqual(laneEnv(cfg), {});
+  assert.equal('preflight' in DEFAULTS.lanes || 'env' in DEFAULTS.lanes, false);
+  // read through loadConfig from a hand-edited file; a digit string is a number of seconds
+  const root = tmpDir('pf-keys');
+  fs.mkdirSync(path.join(root, '.planning', 'turbo'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), JSON.stringify({ lanes: { preflight: { command: ' docker compose up -d db ', check: 'pg_isready', timeout_seconds: '90' }, env: { TEST_DB: 'app_test_{slot}', Redis_Db: '{slot}', FIXED: '1' } } }));
+  const c = loadConfig(root);
+  assert.deepEqual(lanePreflight(c), { command: 'docker compose up -d db', check: 'pg_isready', timeoutSeconds: 90 });
+  assert.deepEqual(lanePreflight({ lanes: { preflight: { check: 'true' } } }), { command: '', check: 'true', timeoutSeconds: 120 });
+  assert.deepEqual(laneEnv(c), { TEST_DB: 'app_test_{slot}', Redis_Db: '{slot}', FIXED: '1' });
+  // the limit stays under half of build.timeout_min (a 5-minute build limit allows less than 150 s)
+  assert.equal(lanePreflight({ lanes: { preflight: { check: 'x', timeout_seconds: 149 } }, build: { timeout_min: 5 } }).timeoutSeconds, 149);
+  const secret = 'hunter2-value';
+  const bad = [
+    [{ lanes: { preflight: 'docker compose up' } }, 'lanes.preflight', /must be an object/],
+    [{ lanes: { preflight: { command: 'x', timeout: 5 } } }, 'lanes.preflight.timeout', /unknown key \(only command, check, timeout_seconds\)/],
+    [{ lanes: { preflight: { command: ['docker'] } } }, 'lanes.preflight.command', /must be a command string/],
+    [{ lanes: { preflight: { check: 1 } } }, 'lanes.preflight.check', /must be a command string/],
+    [{ lanes: { preflight: { check: 'x', timeout_seconds: 0 } } }, 'lanes.preflight.timeout_seconds', /must be a whole number of seconds from 1 to 600/],
+    [{ lanes: { preflight: { check: 'x', timeout_seconds: 601 } } }, 'lanes.preflight.timeout_seconds', /from 1 to 600/],
+    [{ lanes: { preflight: { check: 'x', timeout_seconds: 1.5 } } }, 'lanes.preflight.timeout_seconds', /from 1 to 600/],
+    [{ lanes: { preflight: { check: 'x', timeout_seconds: 150 } }, build: { timeout_min: 5 } }, 'lanes.preflight.timeout_seconds', /must be less than half of build\.timeout_min \(150 s\)/],
+    [{ lanes: { env: ['TEST_DB=x'] } }, 'lanes.env', /must be an object of variable names and values/],
+    [{ lanes: { env: { '1DB': 'x' } } }, 'lanes.env', /"1DB" is no variable name/],
+    [{ lanes: { env: { 'TEST-DB': 'x' } } }, 'lanes.env', /"TEST-DB" is no variable name/],
+    [{ lanes: { env: { TURBO_LANE: '0' } } }, 'lanes.env.TURBO_LANE', /is set by turbo or Claude Code itself/],
+    [{ lanes: { env: { claude_config_dir: 'x' } } }, 'lanes.env.claude_config_dir', /is set by turbo or Claude Code itself/],
+    [{ lanes: { env: { Path: 'x' } } }, 'lanes.env.Path', /is set by turbo/],
+    [{ lanes: { env: { tmpdir: 'x' } } }, 'lanes.env.tmpdir', /is set by turbo/],
+    [{ lanes: { env: { DB: 'a', db: 'b' } } }, 'lanes.env.db', /is listed twice/],
+    [{ lanes: { env: { PORT: 5432 } } }, 'lanes.env.PORT', /must be a string on one line/],
+    [{ lanes: { env: { DB: `a\n${secret}` } } }, 'lanes.env.DB', /must be a string on one line/],
+    [{ lanes: { env: { DB: `${secret}_{slots}` } } }, 'lanes.env.DB', /has an unknown placeholder \{slots\} \(only \{slot\}\)/],
+    [{ lanes: { env: { DB: '{SLOT}' } } }, 'lanes.env.DB', /unknown placeholder \{SLOT\}/],
+  ];
+  for (const [cfg, key, re] of bad) {
+    const get = key.startsWith('lanes.env') ? laneEnv : lanePreflight;
+    assert.throws(() => get(cfg), (e) => e.message.startsWith(`invalid turbo config ${key}: `) && re.test(e.message) && !e.message.includes(secret), `${key} ${JSON.stringify(cfg)}`);
   }
 });

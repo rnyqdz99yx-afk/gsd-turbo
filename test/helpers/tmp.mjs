@@ -3,6 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
+// A test run that git itself started (git bisect run, a hook, rebase --exec) inherits GIT_DIR and its kin, and every
+// git call of the tests would then act on the developer's own repository: fixture commits on its HEAD, its config
+// rewritten (seen 2026-12-03 under git bisect run in a linked worktree). The tests' repositories are found by cwd alone.
+for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_NAMESPACE']) delete process.env[k];
+
 export function tmpDir(prefix = 't') {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `turbo-${prefix}-`)));
 }

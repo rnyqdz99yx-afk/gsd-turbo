@@ -65,7 +65,7 @@ test('turbo-run questions and answer take their values through cli-phase VALUE_F
   const cli = (args) => execFileSync(process.execPath, [CLI, ...args], { cwd: here, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   cli(['questions', '--project', named, '32']);
   // the argv the turbo-view pane builds (mod/hooks/view-model.mjs answerArgv): the text last, after every real flag
-  assert.match(cli(['answer', '--project', named, '32', '32-09-t2', '--by', 'pane', '--rev', '1', '--text', '--project']), /^answered 32-09-t2: --project, pane, \S+ · committed\n$/);
+  assert.match(cli(['answer', '--project', named, '32', '32-09-t2', '--by', 'pane', '--rev', '1', '--text', '--project']), /^answered 32-09-t2: --project \(condition: the checkpoint offers the options the plan lists\), pane, \S+ · committed\n$/);
   assert.deepEqual(readAnswers(named, '32').map((r) => [r.answer, r.by]), [['--project', 'pane']]);
   assert.deepEqual(readAnswers(here, '32'), []);
 });

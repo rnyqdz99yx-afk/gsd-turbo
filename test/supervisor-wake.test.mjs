@@ -126,9 +126,23 @@ test('the owner answered every question the lane stopped for: claude stop, then 
   assert.equal(s.lane.sessionId, '1a2b3c4d');
   assert.equal(s.lane.launchedAt, h.now().toISOString(), 'the needs-owner record no longer counts');
   assert.ok(h.logs.includes('wake phase 2: woke session 1a2b3c4d'));
+  // v0.11.10: the log names who answered
+  assert.ok(h.logs.some((l) => l.endsWith(': answered: 02-01-t2 by the owner; waking session 1a2b3c4d')), h.logs.join('\n'));
   h.advance(1);
   s = await tick(s, h.ctx);
   assert.equal(h.resumed.length, 1, 'the woken session works: no second wake');
+});
+
+// v0.11.10 (live run 2026-12-04: an answer given --by agent was logged as the owner's): the wake names the assistant
+test('an answer of the owner\'s assistant wakes the lane as the assistant\'s in the log, never as the owner\'s', async () => {
+  const h = harness();
+  let s = await stoppedLane(h);
+  answerQuestion({ root: h.root, phase: '2', id: '02-01-t2', option: 1, by: 'agent', laneRunning: true });
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.equal(h.resumed.length, 1);
+  assert.ok(h.logs.some((l) => l.endsWith(": answered: 02-01-t2 by the owner's assistant, not by the owner; waking session 1a2b3c4d")), h.logs.join('\n'));
+  assert.ok(!h.logs.some((l) => /the owner answered/.test(l)), h.logs.join('\n'));
 });
 
 test('an open stop keeps the lane waiting; the same answers wake it twice at most, then the owner is told again', async () => {

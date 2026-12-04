@@ -104,6 +104,11 @@ const VIEW_WORDS = {
     buildOver: { done: () => 'Build finished: the phase is closed', ready: () => 'Build finished: the phase is built and waits for its merge and close', merged: () => 'Build finished: the phase is merged into the main branch and waits for its close', failed: (step) => `Build stopped by a failure at: ${step}`, dead: (step) => `Build is not running: it stopped at: ${step}` },
     slicesHead: (m, n) => `slices ${m} of ${n} merged`,
     slicesBuilding: (k) => `${k} building`,
+    // #34 (v0.11.9): slices whose builder finished and whose merge waits, counted apart from the ones still building;
+    // such a slice's row, and why its merge waits when the phase tests are red
+    slicesBuilt: (k) => `${k} built, waiting to merge`,
+    sliceBuilt: 'built, waits for its merge',
+    sliceBuiltRed: 'the phase tests are red',
     slicesWaiting: (k) => `${k} waiting`,
     slicesYours: (k) => `${k} ${k === 1 ? 'waits' : 'wait'} for you`,
     slicesRed: 'tests red, fixing',
@@ -219,6 +224,9 @@ const VIEW_WORDS = {
     buildOver: { done: () => 'Сборка закончена: фаза закрыта', ready: () => 'Сборка закончена: фаза собрана, ждёт слияния и закрытия', merged: () => 'Сборка закончена: фаза влита в основную ветку, ждёт закрытия', failed: (step) => `Сборка остановлена сбоем на шаге: ${step}`, dead: (step) => `Сборка не идёт: остановилась на шаге: ${step}` },
     slicesHead: (m, n) => `куски: слито ${m} из ${n}`,
     slicesBuilding: (k) => `собираются ${k}`,
+    slicesBuilt: (k) => `собраны, ждут слияния ${k}`,
+    sliceBuilt: 'собран, ждёт слияния',
+    sliceBuiltRed: 'тесты фазы красные',
     slicesWaiting: (k) => `в очереди ${k}`,
     slicesYours: (k) => `ждут вас ${k}`,
     slicesRed: 'тесты красные, чиню',
@@ -739,7 +747,9 @@ export function buildRows(build, lang) {
   if (!build || typeof build !== 'object' || Array.isArray(build)) return [];
   const t = TEXT[lang === 'ru' ? 'ru' : 'en'];
   const slices = list(build.slices);
-  const building = slices.filter((s) => s?.state === 'dispatched' || s?.state === 'running').length;
+  // #34 (v0.11.9): a slice built and waiting for its merge (buildOf) is counted apart: «N building» are sessions at work
+  const built = slices.filter((s) => s?.built === true).length;
+  const building = slices.filter((s) => (s?.state === 'dispatched' || s?.state === 'running') && s.built !== true).length;
   const yours = slices.filter((s) => s?.state === 'owner').length;
   const count = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
   // v0.6.1: one build line: the step, the slices merged / building / waiting, the gap round, the current fix round
@@ -749,6 +759,7 @@ export function buildRows(build, lang) {
     over ? t.buildOver[over](buildWord(t, build.step)) : t.buildHead(buildWord(t, build.step)),
     build.total > 0 ? t.slicesHead(build.merged, build.total) : null,
     building ? t.slicesBuilding(building) : null,
+    built ? t.slicesBuilt(built) : null,
     count(build.waiting) ? t.slicesWaiting(build.waiting) : null,
     yours ? t.slicesYours(yours) : null,
     build.red ? t.slicesRed : null,
@@ -763,7 +774,9 @@ export function buildRows(build, lang) {
   for (const s of slices) {
     if (!SLICE_ROWS.has(s?.state) || (over && (s.state === 'dispatched' || s.state === 'running'))) continue;
     const time = Number.isFinite(s.elapsedMs) ? fmtDuration(t, s.elapsedMs) : null;
-    rows.push(`  ${[cut(s.id, 20), t.sliceState[s.state] ?? s.state, s.action ? doingWords(t, s.action) : null, time].filter(Boolean).join(' · ')}`);
+    // (#34) built: «<id> · built, waits for its merge», why when the phase tests are red, the time since it was built
+    if (s.built === true) rows.push(`  ${[cut(s.id, 20), t.sliceBuilt, build.red ? t.sliceBuiltRed : null, time].filter(Boolean).join(' · ')}`);
+    else rows.push(`  ${[cut(s.id, 20), t.sliceState[s.state] ?? s.state, s.action ? doingWords(t, s.action) : null, time].filter(Boolean).join(' · ')}`);
   }
   return rows;
 }

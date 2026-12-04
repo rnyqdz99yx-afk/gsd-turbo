@@ -16,8 +16,8 @@ const S2 = 'b4000000-0000-4000-8000-000000000002';
 const SR = 'b4000000-0000-4000-8000-000000000009';
 
 // A checkout whose supervisor runs phase 5 on the build path: 05-01 merged, 05-02 building (its session edits
-// src/b.js, started 6 min ago), 05-03 waiting for the owner's card ask-1, 05-04 waiting.
-function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined } = {}) {
+// src/b.js, started 6 min ago), 05-03 waiting for the owner's card ask-1, 05-04 waiting. s2: fields of 05-02's record.
+function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, s2 = {} } = {}) {
   const root = tmpDir('view-build');
   const run = path.join(root, '.planning', 'turbo', 'run');
   fs.mkdirSync(run, { recursive: true });
@@ -32,7 +32,7 @@ function buildLaneProject({ step = 'build', red = null, pendingRed = null, path:
       v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, edges: [], order: ['05-01', '05-02', '05-03', '05-04'], red, pendingRed, hold: null, ...(limitWaits ? { limitWaits } : {}),
       slices: {
         '05-01': slice('merged', { tests: 'green' }),
-        '05-02': slice('running', { worktree: wt, pid: 777, sessions: [{ id: S2, role: 'builder', at: ago(6), transcript: t2 }] }),
+        '05-02': slice('running', { worktree: wt, pid: 777, sessions: [{ id: S2, role: 'builder', at: ago(6), transcript: t2 }], ...s2 }),
         '05-03': slice('owner', { question: 'ask-1' }),
         '05-04': slice('waiting'),
       },
@@ -175,6 +175,38 @@ test('the text view and the pane print the same build lines', async () => {
   const early = viewOf(buildLaneProject({ state: false }));
   assert.deepEqual(buildRows(early.lanes[0].build, 'en'), ['Build: starting the build']);
   for (const v of [base, ru, red, review, fixing, gap, early]) assert.equal(formatView(v), pane.paneLines(pane.render(v)).join('\n'), v.ui.lang);
+});
+
+test('#34 (v0.11.9): a slice whose builder finished and whose merge waits reads as built, with the time since; red tests are its reason', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const inRu = (v) => ({ ...v, ui: { ...v.ui, lang: 'ru' } });
+  const same = (build, lang, want) => {
+    assert.deepEqual(buildRows(build, lang).slice(0, 2), want, lang);
+    assert.deepEqual(pane.buildRows(build, lang).slice(0, 2), want, `pane ${lang}`);
+  };
+  // 05-02's session started 6 min ago and its last action is an edit; its builder finished 4 min ago (the build marked
+  // it built and queued it for its merge): no action from the transcript, the time since it was built
+  const built = viewOf(buildLaneProject({ s2: { pid: null, built: ago(4) } }));
+  assert.deepEqual(built.lanes[0].build.slices[0], { id: '05-02', state: 'running', built: true, question: null, action: null, elapsedMs: 240000, lastAt: null });
+  same(built.lanes[0].build, 'en', ['Build: building slices · slices 1 of 4 merged · 1 built, waiting to merge · 1 waiting · 1 waits for you', '  05-02 · built, waits for its merge · 4m']);
+  same(built.lanes[0].build, 'ru', ['Сборка: собираю куски · куски: слито 1 из 4 · собраны, ждут слияния 1 · в очереди 1 · ждут вас 1', '  05-02 · собран, ждёт слияния · 4 мин']);
+  // the phase tests red: the reason its merge waits
+  const red = viewOf(buildLaneProject({ red: { after: '05-01', tries: 1 }, s2: { pid: null, built: ago(4) } }));
+  same(red.lanes[0].build, 'en', ['Build: building slices · slices 1 of 4 merged · 1 built, waiting to merge · 1 waiting · 1 waits for you · tests red, fixing · fix round 1', '  05-02 · built, waits for its merge · the phase tests are red · 4m']);
+  same(red.lanes[0].build, 'ru', ['Сборка: собираю куски · куски: слито 1 из 4 · собраны, ждут слияния 1 · в очереди 1 · ждут вас 1 · тесты красные, чиню · круг исправлений 1', '  05-02 · собран, ждёт слияния · тесты фазы красные · 4 мин']);
+  assert.ok(formatView(red).split('\n').includes('    05-02 · built, waits for its merge · the phase tests are red · 4m'), formatView(red));
+  for (const v of [built, red, inRu(built), inRu(red)]) assert.equal(formatView(v), pane.paneLines(pane.render(v)).join('\n'), v.ui.lang);
+  // a slice still running with no live pid and no mark (its session waits out the account's usage limit) is not built:
+  // it reads as building, from its transcript, as before
+  const ahead = new Date(NOW.getTime() + 90 * 60000).toISOString();
+  const limit = viewOf(buildLaneProject({ s2: { pid: null }, limitWaits: { 'slice 05-02': ahead } }));
+  assert.deepEqual(limit.lanes[0].build.slices[0], { id: '05-02', state: 'running', question: null, action: { tool: 'Edit', detail: 'src/b.js' }, elapsedMs: 360000, lastAt: ago(1) });
+  same(limit.lanes[0].build, 'en', [buildRows(limit.lanes[0].build, 'en')[0], '  05-02 · building · editing src/b.js · 6m']);
+  assert.match(buildRows(limit.lanes[0].build, 'en')[0], / · 1 building · .*usage limit/);
+  // a mark on a slice that is not running (the build never writes one: any move takes it away) makes nothing built
+  const merged = viewOf(buildLaneProject({ s2: { state: 'merged', pid: null, built: ago(4) } }));
+  assert.equal(merged.lanes[0].build.slices.some((s) => s.id === '05-02'), false);
+  for (const v of [limit, inRu(limit), merged]) assert.equal(formatView(v), pane.paneLines(pane.render(v)).join('\n'), v.ui.lang);
 });
 
 test('the band names the build step', async () => {

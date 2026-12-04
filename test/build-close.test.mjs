@@ -751,6 +751,28 @@ test('close: past gap_rounds the owner gets a card that GSD will refuse; only th
   }
 });
 
+// review of 0.11.7: the owner accepted the gap as it is on a gap round's card (state.gapOverrides), the report still says
+// gaps_found, and the assistant answered Go on at the verify card. A slot never reports ready on that: the supervisor's
+// merge would run GSD's phase.complete, which reads the status alone and refuses. A gap round, else the owner's card.
+test('close in a slot: gaps the owner accepted on a gap round\'s card, still gaps_found, after the assistant\'s Go on: never ready without a gap round or the owner\'s card (review of 0.11.7)', async (t) => {
+  const own = { truth: GAP, card: 'ask-1', by: 'telegram', at: '2026-12-04T10:00:00.000Z' };
+  const gapPlan = compactPlan({ id: '05-02', files: ['src/c.js'], extra: ['gap_closure: true'] });
+  const a = await unsignedClose(t, { by: 'agent', script: { plans: { [`${REL}/05-02-PLAN.md`]: gapPlan } } });
+  a.ctx.state.gapOverrides = [own];
+  a.ctx.save();
+  assert.equal(await runStep(a.ctx, 'close'), 'gap');
+  assert.notEqual(readLaneStatus(a.p.root, '5')?.status, 'ready');
+  assert.equal(a.ctx.state.gapRounds, 1);
+
+  const b = await unsignedClose(t, { by: 'agent', rounds: 1 });
+  b.ctx.state.gapOverrides = [own];
+  b.ctx.save();
+  const seen = answerBy(t, b.p.slot, 3, 'pane');
+  assert.equal(await runStep(b.ctx, 'close'), 'stopped');
+  assert.match(seen[0].question, /GSD will refuse to complete this phase/);
+  assert.notEqual(readLaneStatus(b.p.root, '5')?.status, 'ready');
+});
+
 test('close in a checkout: gaps the owner\'s assistant accepted never reach phase.complete (#12)', async (t) => {
   const r = await closeRig(t, { setup: (x) => { x.write(`${REL}/05-VERIFICATION.md`, gapsAndHuman); x.commit('docs: v'); } });
   setStep(r.ctx.state, 'verify', acceptedBy('agent', gapsAndHuman));

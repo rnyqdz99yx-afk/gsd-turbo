@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { buildRig, claudeHome, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { adoptRound, endedByShutdown, neededPaths, openBuild, resetTime, runBuild, runStep, setStep } from '../lib/build.mjs';
+import { adoptRound, distinctTests, endedByShutdown, neededPaths, openBuild, resetTime, runBuild, runStep, setStep } from '../lib/build.mjs';
 import { askOwner, markDelivered, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
@@ -855,6 +855,9 @@ test('a test red at the phase base makes no merge red: no fixer, every slice mer
   assert.equal((log.match(/the tests at the phase base [0-9a-f]{7} run once/g) ?? []).length, 1, 'the base runs once a phase');
   // the base's worktree is gone
   assert.ok(!r.git('worktree', 'list').includes('base-p5'));
+  // v0.11.10: the end of the build step lists what its green does not cover
+  assert.match(log, /the tests still excused as red before this phase \(1\), which a green of this phase does not cover: test\/old\.test\.js > old is red \(each failed in a run of this build as at the phase base [0-9a-f]{7}; its log: .*tests-base-[0-9a-f]{7}\.log\)/);
+  assert.equal(base.signs['test/old.test.js > old is red'].sig, 'AssertionError: # == #');
 });
 
 // v0.11.7 (live run 2026-12-03: the base run's checkout had no whole dependencies that minute; its one red test, on
@@ -957,6 +960,125 @@ test('v0.11.7: a phase base faulty once runs again and is taken from the second 
   assert.deepEqual(bb.alone.passed, ['old flaky', 'test/old.test.js > old flaky']);
   assert.match(bb.alone.log, /tests-base-[0-9a-f]{7}-alone\.log$/);
   assert.match(read(b, '.planning/turbo/logs/supervisor.log'), /the phase base's red test passes when run again alone \(test\/old\.test\.js > old flaky\): not kept as red before this phase/);
+});
+
+// v0.11.10 (live runs 2026-12-03 and 2026-12-04: a base red excused by name for the whole phase hid a later failure the
+// phase brought in; a base run under a fault of the machine excused tests that every earlier run had passed): a base
+// red is excused only while it fails the same way, never once a run of this phase passed it, and never when it fails on
+// a package the project's lockfile names.
+const GUARD_A = "const test = require('node:test');\ntest('old guard', () => { const a = require('../src/a.js'); a.extra(); });\n";
+
+test('v0.11.10: a test red at the phase base that fails another way after a merge is a new red; its fixer gets both lines', async (t) => {
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    config: { build: { flake_rerun: false } },
+    slices: { '05-01': { files: files('a') } },
+    script: { fixes: [{ files: { 'src/a.js': 'module.exports = Object.assign(() => 1, { extra: () => {} });\n' }, message: 'fix(05): the guard', result: 'fixed' }] },
+    before: (x) => {
+      x.write('test/guard.test.js', GUARD_A);
+      x.commit('test: a guard of a module the phase adds');
+    },
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const base = r.ctx.state.baseRed;
+  assert.deepEqual(base.tests, ['old guard', 'test/guard.test.js > old guard']);
+  assert.equal(base.signs['test/guard.test.js > old guard'].sig, "Error: Cannot find module '<path>'");
+  assert.equal(fixerActs(r), 1, 'the new red has its fixer');
+  const [fixer] = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
+  assert.ok(fixer.stdin.includes('This test was red at the phase base already, but it fails another way now, so it is yours: "test/guard.test.js > old guard" (at the phase base: Error: Cannot find module \'../src/a.js\'; now: TypeError: a.extra is not a function).'), fixer.stdin);
+  const log = read(r, '.planning/turbo/logs/supervisor.log');
+  assert.match(log, /base red: a test red at the phase base fails another way now, so it counts as red: test\/guard\.test\.js > old guard \(at the base: Error: Cannot find module '\.\.\/src\/a\.js'; now: TypeError: a\.extra is not a function\)/);
+  assert.doesNotMatch(log, /only tests red at the phase base already failed/);
+  assert.equal(r.ctx.state.red, null, 'the retest after the fix is green');
+});
+
+test('v0.11.10: a base red that passed in an earlier run of this phase is not excused: the machine or the base checkout differs', async (t) => {
+  const busy = path.join(tmpDir('busy'), 'busy').replace(/\\/g, '/');
+  // it reads src/b.js (when there): 05-02's targeted run takes it in; the first merge's run is full
+  const temp = `const test = require('node:test');\nconst fs = require('node:fs');\ntest('temp writes', () => {\n  try { require('../src/b.js'); } catch { /* not there yet */ }\n  if (fs.existsSync(${JSON.stringify(busy)})) throw new Error('EBUSY: resource busy or locked, rename 4711');\n});\n`;
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { wave: 2, deps: ['05-01'] }) },
+    config: { build: { max_builders: 1, flake_rerun: false } },
+    slices: { '05-01': { files: files('a') }, '05-02': { files: files('b') } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+    before: (x) => {
+      x.write('test/temp.test.js', temp);
+      x.commit('test: a test that writes in the temp folder');
+    },
+  });
+  // the machine's fault begins after the first merge's run passed that test
+  r.ctx.deps.checkpoint = (n) => {
+    if (n === 'merged:05-02') fs.writeFileSync(busy, '');
+  };
+  every(t, () => Boolean(openCard(r.root)) && (answer(r.root, openCard(r.root).id, 2), true)); // a card: Stop here
+  assert.equal(await runStep(r.ctx, 'build'), 'stopped', r.lines.join('\n'));
+  const base = r.ctx.state.baseRed;
+  assert.deepEqual(base.tests, ['temp writes', 'test/temp.test.js > temp writes'], 'red at the base under the same fault');
+  assert.match(base.passedIn['temp writes'], /^tests-[0-9a-f]{7}\.log$/);
+  assert.equal(r.ctx.state.slices['05-02'].tests, 'red', 'the merge does not count green');
+  assert.equal(fixerActs(r), 1);
+  const log = read(r, '.planning/turbo/logs/supervisor.log');
+  assert.match(log, /base red: a test red at the phase base passed in tests-[0-9a-f]{7}\.log, an earlier run of this phase's build \(temp writes\): the machine or the base checkout differs from that run \(or this phase made it pass\), so the red at the base does not excuse it; it counts as red/);
+  assert.doesNotMatch(log, /only tests red at the phase base already failed/);
+});
+
+const LOCK = (pkg) => `${JSON.stringify({ name: 'demo', lockfileVersion: 3, packages: { '': { name: 'demo' }, [`node_modules/${pkg}`]: { version: '1.0.0' } } }, null, 2)}\n`;
+test('v0.11.10: base reds on a package the lockfile names are a state of the base checkout and not excused: a load smoke and a file that fails to load', async (t) => {
+  const smoke = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('loads every module', () => {\n  const errors = [];\n  for (const m of ['no-such-package-q7', 'no-such-package-q8']) {\n    try { require(m); } catch (e) { errors.push(e.message.split(/\\r?\\n/)[0]); }\n  }\n  assert.deepEqual(errors, []);\n});\n";
+  const top = "const test = require('node:test');\nrequire('no-such-package-q7');\ntest('never runs', () => {});\n";
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    config: { build: { flake_rerun: false } },
+    slices: { '05-01': { files: files('a') } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+    before: (x) => {
+      x.write('package-lock.json', LOCK('no-such-package-q7'));
+      x.write('test/smoke.test.js', smoke);
+      x.write('test/top.test.js', top);
+      x.commit('test: a load smoke, and a module that needs a package');
+    },
+  });
+  every(t, () => Boolean(openCard(r.root)) && (answer(r.root, openCard(r.root).id, 2), true)); // a card: Stop here
+  assert.equal(await runStep(r.ctx, 'build'), 'stopped');
+  const base = r.ctx.state.baseRed;
+  assert.deepEqual(base.tests, [], 'nothing excused');
+  assert.deepEqual([base.lockMissing.pkgs, base.lockMissing.lockfiles], [['no-such-package-q7'], ['package-lock.json']]);
+  assert.equal(distinctTests(base.lockMissing.tests).length, 2, base.lockMissing.tests.join('; '));
+  assert.ok(base.lockMissing.tests.includes('test/smoke.test.js > loads every module'));
+  assert.equal(r.ctx.state.slices['05-01'].tests, 'red', 'the merge does not count green');
+  const log = read(r, '.planning/turbo/logs/supervisor.log');
+  assert.match(log, /the phase base's red tests fail on packages the project's lockfile names \(no-such-package-q7; package-lock\.json\) and its checkout lacks: a state of the base checkout, not a red of its code, so they are not excused/);
+  assert.doesNotMatch(log, /only tests red at the phase base already failed/);
+});
+
+test('v0.11.10: a base record from before 0.11.10 (no signs) reads them from its base log; with that log gone its tests are excused by name', async (t) => {
+  for (const gone of [false, true]) {
+    const r = await loopRig(t, {
+      plans: { '05-01': plan('05-01', 'a') },
+      config: { build: { flake_rerun: false } },
+      slices: { '05-01': { files: files('a') } },
+      script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+      before: redBase,
+    });
+    const log = path.join(tmpDir('old-base'), 'tests-base-old.log');
+    if (!gone) fs.writeFileSync(log, ['✖ failing tests:', '', 'test at test/old.test.js:3:1', '✖ old is red (1ms)', '  Error: another failure at the base', ''].join('\n'));
+    r.ctx.state.baseRed = { sha: r.ctx.state.base, green: false, tests: ['old is red', 'test/old.test.js > old is red'], known: true, why: null, log, at: '2026-12-01T00:00:00.000Z' };
+    r.ctx.save();
+    every(t, () => Boolean(openCard(r.root)) && (answer(r.root, openCard(r.root).id, 2), true)); // a card: Stop here
+    assert.equal(await runStep(r.ctx, 'build'), gone ? 'done' : 'stopped', String(gone));
+    const text = read(r, '.planning/turbo/logs/supervisor.log');
+    assert.doesNotMatch(text, /the tests at the phase base [0-9a-f]{7} run once/, 'the record stands: no base run');
+    if (gone) {
+      assert.match(text, /the record of the tests red at the phase base comes from an older turbo and its log .* is gone: its 1 red test\(s\) are excused by name, as before/);
+      assert.equal(r.ctx.state.baseRed.signs, null);
+      assert.equal(fixerActs(r), 0);
+    } else {
+      assert.match(text, /the record of the tests red at the phase base comes from an older turbo: how its red tests fail is read from its log /);
+      assert.equal(r.ctx.state.baseRed.signs['test/old.test.js > old is red'].sig, 'Error: another failure at the base');
+      assert.match(text, /fails another way now, so it counts as red: test\/old\.test\.js > old is red \(at the base: Error: another failure at the base; now: AssertionError/);
+      assert.equal(fixerActs(r), 1);
+    }
+  }
 });
 
 test('with a red base, the fixer of a red merge gets only the tests it turned red and its slice\'s files', async (t) => {

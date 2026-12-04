@@ -169,6 +169,19 @@ test('haltQuestion: plain words in the owner\'s language', () => {
   }
 });
 
+// v0.11.10: the review card at the phase's end says how many tests are still excused as red before the phase (the
+// green test runs do not cover them), and names them in its details; the plain-words check takes it
+test('haltQuestion: the review card counts the tests still excused as red before the phase and names them in its details', () => {
+  const excused = ['test/smoke.test.js > loads every module', 'loads every module', 'test/temp.test.js > temp writes'];
+  for (const lang of ['en', 'ru']) {
+    const q = haltQuestion('review', { phase: '5', lang, facts: { findings: [{ code: 'CR-01', severity: 'critical', title: 'a leak' }], report: 'x/05-REVIEW.md', excused } });
+    assert.match(q.context, lang === 'en' ? /Tests red before this phase and still excused: 2; the green test runs do not cover them\./ : /Тестов, красных ещё до этой фазы и всё ещё прощённых: 2; зелёные прогоны их не покрывают\./);
+    assert.ok(q.details.includes('still excused as red before this phase (2): test/smoke.test.js > loads every module; test/temp.test.js > temp writes'), q.details.join('\n'));
+    assert.doesNotThrow(() => laneQuestion({ ...q, phase: '5', id: 'ask-1', lang }), lang);
+  }
+  assert.ok(!haltQuestion('review', { phase: '5', lang: 'en', facts: { findings: [] } }).context.includes('excused'));
+});
+
 // v0.6.1 (review): a card a session writes twice in the other language goes as it is, never fails the build
 test('a card refused twice for the language alone is asked as it is, with a warning', async (t) => {
   const ru = 'Нужно.\n## OWNER QUESTION\nQuestion: Какое приветствие выбрать боту?\nContext: Подходят оба.\nOptions:\n1. Официальное — Здравствуйте, Анна (recommended)\n2. Простое — Привет, Анна';

@@ -985,9 +985,10 @@ test('v0.11.10: a test red at the phase base that fails another way after a merg
   assert.equal(base.signs['test/guard.test.js > old guard'].sig, "Error: Cannot find module '<path>'");
   assert.equal(fixerActs(r), 1, 'the new red has its fixer');
   const [fixer] = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
-  assert.ok(fixer.stdin.includes('This test was red at the phase base already, but it fails another way now, so it is yours: "test/guard.test.js > old guard" (at the phase base: Error: Cannot find module \'../src/a.js\'; now: TypeError: a.extra is not a function).'), fixer.stdin);
+  // (some node builds print «TypeError [Error]: …»: the line as the output has it, the signature without the tag)
+  assert.match(fixer.stdin, /This test was red at the phase base already, but it fails another way now, so it is yours: "test\/guard\.test\.js > old guard" \(at the phase base: Error: Cannot find module '\.\.\/src\/a\.js'; now: TypeError(?: \[Error\])?: a\.extra is not a function\)\./);
   const log = read(r, '.planning/turbo/logs/supervisor.log');
-  assert.match(log, /base red: a test red at the phase base fails another way now, so it counts as red: test\/guard\.test\.js > old guard \(at the base: Error: Cannot find module '\.\.\/src\/a\.js'; now: TypeError: a\.extra is not a function\)/);
+  assert.match(log, /base red: a test red at the phase base fails another way now, so it counts as red: test\/guard\.test\.js > old guard \(at the base: Error: Cannot find module '\.\.\/src\/a\.js'; now: TypeError(?: \[Error\])?: a\.extra is not a function\)/);
   assert.doesNotMatch(log, /only tests red at the phase base already failed/);
   assert.equal(r.ctx.state.red, null, 'the retest after the fix is green');
 });

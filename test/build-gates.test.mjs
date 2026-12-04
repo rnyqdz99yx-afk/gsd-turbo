@@ -176,6 +176,36 @@ test('v0.11.7: a retest after the review fixes red only on tests that pass when 
   assert.ok(r.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone (test/a.test.js > a): that red was not the code's, the retest counts green")), r.lines.join('\n'));
 });
 
+// review of 0.11.7 (seen twice in live runs): a card the review fixer asked was answered by the owner's assistant
+// (--by agent); the fixer wrote «owner ruling» into a comment and a test name, and the next review raised a finding
+// «against the owner's ruling». The fixer resumed with the answer and the re-reviewer are told who answered.
+const ASSISTANT_SAID = "This was answered by the owner's assistant, not by the owner: do not call it an owner ruling or an owner decision in code, tests, commit messages or reports; say \"decided by the assistant\".";
+test('review: the fixer\'s card answered by the assistant reaches the fixer and the re-review as the assistant\'s; the owner\'s answer as the owner\'s', async (t) => {
+  const ASK = 'A choice.\n## OWNER QUESTION\nQuestion: Should the greeting trim the name or keep it as typed?\nContext: Both are safe; trimming changes what people see.\nOptions:\n1. Trim — the greeting trims the name (recommended)\n2. Keep — the greeting keeps the name as typed';
+  for (const by of ['agent', 'pane']) {
+    const fix = { ask: ASK, files: { 'src/a.js': 'module.exports = (n) => `Hello, ${String(n).trim()}`;\n' }, message: 'fix(05): WR-01 trim', result: 'WR-01 — fixed abc1234' };
+    const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('WR-01', 'no trim')), clean], fixes: [fix] } });
+    every(t, () => {
+      const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+      if (!q) return false;
+      answerQuestion({ root: r.root, phase: '5', id: q.id, option: 1, by, laneRunning: true });
+      return true;
+    });
+    assert.equal(await runStep(r.ctx, 'review'), 'done', by);
+    const resumed = r.f.calls().find((c) => c.argv.includes('--resume') && c.stdin.includes('(ask-1)'));
+    const second = byAgent(r, 'gsd-code-reviewer')[1];
+    if (by === 'agent') {
+      assert.ok(resumed.stdin.includes(ASSISTANT_SAID), resumed.stdin);
+      assert.doesNotMatch(resumed.stdin, /The owner's answer/);
+      assert.ok(second.stdin.includes(`ask-1: ${ASSISTANT_SAID}`), second.stdin);
+    } else {
+      assert.match(resumed.stdin, /^The owner's answer to the question you asked \(ask-1\)/);
+      assert.ok(second.stdin.includes('ask-1 was answered by the owner.'), second.stdin);
+      for (const s of [resumed.stdin, second.stdin]) assert.ok(!s.includes(ASSISTANT_SAID), s);
+    }
+  }
+});
+
 test('review: a second round only for a new critical', async (t) => {
   const fix1 = { files: { 'src/a.js': 'module.exports = (n) => `Hello, ${n ?? ""}`;\n' }, message: 'fix(05): CR-01 null check', result: 'CR-01 — fixed abc1234' };
   const fix2 = { files: { 'src/a.js': 'module.exports = (n) => `Hello, ${n ?? "x"}`;\n' }, message: 'fix(05): CR-02 race', result: 'CR-02 — fixed def5678' };

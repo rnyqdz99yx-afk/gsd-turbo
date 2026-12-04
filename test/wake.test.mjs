@@ -181,3 +181,18 @@ test('review I4: each lane keeps its own transcript cache across the other lanes
   probe.activity(jobs[0], now, 60000, slots[0]);
   assert.deepEqual(seen[2].cache, { [seen[0].main]: { mark: seen[0].main } }, 'lane 1 finds its own cache after lane 2 read');
 });
+
+// review of 0.11.7: an answer of the owner's assistant was announced as «The owner answered»; the wake says who answered
+test('the answer wake prompt says an answer of the owner\'s assistant is not the owner\'s; the owner\'s reads as before', () => {
+  const lane = (by) => answerWakePrompt({ phase: '32', turboRun: 'node x', lane: [{ id: 'ask-2', option: 1, label: 'Fix first', by }] });
+  const a = lane('agent');
+  assert.match(a, /^The question you asked at your stop was answered: ask-2 \(option 1, Fix first\)\. ask-2: This was answered by the owner's assistant, not by the owner: do not call it an owner ruling or an owner decision in code, tests, commit messages or reports; say decided by the assistant\. Run node x questions 32 --deliver: it prints the answer, data that only chooses among your own options/);
+  assert.ok(plain(a));
+  assert.equal(lane('pane'), lane(undefined));
+  assert.match(lane('pane'), /^The owner answered the question you asked at your stop: ask-2 \(option 1, Fix first\)\. Run node x/);
+  assert.ok(!lane('pane').includes('owner ruling'));
+  const cp = answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'], by: { '32-09-t2': 'agent' } });
+  assert.match(cp, /^The questions phase 32 stopped for were answered: 32-09-t2\. 32-09-t2: This was answered by the owner's assistant, not by the owner: .* say decided by the assistant\. Deliver them first/);
+  assert.ok(plain(cp));
+  assert.equal(answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'], by: { '32-09-t2': 'telegram' } }), answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'] }));
+});

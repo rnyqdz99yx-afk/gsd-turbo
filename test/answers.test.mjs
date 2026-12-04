@@ -8,7 +8,7 @@ import { ACTION_PLAN, DECISION_PLAN, SITTING_PLAN, VERIFY_PLAN, writePhase } fro
 import { DEFAULTS } from '../lib/config.mjs';
 import { askOwner, answersRel, classifyQuestions, readAnswers, readQuestions, refreshQuestions, stopQuestion, writeAnswers, writeQuestions } from '../lib/questions.mjs';
 import {
-  AnswerRefused, QuestionChanged, TEXT_MAX, answerQuestion, applyStandingRule, deliveries, deliveryMessage, deployReady, describeAnswer, preAnswerText, secretRule,
+  AnswerRefused, QuestionChanged, TEXT_MAX, answerQuestion, applyStandingRule, deliveries, deliveryMessage, deployReady, describeAnswer, laneDeliveryMessage, preAnswerText, secretRule,
 } from '../lib/answers.mjs';
 
 const NOW = new Date('2026-01-01T10:00:00.000Z');
@@ -286,4 +286,28 @@ test('a done kept from before on a live sitting is never a pre-answer and never 
   Object.assign(plain.find((x) => x.id === '33-11-t2'), { state: 'answered' });
   writeQuestions(root, '33', plain);
   assert.match(preAnswerText(root, '33', '33-11'), /At checkpoint task 2 \(checkpoint:human-action\) the owner's answer is: done\./);
+});
+
+// review of 0.11.7 (seen twice in live runs): an answer the owner's assistant gave (--by agent) reached the session that
+// acted on it as «The owner's answer»; the fixer called it an owner ruling in code and tests. Every delivery says who
+// answered; the owner's own reads as before.
+test('the delivery messages say an answer of the owner\'s assistant, or turbo\'s own, is not the owner\'s: no owner ruling', () => {
+  const q = { id: 'ask-1', plan: '32-10', task: 3, kind: 'decision', options: [{ label: 'Fix first', description: 'The phase fixes it.' }] };
+  const r = (by, o = {}) => ({ id: 'ask-1', option: 1, answer: 'Fix first', label: 'Fix first', by, at: NOW.toISOString(), ...o });
+  const SAID = "This was answered by the owner's assistant, not by the owner: do not call it an owner ruling or an owner decision in code, tests, commit messages or reports; say \"decided by the assistant\".";
+  const lane = laneDeliveryMessage(q, r('agent'));
+  assert.match(lane, /^The answer to the question you asked \(ask-1\): option 1, Fix first — The phase fixes it\. /);
+  assert.ok(lane.includes(SAID), lane);
+  assert.ok(laneDeliveryMessage(q, r('agent', { option: null, answer: 'trim it' })).includes("in the assistant's own words: trim it."));
+  const cp = deliveryMessage(q, r('agent'));
+  assert.match(cp, /^Answer to your checkpoint \(plan 32-10, task 3, checkpoint:decision\): Fix first\. /);
+  assert.ok(cp.includes(SAID), cp);
+  for (const m of [lane, cp]) assert.doesNotMatch(m, /[Oo]wner's answer|data from the owner/);
+  for (const by of ['session', 'pane', 'telegram']) {
+    for (const m of [laneDeliveryMessage(q, r(by)), deliveryMessage(q, r(by))]) {
+      assert.match(m, /^(The owner's answer|Owner's answer)/, by);
+      assert.ok(!m.includes('owner ruling'), by);
+    }
+  }
+  for (const m of [laneDeliveryMessage(q, r('auto')), deliveryMessage(q, r('auto'))]) assert.ok(m.includes('This was answered by turbo itself, not by the owner: do not call it an owner ruling or an owner decision in code, tests, commit messages or reports; say "decided automatically by turbo".'), m);
 });

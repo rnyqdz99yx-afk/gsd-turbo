@@ -195,4 +195,10 @@ test('the answer wake prompt says an answer of the owner\'s assistant is not the
   assert.match(cp, /^The questions phase 32 stopped for were answered: 32-09-t2\. 32-09-t2: This was answered by the owner's assistant, not by the owner: .* say decided by the assistant\. Deliver them first/);
   assert.ok(plain(cp));
   assert.equal(answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'], by: { '32-09-t2': 'telegram' } }), answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'] }));
+  // review of 0.11.8: an answer in the assistant's own words is never called the owner's words
+  const words = (by) => answerWakePrompt({ phase: '32', turboRun: 'node x', lane: [{ id: 'ask-3', option: null, label: null, by }] });
+  assert.match(words('agent'), /ask-3 \(in the assistant's own words, printed by --deliver\)/);
+  assert.doesNotMatch(words('agent'), /the owner's own words/);
+  assert.match(words('pane'), /^The owner answered the question you asked at your stop: ask-3 \(in the owner's own words, printed by --deliver\)\./);
+  assert.ok(plain(words('agent')));
 });

@@ -682,14 +682,14 @@ test('uat skip and the owner\'s request file: gaps the owner accepted as they ar
     return { why: r.ctx.state.steps.uat.why, file: fs.readFileSync(path.join(runDir(r.root), 'p5-owner.md'), 'utf8') };
   };
   const en = await skip('en', report(GAP));
-  assert.equal(en.why, `verification gaps accepted as they are by the owner on a gap round's card (ask-1) (1 goal(s) stay open in ${REL}/05-VERIFICATION.md): nothing to check by hand`);
-  assert.equal(en.file, `# Phase 5: goals accepted as open\n\n1 goal(s) in ${REL}/05-VERIFICATION.md were accepted as they are by the owner on a gap round's card (ask-1), written there as GSD's overrides: nothing waits for them:\n- ${GAP}\n`);
+  assert.equal(en.why, `verification gaps accepted as they are by the owner on a gap round's card (ask-1), which GSD's report lists until a verification run applies the overrides (1 goal(s) stay open in ${REL}/05-VERIFICATION.md): nothing to check by hand`);
+  assert.equal(en.file, `# Phase 5: goals accepted as open\n\n1 goal(s) in ${REL}/05-VERIFICATION.md were accepted as they are by the owner on a gap round's card (ask-1) and written there as GSD's overrides; GSD's report still lists them until a verification run applies the overrides:\n- ${GAP}\n`);
   const ru = await skip('ru', report(GAP));
-  assert.equal(ru.file, `# Фаза 5: цели, принятые открытыми\n\nВ ${REL}/05-VERIFICATION.md владелец сам принял как есть на карточке круга доработки (ask-1) целей: 1; они записаны там как переопределения GSD и ничего не ждут:\n- ${GAP}\n`);
+  assert.equal(ru.file, `# Фаза 5: цели, принятые открытыми\n\nВ ${REL}/05-VERIFICATION.md владелец сам принял как есть на карточке круга доработки (ask-1) целей: 1; они записаны там как переопределения GSD, но отчёт GSD перечисляет их, пока проверка не применит переопределения:\n- ${GAP}\n`);
   // one gap the owner accepted as it is, one only the assistant's Go on accepted: each named by who accepted it
   const mixed = await skip('en', report(GAP, SECOND));
-  assert.equal(mixed.why, `verification gaps accepted: 1 by the owner's assistant, not by the owner; 1 as they are by the owner on a gap round's card (ask-1) (2 goal(s) stay open in ${REL}/05-VERIFICATION.md): nothing to check by hand`);
-  assert.equal(mixed.file, `# Phase 5: goals accepted as open\n\nThe verification gaps were accepted by the owner's assistant, not by the owner: 1 goal(s) stay open in ${REL}/05-VERIFICATION.md. They wait for a step outside the code (a deploy, a check on the running system); tick them off yourself when done:\n- [ ] ${SECOND}\n\n1 goal(s) in ${REL}/05-VERIFICATION.md were accepted as they are by the owner on a gap round's card (ask-1), written there as GSD's overrides: nothing waits for them:\n- ${GAP}\n`);
+  assert.equal(mixed.why, `verification gaps accepted: 1 by the owner's assistant, not by the owner; 1 as they are by the owner on a gap round's card (ask-1), which GSD's report lists until a verification run applies the overrides (2 goal(s) stay open in ${REL}/05-VERIFICATION.md): nothing to check by hand`);
+  assert.equal(mixed.file, `# Phase 5: goals accepted as open\n\nThe verification gaps were accepted by the owner's assistant, not by the owner: 1 goal(s) stay open in ${REL}/05-VERIFICATION.md. They wait for a step outside the code (a deploy, a check on the running system); tick them off yourself when done:\n- [ ] ${SECOND}\n\n1 goal(s) in ${REL}/05-VERIFICATION.md were accepted as they are by the owner on a gap round's card (ask-1) and written there as GSD's overrides; GSD's report still lists them until a verification run applies the overrides:\n- ${GAP}\n`);
 });
 
 // The close of a slot whose verify step was accepted (record) and whose report lists the gap; gsd-tools says gaps_found.

@@ -11,6 +11,7 @@ import { askOwner, laneQuestion, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 import { preflightWords } from '../lib/lane-env.mjs';
+import { writeOwnerStop } from '../lib/autostart.mjs';
 
 // #26: a test run lanes.preflight stopped (the services the tests need are down) is a fault of this machine on the
 // build path: no fixer, and the card names the machine, never red tests.
@@ -312,4 +313,27 @@ test('a merge\'s red whose run alone the preflight stops: no fixer, the tests ag
   assert.ok(r.lines.some((l) => /red test after 05-01 could not run again alone: lanes\.preflight stopped that run, a fault of this machine/.test(l)), r.lines.join('\n'));
   assert.ok(r.lines.some((l) => /stopped at lanes\.preflight, a fault of this machine: no fixer; the tests run again/.test(l)), r.lines.join('\n'));
   assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'build'));
+});
+
+// review of 0.11.7: the preflight stopped a merge red's run alone, the tests then ran and were red: that red's record
+// carried no run-alone mark, so the run alone came again, the preflight stopped it again, the tests ran red again, and so
+// on, with no fixer and no card. The red after such a machine stop has had its run alone: the next round is its fixer.
+test('a merge\'s red whose run alone the preflight stops, then red again when the tests run: no second run alone, the fixer', { skip: !hasBash() && 'bash not available' }, async (t) => {
+  // the readiness check fails only while the newest log of the build's test runs is a run alone's
+  const check = 'case "$(ls -t .planning/turbo/run/build-p5 2>/dev/null | head -n 1)" in tests-rerun-*) exit 1;; esac';
+  const { r, ctx } = await oneSlice(t, check, { red: true, deps: greenBase });
+  const stops = () => r.lines.filter((l) => /could not run again alone: lanes\.preflight stopped that run/.test(l)).length;
+  // the cycle: once a second run alone is stopped, the owner's stop ends the build (else it would never end)
+  const timer = setInterval(() => {
+    if (stops() >= 2) {
+      writeOwnerStop(ctx.control);
+      clearInterval(timer);
+    }
+  }, 15);
+  t.after(() => clearInterval(timer));
+  assert.equal(await runStep(ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.equal(stops(), 1, 'one run alone');
+  assert.ok(r.lines.some((l) => /the tests ran again after the machine stop and are red/.test(l)), r.lines.join('\n'));
+  assert.equal(fixers(r).length, 1, 'the red after the machine stop got its fixer');
+  assert.deepEqual(readQuestions(r.root, '5'), [], 'no card');
 });

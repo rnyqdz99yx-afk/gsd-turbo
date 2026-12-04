@@ -17,6 +17,10 @@ export function fakeGsdCore(root, { hooks = {}, goal = 'Ship the demo feature', 
 }
 
 export const setManager = (core, manager) => fs.writeFileSync(path.join(core, 'bin', 'manager.json'), JSON.stringify(manager));
+// Review of 0.11.7: query phase.complete refuses, as GSD does (phase.cjs: the report's frontmatter status alone, its
+// overrides never read), a phase whose verification is not passed: exit 1 and GSD's «verification is incomplete».
+// Opt-in: without it the fake completes any phase, which many build tests rely on.
+export const setStrictComplete = (core) => fs.writeFileSync(path.join(core, 'bin', 'strict-complete'), '');
 
 // No template placeholders or backticks inside: plain CommonJS.
 const STUB = String.raw`'use strict';
@@ -128,6 +132,16 @@ if (cmd === 'config-get') {
 } else if (cmd === 'query' && sub === 'phase.complete') {
   const file = path.join(root, '.planning', 'ROADMAP.md');
   const n = String(Number(args[2]));
+  if (fs.existsSync(path.join(__dirname, 'strict-complete'))) {
+    const dir = phaseDir(args[2]);
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((f) => /-VERIFICATION\.md$/.test(f)).sort(); } catch (e) { /* no directory */ }
+    const status = names.length ? frontmatter(fs.readFileSync(path.join(dir, names[0]), 'utf8')).status || 'missing' : 'missing';
+    if (status !== 'passed') {
+      process.stderr.write('Error: Phase ' + n + ' verification is incomplete: status ' + status + '\n');
+      process.exit(1);
+    }
+  }
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('- [ ] **Phase ' + n + ':').join('- [x] **Phase ' + n + ':'));
   out({ completed: true, phase: args[2] });
 } else if (cmd === 'query' && sub === 'uat.complete-session') {

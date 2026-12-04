@@ -666,6 +666,32 @@ test('uat: gaps accepted at the verify card never skip the report\'s human items
   }
 });
 
+// review of 0.11.7: gaps the owner accepted as they are on a gap round's card (GSD's overrides, state.gapOverrides) were
+// named «accepted by the owner's assistant, not by the owner» when the assistant answered the verify card, and the owner's
+// request file said they wait for a step outside the code. Who accepted a gap comes from its override's own record.
+test('uat skip and the owner\'s request file: gaps the owner accepted as they are on a gap round\'s card are named so, whoever answered the verify card (review of 0.11.7)', async (t) => {
+  const SECOND = 'the keys are rotated';
+  const report = (...truths) => ['---', 'phase: 05-demo', 'status: gaps_found', 'score: 0/2', 'gaps:', ...truths.flatMap((x) => [`  - truth: "${x}"`, '    status: failed']), '---', '', '# Verification', ''].join('\n');
+  const own = { truth: GAP, card: 'ask-1', by: 'telegram', at: '2026-12-04T10:00:00.000Z' };
+  const skip = async (lang, text) => {
+    const r = await closeRig(t, { config: { lang }, setup: (x) => { x.write(`${REL}/05-VERIFICATION.md`, text); x.commit('docs: v'); } });
+    setStep(r.ctx.state, 'verify', { ...acceptedBy('agent', text), acceptedGaps: null });
+    r.ctx.state.gapOverrides = [own];
+    r.ctx.save();
+    assert.equal(await runStep(r.ctx, 'uat'), 'skipped');
+    return { why: r.ctx.state.steps.uat.why, file: fs.readFileSync(path.join(runDir(r.root), 'p5-owner.md'), 'utf8') };
+  };
+  const en = await skip('en', report(GAP));
+  assert.equal(en.why, `verification gaps accepted as they are by the owner on a gap round's card (ask-1), which GSD's report lists until a verification run applies the overrides (1 goal(s) stay open in ${REL}/05-VERIFICATION.md): nothing to check by hand`);
+  assert.equal(en.file, `# Phase 5: goals accepted as open\n\n1 goal(s) in ${REL}/05-VERIFICATION.md were accepted as they are by the owner on a gap round's card (ask-1) and written there as GSD's overrides; GSD's report still lists them until a verification run applies the overrides:\n- ${GAP}\n`);
+  const ru = await skip('ru', report(GAP));
+  assert.equal(ru.file, `# Фаза 5: цели, принятые открытыми\n\nВ ${REL}/05-VERIFICATION.md владелец сам принял как есть на карточке круга доработки (ask-1) целей: 1; они записаны там как переопределения GSD, но отчёт GSD перечисляет их, пока проверка не применит переопределения:\n- ${GAP}\n`);
+  // one gap the owner accepted as it is, one only the assistant's Go on accepted: each named by who accepted it
+  const mixed = await skip('en', report(GAP, SECOND));
+  assert.equal(mixed.why, `verification gaps accepted: 1 by the owner's assistant, not by the owner; 1 as they are by the owner on a gap round's card (ask-1), which GSD's report lists until a verification run applies the overrides (2 goal(s) stay open in ${REL}/05-VERIFICATION.md): nothing to check by hand`);
+  assert.equal(mixed.file, `# Phase 5: goals accepted as open\n\nThe verification gaps were accepted by the owner's assistant, not by the owner: 1 goal(s) stay open in ${REL}/05-VERIFICATION.md. They wait for a step outside the code (a deploy, a check on the running system); tick them off yourself when done:\n- [ ] ${SECOND}\n\n1 goal(s) in ${REL}/05-VERIFICATION.md were accepted as they are by the owner on a gap round's card (ask-1) and written there as GSD's overrides; GSD's report still lists them until a verification run applies the overrides:\n- ${GAP}\n`);
+});
+
 // The close of a slot whose verify step was accepted (record) and whose report lists the gap; gsd-tools says gaps_found.
 async function unsignedClose(t, { by, rounds = 0, script = {} }) {
   const holder = {};
@@ -749,6 +775,28 @@ test('close: past gap_rounds the owner gets a card that GSD will refuse; only th
     assert.equal(readLaneStatus(d.p.root, '5').status, 'ready', String(by));
     assert.deepEqual(readQuestions(d.p.slot, '5'), [], String(by));
   }
+});
+
+// review of 0.11.7: the owner accepted the gap as it is on a gap round's card (state.gapOverrides), the report still says
+// gaps_found, and the assistant answered Go on at the verify card. A slot never reports ready on that: the supervisor's
+// merge would run GSD's phase.complete, which reads the status alone and refuses. A gap round, else the owner's card.
+test('close in a slot: gaps the owner accepted on a gap round\'s card, still gaps_found, after the assistant\'s Go on: never ready without a gap round or the owner\'s card (review of 0.11.7)', async (t) => {
+  const own = { truth: GAP, card: 'ask-1', by: 'telegram', at: '2026-12-04T10:00:00.000Z' };
+  const gapPlan = compactPlan({ id: '05-02', files: ['src/c.js'], extra: ['gap_closure: true'] });
+  const a = await unsignedClose(t, { by: 'agent', script: { plans: { [`${REL}/05-02-PLAN.md`]: gapPlan } } });
+  a.ctx.state.gapOverrides = [own];
+  a.ctx.save();
+  assert.equal(await runStep(a.ctx, 'close'), 'gap');
+  assert.notEqual(readLaneStatus(a.p.root, '5')?.status, 'ready');
+  assert.equal(a.ctx.state.gapRounds, 1);
+
+  const b = await unsignedClose(t, { by: 'agent', rounds: 1 });
+  b.ctx.state.gapOverrides = [own];
+  b.ctx.save();
+  const seen = answerBy(t, b.p.slot, 3, 'pane');
+  assert.equal(await runStep(b.ctx, 'close'), 'stopped');
+  assert.match(seen[0].question, /GSD will refuse to complete this phase/);
+  assert.notEqual(readLaneStatus(b.p.root, '5')?.status, 'ready');
 });
 
 test('close in a checkout: gaps the owner\'s assistant accepted never reach phase.complete (#12)', async (t) => {

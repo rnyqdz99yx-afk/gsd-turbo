@@ -446,6 +446,16 @@ test('a sign-off card shows each row whole with its class in the card language, 
   assert.match(long.details[0], /^UAT row 2: no class \(turbo did not check it\); /);
 });
 
+// #31: a fix-or-accept row back for its re-test after a gap round is a check of the fix (class A, uat-classify rowClass,
+// as the plan and the recorder have it), never an owner item, whatever class was recorded on it
+test('a sign-off card names a fix-or-accept row back for its re-test as a check turbo did not run, not an owner item (#31)', () => {
+  const text = 'Owner decision on the open review warnings: fix them or accept them explicitly. no open review warning is left';
+  const card = (signRetest) => laneQuestion({ phase: '5', id: 'ask-1', question: 'Phase 5: please check these items yourself and accept them.', sign: [1], signText: [text], signClass: ['D'], signRetest, lang: 'en' });
+  assert.match(card([true]).details[0], /^UAT row 1: class A, fix chosen on a fix-or-accept row \(turbo did not check it\); /);
+  assert.match(card([true]).context, /^To sign: 1\. \[turbo did not check it\] Owner decision/);
+  for (const r of [[false], undefined]) assert.match(card(r).details[0], /^UAT row 1: class D recorded by turbo-uat \(owner-only\); /);
+});
+
 // #30: a card for the verifier's «fix them or accept them» item had no way to fix: Accept signs, Defer closes the phase
 // with the defects open. The build path's card offers Fix last, in the card's language, marked for turbo-run uat fix.
 test('the build path\'s sign-off card offers Fix last, marked fix, with its consequence; other sign-off cards do not', () => {

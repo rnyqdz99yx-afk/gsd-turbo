@@ -6,8 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { gitIn } from './helpers/slots.mjs';
 import { buildRepo } from './helpers/build.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { distinctTests } from '../lib/build.mjs';
-import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingFiles, failingTests, failureSig, failureSigns, mergeSlice, mergeSubject, passingTests, redLine, runMergeTests, testIdFile, wholeRed } from '../lib/build-queue.mjs';
+import { distinctTests, lockfileMissing } from '../lib/build.mjs';
+import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingFiles, failingTests, failureSig, failureSigns, fullRun, mergeSlice, mergeSubject, passingTests, redLine, SIG_INPUT_MAX, runMergeTests, testIdFile, wholeRed } from '../lib/build-queue.mjs';
 
 const PLANS = ['33-01', '33-02', '33-03', '33-04'].map((id) => ({ id, files: [`src/${id}.js`] }));
 const TEST_OF = (name) => `import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { ${name} } from '../src/${name}.js';\ntest('${name}', () => assert.equal(${name}, 1));\n`;
@@ -315,6 +315,66 @@ test('passingTests: the passed tests by name, less a name the same run also fail
   assert.deepEqual([...passingTests(SPEC_RUN)].sort(), ['inner passes', 'passes here']);
   assert.deepEqual([...passingTests(TAP_RUN)], ['passes here']);
   assert.deepEqual([...passingTests('ok 1 - later # SKIP no\nok 2 - real\n✔ twice (1ms)\n✖ twice (1ms)\n')], ['real']);
+});
+
+// review of 0.11.10 (F1): only a full run certainly ran a base red's own test; a targeted run, a run of some files alone
+// or a skip did not
+test('fullRun: a log is a full run when every plan line test-changed printed says full', () => {
+  assert.equal(fullRun('[turbo-test] merge 8a9c06e: full: no previous full green run\n✔ a (1ms)\n'), true);
+  assert.equal(fullRun('[turbo-test] full: TURBO_FULL=1\n'), true);
+  assert.equal(fullRun('[turbo-test] backend: full: no previous full green run\n[turbo-test] agent: full: x\n'), true);
+  assert.equal(fullRun('[turbo-test] backend: full: x\n[turbo-test] agent: targeted: 2 related test file(s)\n'), false);
+  assert.equal(fullRun('[turbo-test] merge 732c367: targeted: 1 related test file(s)\n✔ b (1ms)\n'), false);
+  assert.equal(fullRun('[turbo-test] only: targeted: 1 test file(s) alone\n✔ works (1ms)\n'), false);
+  assert.equal(fullRun('[turbo-test] skip: no file changes since the last full green run\n'), false);
+  assert.equal(fullRun('✔ works (1ms)\n'), false, 'no plan line: not known to be full');
+});
+
+// review of 0.11.10 (F3): a file that logs an optional package's absence at load and then fails an ordinary assertion is
+// no load failure: the package is not pinned on it (the reader's fx3, spec and TAP)
+test('failureSigns: a package named only in console lines above a test\'s own error line is not that test\'s', () => {
+  const spec = ["optional feature off: Cannot find module 'optional-native-pkg'", '✖ totals add up (1.1ms)', '✔ first passes (0.1ms)', 'ℹ tests 2', '', '✖ failing tests:', '', 'test at test\\old.test.js:11:1', '✖ totals add up (1.1ms)', '  AssertionError [ERR_ASSERTION]: 2 == 3', '      at TestContext.<anonymous> (C:\\p\\test\\old.test.js:11:36)', ''].join('\n');
+  const tap = ['TAP version 13', "# optional feature off: Cannot find module 'optional-native-pkg'", '# Subtest: totals add up', 'not ok 1 - totals add up', '  ---', "  location: 'C:\\\\p\\\\test\\\\old.test.js:11:1'", "  error: '2 == 3'", "  name: 'AssertionError'", '  ...'].join('\n');
+  for (const [what, text] of [['spec', spec], ['tap', tap]]) {
+    const s = failureSigns(text);
+    assert.equal(s['totals add up'].sig, 'AssertionError: # == #', what);
+    assert.equal(s['totals add up'].pkgs, undefined, what);
+  }
+});
+
+// review of 0.11.10 (F10): a file that crashed reports only «test failed»; its error is its own crash above its result,
+// never what the file before it printed last
+test('failureSigns: a crashed file\'s signature comes from its own crash, not from the lines the file before it left', () => {
+  const crash = [
+    '✔ prev passes (1ms)', 'Error: teardown noise of the file before', "warn: Cannot find module 'noise-pkg'",
+    'node:internal/modules/cjs/loader:1451', '  throw err;', '  ^', '', "Error: Cannot find module 'pkg-x'", 'Require stack:', '- C:\\p\\test\\c.test.cjs', '', 'Node.js v24.13.1',
+    '✖ test\\c.test.cjs (40ms)', 'ℹ tests 2', '', '✖ failing tests:', '', 'test at test\\c.test.cjs:1:1', '✖ test\\c.test.cjs (40ms)', "  'test failed'", '',
+  ].join('\n');
+  const s = failureSigns(crash)['test\\c.test.cjs'];
+  assert.deepEqual([s.line, s.pkgs], ["Error: Cannot find module 'pkg-x'", ['pkg-x']]);
+  // no crash place above: the error line nearest to the result
+  const plain = ['✔ prev passes (1ms)', 'Error: noise of the file before', 'Error: its own error', '✖ test\\d.test.cjs (4ms)', '✖ failing tests:', '', 'test at test\\d.test.cjs:1:1', '✖ test\\d.test.cjs (4ms)', "  'test failed'", ''].join('\n');
+  assert.equal(failureSigns(plain)['test\\d.test.cjs'].line, 'Error: its own error');
+});
+
+// review of 0.11.10 (F5): the blanking is quadratic on one long token, so a signature reads only the line's first
+// SIG_INPUT_MAX characters (a bound on the work, not a timing)
+test('failureSig: reads a bounded head of the line; two lines that differ only beyond it are one signature', () => {
+  // a path longer than the bound blanks to <path>; a word after it is beyond the bound and never read
+  assert.equal(failureSig(`Error: /${'p'.repeat(SIG_INPUT_MAX + 100)} beyond-the-bound`), 'Error: <path>');
+  assert.equal(failureSig(`Error: /${'p'.repeat(SIG_INPUT_MAX - 100)} within-the-bound`), 'Error: <path> within-the-bound');
+  assert.ok(failureSig(`Error: '${'x'.repeat(100000)}`).length <= 200);
+});
+
+// review of 0.11.10: a lockfile in a test.full directory below the root names the package too
+test('lockfileMissing: a lockfile of a test.full directory below the root names a package', () => {
+  const root = tmpDir('lock-nested');
+  fs.mkdirSync(path.join(root, 'agent'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'agent', 'package-lock.json'), `${JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/pkg-q9': { version: '1.0.0' } } })}\n`);
+  const signs = { 'agent/test/smoke.test.js > loads': { sig: 's', line: 'l', pkgs: ['pkg-q9', 'pkg-unnamed'] }, other: { sig: 's', line: 'l' } };
+  const config = { test: { full: [{ dir: '', command: 'node --test' }, { dir: 'agent', command: 'node --test' }] } };
+  assert.deepEqual(lockfileMissing({ root, config }, signs), { tests: ['agent/test/smoke.test.js > loads'], pkgs: ['pkg-q9'], lockfiles: ['agent/package-lock.json'] });
+  assert.equal(lockfileMissing({ root, config: { test: { full: 'node --test' } } }, signs), null, 'a directory test.full does not name is not read');
 });
 
 test('wholeRed: an exit code other than 1, no test named, or a red entry that names none', () => {

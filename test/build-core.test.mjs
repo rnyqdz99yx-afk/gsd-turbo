@@ -175,7 +175,8 @@ test('haltQuestion: the review card counts the tests still excused as red before
   const excused = ['test/smoke.test.js > loads every module', 'loads every module', 'test/temp.test.js > temp writes'];
   for (const lang of ['en', 'ru']) {
     const q = haltQuestion('review', { phase: '5', lang, facts: { findings: [{ code: 'CR-01', severity: 'critical', title: 'a leak' }], report: 'x/05-REVIEW.md', excused } });
-    assert.match(q.context, lang === 'en' ? /Tests red before this phase and still excused: 2; the green test runs do not cover them\./ : /Тестов, красных ещё до этой фазы и всё ещё прощённых: 2; зелёные прогоны их не покрывают\./);
+    // (review of 0.11.10, F11: the merges' runs did not cover them; the phase's full run excuses none)
+    assert.match(q.context, lang === 'en' ? /Tests red before this phase and still excused: 2; the test runs of its merges did not cover them, and the phase's full test run, later, excuses none of them\./ : /Тестов, красных ещё до этой фазы и всё ещё прощённых: 2; прогоны слияний их не покрывали, а полный прогон фазы позже не прощает ни одного из них\./);
     assert.ok(q.details.includes('still excused as red before this phase (2): test/smoke.test.js > loads every module; test/temp.test.js > temp writes'), q.details.join('\n'));
     assert.doesNotThrow(() => laneQuestion({ ...q, phase: '5', id: 'ask-1', lang }), lang);
   }

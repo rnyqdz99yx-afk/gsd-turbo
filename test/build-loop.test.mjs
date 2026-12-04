@@ -1051,6 +1051,30 @@ test('v0.11.10: base reds on a package the lockfile names are a state of the bas
   assert.doesNotMatch(log, /only tests red at the phase base already failed/);
 });
 
+test('v0.11.10: a base record from before 0.11.10 whose log fails a test on a package the lockfile names excuses it in no run, the first included', async (t) => {
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    config: { build: { flake_rerun: false } },
+    slices: { '05-01': { files: files('a') } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+    before: (x) => {
+      x.write('package-lock.json', LOCK('no-such-package-q7'));
+      for (const [f, text] of Object.entries(MISSING)) x.write(f, text);
+      x.commit('test: a guard that needs a package of the lockfile');
+    },
+  });
+  const log = path.join(tmpDir('old-base'), 'tests-base-old.log');
+  fs.writeFileSync(log, ['✖ failing tests:', '', 'test at test/guard.test.js:2:1', '✖ old guard (1ms)', "  Error: Cannot find module 'no-such-package-q7'", ''].join('\n'));
+  r.ctx.state.baseRed = { sha: r.ctx.state.base, green: false, tests: ['old guard', 'test/guard.test.js > old guard'], known: true, why: null, log, at: '2026-12-01T00:00:00.000Z' };
+  r.ctx.save();
+  every(t, () => Boolean(openCard(r.root)) && (answer(r.root, openCard(r.root).id, 2), true)); // a card: Stop here
+  assert.equal(await runStep(r.ctx, 'build'), 'stopped');
+  assert.equal(r.ctx.state.slices['05-01'].tests, 'red', 'the first run after the resume excuses nothing');
+  assert.deepEqual(r.ctx.state.baseRed.tests, []);
+  assert.deepEqual(r.ctx.state.baseRed.lockMissing.pkgs, ['no-such-package-q7']);
+  assert.doesNotMatch(read(r, '.planning/turbo/logs/supervisor.log'), /only tests red at the phase base already failed/);
+});
+
 test('v0.11.10: a base record from before 0.11.10 (no signs) reads them from its base log; with that log gone its tests are excused by name', async (t) => {
   for (const gone of [false, true]) {
     const r = await loopRig(t, {

@@ -288,6 +288,74 @@ test('#30: an issue on a C or D row is recorded with its Gaps entry; after the g
   assert.throws(() => applyUatResults(back, [{ test: 1, result: 'pass', class: 'D', evidence: EV }], opts), /a pass result cannot have class D/);
 });
 
+// #31: a row that asked the owner to fix the review warnings or accept them was recorded as an issue, and gap rounds fixed
+// the warnings; the re-test then classed it D again and asked the same sign-off card, with nothing left to accept. The
+// fix was chosen: the re-test is a class A check of that fix, whatever class was recorded on the row.
+const FIX_ROW = '### 1. Owner decision on the open review warnings\nexpected: fix them or accept them explicitly';
+const fixRowUat = (row = FIX_ROW) => UAT.replace('### 1. Settings page shows the saved value\nexpected: the value persists after reload', row);
+// the row an owner item, then an issue, then pending again after gap round 1, as the build path leaves it
+function retested(row = FIX_ROW) {
+  const opts = { head: HEAD, phase: '3' };
+  const owner = applyUatResults(fixRowUat(row), [{ test: 1, result: 'owner', class: 'D' }], opts);
+  const issue = applyUatResults(owner, [{ test: 1, result: 'issue', class: 'D', reported: 'the re-review left WR-01 and WR-02 open', severity: 'major' }], opts);
+  return retestRows(issue, { round: 1 }).text;
+}
+const planOf = (text, n = 1) => uatPlan(parseUat(text).tests).find((i) => i.test === n);
+
+test('#31: a fix-or-accept row back for its re-test after a gap round is a class A check of the fix; a pass is recorded and asks no sign-off', () => {
+  const back = retested();
+  assert.match(back, /retest: "gap round 1: was an issue: the re-review left WR-01 and WR-02 open"\nsource: turbo-uat\nclass: D\n/);
+  const item = planOf(back);
+  assert.deepEqual([item.class, item.rule], ['A', 'fix chosen on a fix-or-accept row']);
+  assert.match(item.expected, /^The fix was chosen: check that what this row and its retest line name is fixed/);
+  assert.ok(item.expected.includes('gap round 1: was an issue: the re-review left WR-01 and WR-02 open'), item.expected);
+  assert.ok(item.expected.includes('fix them or accept them explicitly'), item.expected);
+  assert.match(item.expected, /CURRENT review and verification reports/);
+  const out = applyUatResults(back, [{ test: 1, result: 'pass', class: 'A', checks: ['WR-01 and WR-02 are not in the current review'], harness: 'static', evidence: EV }], { head: HEAD2, phase: '3' });
+  const t = parseUat(out).tests.find((x) => x.number === 1);
+  assert.deepEqual([t.result, t.fields.source, t.fields.class, t.fields.retest], ['pass', 'turbo-uat', 'A', undefined]);
+  assert.equal(ownerRequest({ phase: '3', tests: parseUat(out).tests }).sign.includes(1), false, 'no sign-off card lists it');
+  // the agent may raise it (finalClass only raises): an owner D result is still taken
+  assert.equal(parseUat(applyUatResults(back, [{ test: 1, result: 'owner', class: 'D' }], { head: HEAD2, phase: '3' })).tests[0].fields.class, 'D');
+});
+
+test('#31: a red re-check of the fix is an issue again, never a pass, and the next re-test is the same check', () => {
+  const back = retested();
+  const out = applyUatResults(back, [{ test: 1, result: 'issue', class: 'A', reported: 'WR-02 is still in the current review', severity: 'major' }], { head: HEAD2, phase: '3' });
+  const t = parseUat(out).tests.find((x) => x.number === 1);
+  assert.deepEqual([t.result, t.fields.class], ['issue', 'A']);
+  assert.ok(entry(out, '- gap_id: G-3-1').includes('WR-02 is still in the current review'));
+  const again = retestRows(out, { round: 2 }).text;
+  assert.deepEqual([planOf(again).class, planOf(again).rule], ['A', 'fix chosen on a fix-or-accept row']);
+});
+
+test('#31: the fix rule holds only for a fix-or-accept row with a retest line whose one owner-only rule is the owner\'s decision', () => {
+  // never an issue: the choice is still the owner's
+  assert.equal(planOf(fixRowUat()).class, 'D');
+  // a signature row back for its re-test stays D (#30), whatever it offers
+  const sign = retested('### 1. Owner signs the release notes\nexpected: fix them or accept them as they are');
+  assert.deepEqual([planOf(sign).class, planOf(sign).rule], ['D', 'signature']);
+  assert.throws(() => applyUatResults(sign, [{ test: 1, result: 'pass', class: 'A', evidence: EV }], { head: HEAD2, phase: '3' }), /class A is below/);
+  // fix-or-accept, but it also asks for a signature: D
+  const both = retested('### 1. Owner decision on the release notes\nexpected: fix them or accept and sign them');
+  assert.equal(planOf(both).class, 'D');
+  assert.throws(() => applyUatResults(both, [{ test: 1, result: 'pass', class: 'A', evidence: EV }], { head: HEAD2, phase: '3' }), /class A is below/);
+  // an owner decision that offers no fix: D
+  assert.equal(planOf(retested('### 1. Owner decision on the price\nexpected: the owner approves the price')).class, 'D');
+  // fixing and accepting in two clauses is no choice between them
+  assert.equal(planOf(retested('### 1. Owner decision on the warnings\nexpected: fix the build or leave it. Accept the copy')).class, 'D');
+});
+
+test('#31: the Russian wording of a fix-or-accept row', () => {
+  for (const row of ['### 1. Решение владельца по открытым предупреждениям ревью\nexpected: исправить их или явно принять', '### 1. Решение владельца по замечаниям\nexpected: принять их как есть или исправить']) {
+    assert.equal(planOf(fixRowUat(row)).class, 'D', row);
+    const back = retested(row);
+    assert.deepEqual([planOf(back).class, planOf(back).rule], ['A', 'fix chosen on a fix-or-accept row'], row);
+    const out = applyUatResults(back, [{ test: 1, result: 'pass', class: 'A', harness: 'static', evidence: EV }], { head: HEAD2, phase: '3' });
+    assert.equal(parseUat(out).tests[0].result, 'pass', row);
+  }
+});
+
 test('one-line fields turn every control character, a lone CR and U+2028/U+2029 into a space (M6)', () => {
   const [LS, PS] = [String.fromCharCode(0x2028), String.fromCharCode(0x2029)];
   const out = applyUatResults(UAT, [

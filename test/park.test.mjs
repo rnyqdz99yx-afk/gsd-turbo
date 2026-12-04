@@ -85,6 +85,10 @@ test('turbo-run park / answer with the park option / park --undo, and refused in
   assert.deepEqual(readParked(root), {});
   const fresh = await run(root, 'park', ['32']);
   assert.match(fresh.lines[0], /^parked phase 32: /);
+  // v0.11.10: park is no hold; the output says so, and what holds a run
+  const holds = 'parking does not hold the run: every phase after 32 stops waiting for it and may start now (32 itself is not launched while parked, and a lane of it that already runs goes on); only the run\'s range holds phases back: turbo-run stop, then turbo-run start --to <the last phase to run>';
+  for (const r of [a, again, fresh]) assert.equal(r.lines.at(-1), holds, r.lines.join('\n'));
+  assert.equal(undo.lines.length, 1, 'the undo needs no such line');
   const lane = await run(root, 'park', ['33'], { TURBO_LANE: '1' });
   assert.deepEqual([lane.code, lane.lines[0].startsWith('refused:')], [1, true]);
 });

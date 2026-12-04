@@ -7,6 +7,7 @@ import { gitIn } from './helpers/slots.mjs';
 import { buildRepo } from './helpers/build.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { distinctTests, lockfileMissing } from '../lib/build.mjs';
+import { planLabels } from '../lib/test-changed.mjs';
 import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingFiles, failingTests, failureSig, failureSigns, fullRun, mergeSlice, mergeSubject, passingTests, redLine, SIG_INPUT_MAX, runMergeTests, testIdFile, wholeRed } from '../lib/build-queue.mjs';
 
 const PLANS = ['33-01', '33-02', '33-03', '33-04'].map((id) => ({ id, files: [`src/${id}.js`] }));
@@ -320,14 +321,36 @@ test('passingTests: the passed tests by name, less a name the same run also fail
 // review of 0.11.10 (F1): only a full run certainly ran a base red's own test; a targeted run, a run of some files alone
 // or a skip did not
 test('fullRun: a log is a full run when every plan line test-changed printed says full', () => {
-  assert.equal(fullRun('[turbo-test] merge 8a9c06e: full: no previous full green run\n✔ a (1ms)\n'), true);
-  assert.equal(fullRun('[turbo-test] full: TURBO_FULL=1\n'), true);
-  assert.equal(fullRun('[turbo-test] backend: full: no previous full green run\n[turbo-test] agent: full: x\n'), true);
-  assert.equal(fullRun('[turbo-test] backend: full: x\n[turbo-test] agent: targeted: 2 related test file(s)\n'), false);
-  assert.equal(fullRun('[turbo-test] merge 732c367: targeted: 1 related test file(s)\n✔ b (1ms)\n'), false);
-  assert.equal(fullRun('[turbo-test] only: targeted: 1 test file(s) alone\n✔ works (1ms)\n'), false);
-  assert.equal(fullRun('[turbo-test] skip: no file changes since the last full green run\n'), false);
-  assert.equal(fullRun('✔ works (1ms)\n'), false, 'no plan line: not known to be full');
+  const one = planLabels([{ dir: '', command: 'npm test' }]);
+  const two = planLabels([{ dir: 'backend', command: 'npm test' }, { dir: 'agent', command: 'npm test' }]);
+  assert.equal(fullRun('[turbo-test] merge 8a9c06e: full: no previous full green run\n✔ a (1ms)\n', one), true);
+  assert.equal(fullRun('[turbo-test] full: TURBO_FULL=1\n', one), true);
+  assert.equal(fullRun('[turbo-test] backend: full: no previous full green run\n[turbo-test] agent: full: x\n', two), true);
+  assert.equal(fullRun('[turbo-test] backend: full: x\n[turbo-test] agent: targeted: 2 related test file(s)\n', two), false);
+  assert.equal(fullRun('[turbo-test] merge 732c367: targeted: 1 related test file(s)\n✔ b (1ms)\n', one), false);
+  assert.equal(fullRun('[turbo-test] only: targeted: 1 test file(s) alone\n✔ works (1ms)\n', one), false);
+  assert.equal(fullRun('[turbo-test] skip: no file changes since the last full green run\n', one), false);
+  assert.equal(fullRun('✔ works (1ms)\n', one), false, 'no plan line: not known to be full');
+});
+
+// review 2 of 0.11.10: a test.full entry whose directory holds a space printed «my app: targeted: …», which the guess of
+// the line's shape read as no entry name; the run was taken for full, and a passing test of the same name in another
+// file un-excused a base red. The lines are read by the entries' own names (test-changed's planLabels).
+test('fullRun: the plan lines are read by the names of test.full\'s entries, a directory with a space or a pattern\'s characters included', () => {
+  const entries = [{ dir: '', command: 'npm test' }, { dir: 'my app', command: 'npm test' }];
+  assert.deepEqual(planLabels(entries), ['(root)', 'my app']);
+  const labels = planLabels(entries);
+  const log = (root, app) => `[turbo-test] merge abc1234: (root): ${root}: x\n[turbo-test] merge abc1234: my app: ${app}: 2 test file(s) reach the changed files\n✔ works (1ms)\n`;
+  assert.equal(fullRun(log('full', 'targeted'), labels), false);
+  assert.equal(fullRun(log('full', 'skip'), labels), false);
+  assert.equal(fullRun(log('full', 'full'), labels), true);
+  assert.equal(fullRun('[turbo-test] (root): full: TURBO_FULL=1\n✔ works (1ms)\n', labels), false, 'an entry without its plan line: not known to be full');
+  const odd = planLabels([{ dir: 'a+b (x)', command: 't' }, { dir: 'a', command: 't' }]);
+  assert.equal(fullRun('[turbo-test] a+b (x): targeted: 1 test file(s)\n[turbo-test] a: full: x\n', odd), false);
+  assert.equal(fullRun('[turbo-test] a+b (x): full: x\n[turbo-test] a: full: x\n', odd), true);
+  // no names to read the lines by: no run is known to be full
+  assert.equal(fullRun('[turbo-test] full: TURBO_FULL=1\n', []), false);
+  assert.equal(fullRun('[turbo-test] full: TURBO_FULL=1\n'), false);
 });
 
 // review of 0.11.10 (F3): a file that logs an optional package's absence at load and then fails an ordinary assertion is

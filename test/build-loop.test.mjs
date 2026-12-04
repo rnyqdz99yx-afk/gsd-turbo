@@ -1351,6 +1351,117 @@ test('#25: turbo\'s automatic Go on on the scope card allows nothing for the pha
   assert.equal(r.ctx.state.fixAllowed ?? null, null);
 });
 
+// v0.11.10 (live run 2026-12-04: a fixer's question answered «yes», the fix made, and the scope guard still took the
+// commit off the phase branch and asked a second card whose recommended Try again would have looped): one decision, one
+// card. A grant covers exactly the files it names; the guard stays for any other file.
+const scopeFixRig = (t, { ask = SCOPE_ASK, files: changed = { 'src/a.js': 'module.exports = () => 2;\n', 'src/shared.js': 'module.exports = 1;\n' } } = {}) => loopRig(t, {
+  plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'] }) },
+  config: { build: { max_builders: 1 } },
+  slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) }, '05-02': { files: files('b') } },
+  script: { fixes: [{ ask, files: changed, message: 'fix(05): the red test', result: 'fixed' }] },
+});
+const isAsk = (q) => /^May I update/.test(q.question);
+
+test('v0.11.10: a granted file is kept with the fix; a file the grant does not name keeps the guard, and the scope card names only it', async (t) => {
+  const r = await scopeFixRig(t, { files: { 'src/a.js': 'module.exports = () => 2;\n', 'src/shared.js': 'module.exports = 1;\n', 'src/extra.js': 'module.exports = 3;\n' } });
+  const asked = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || asked.some((a) => a.id === q.id)) return false;
+    asked.push(q);
+    answer(r.root, q.id, isAsk(q) ? 1 : 3); // the grant; Stop here on the scope card
+    return asked.length >= 2;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'stopped');
+  assert.deepEqual(asked.map((q) => (isAsk(q) ? 'grant' : 'scope')), ['grant', 'scope']);
+  assert.deepEqual(r.ctx.state.red.scope, ['src/extra.js'], 'only the file no grant names');
+  const card = asked[1];
+  assert.equal(card.context, 'The fix changed files outside its part of the work: 1. It is set aside: Go on brings it back and tests again; Try again runs the fix anew.');
+  assert.ok(card.details.includes('files outside the slice: src/extra.js'), card.details.join('\n'));
+  assert.ok(card.details.includes("allowed by the answer to the fixer's question, kept with the fix: src/shared.js"), card.details.join('\n'));
+  assert.ok(card.details.includes('changed outside: src/extra.js (+1 -0)'), card.details.join('\n'));
+  assert.ok(r.lines.some((l) => l.endsWith(`the fixer changed files outside slice 05-01 (src/shared.js), as allowed in ${asked[0].id} (by the owner): kept`)), r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => l.endsWith(`the fixer changed files outside slice 05-01 (src/extra.js): ${asked[0].id} allows src/shared.js, not src/extra.js`)), r.lines.join('\n'));
+});
+
+test('v0.11.10: the grant is the option\'s place on the card: an option whose label the card cuts still grants', async (t) => {
+  const long = `Yes, update the shared inventory test outside this slice so that it lists the new file as well${' and nothing else'.repeat(3)}`;
+  const r = await scopeFixRig(t, { ask: SCOPE_ASK.replace('1. Yes — update it (recommended) (grants)', `1. ${long} (recommended) (grants)`) });
+  const asked = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || asked.some((a) => a.id === q.id)) return false;
+    asked.push(q);
+    answer(r.root, q.id, isAsk(q) ? 1 : 3);
+    return false;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(asked.length, 1, 'no scope card');
+  assert.notEqual(asked[0].options[0].label, long, 'the card cut the label');
+  assert.deepEqual(r.ctx.state.red, null);
+  assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n');
+});
+
+test('v0.11.10: a pause while the fixer\'s question waits keeps its grant: the answer after the resume keeps the change, no second card', async (t) => {
+  const r = await scopeFixRig(t);
+  let card = null;
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || !isAsk(q)) return false;
+    card = q.id;
+    writeAttend(r.root, '5');
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'paused');
+  assert.ok(card);
+  clearAttend(r.root, '5');
+  answer(r.root, card, 1);
+  const later = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || later.includes(q.id)) return false;
+    later.push(q.id);
+    answer(r.root, q.id, 3);
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual(later, [], 'no scope card');
+  assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n');
+  assert.ok(r.lines.some((l) => l.endsWith(`the fixer changed files outside slice 05-01 (src/shared.js), as allowed in ${card} (by the owner): kept`)), r.lines.join('\n'));
+});
+
+test('v0.11.10: an answer in the owner\'s own words grants nothing; the scope card says why and recommends Go on, which keeps the fix', async (t) => {
+  const r = await scopeFixRig(t);
+  const asked = [];
+  let refused = null;
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || asked.some((a) => a.id === q.id)) return false;
+    asked.push(q);
+    if (isAsk(q)) {
+      // the assistant's own words are refused at once: the permission is the option
+      try {
+        answerQuestion({ root: r.root, phase: '5', id: q.id, text: 'yes, if the test keeps its name', by: 'agent', laneRunning: true });
+      } catch (err) {
+        refused = err.message;
+      }
+      answerQuestion({ root: r.root, phase: '5', id: q.id, text: 'yes, if the test keeps its name', by: 'pane', laneRunning: true });
+    }
+    else answerQuestion({ root: r.root, phase: '5', id: q.id, option: 1, by: 'pane', laneRunning: true }); // its first option: the recommended one
+    return false;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.match(refused ?? '', /only option 1 \(«Yes»\) gives that permission to the build: answer with --option <k>; a condition goes to the phase as a note \(turbo-run note 5 '<text>'\)/);
+  assert.equal(asked.length, 2);
+  const card = asked[1];
+  assert.deepEqual(card.options.map((o) => [o.label, o.recommended]), [['Go on', true], ['Try again', false], ['Stop here', false]]);
+  assert.match(card.context, /the answer was given in words of its own, which the build cannot take as a permission; another try would need the same files\./);
+  assert.ok(card.details.includes(`asked before: ${asked[0].id} (answered in own words)`), card.details.join('\n'));
+  assert.ok(r.lines.some((l) => l.endsWith(`the fixer changed files outside slice 05-01 (src/shared.js): ${asked[0].id} was answered by the owner in words of their own, which the build cannot read as a permission (only the option the fixer marked as allowing grants)`)), r.lines.join('\n'));
+  assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n', 'Go on kept the fix');
+  assert.equal(r.ctx.state.red, null);
+});
+
 // v0.8.1 (live run 2026-11-12, ask-4 of phase 36): the red after a fix was another red, of the machine
 const flaky = (marker) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('other', () => { if (!fs.existsSync(${JSON.stringify(marker)})) { fs.writeFileSync(${JSON.stringify(marker)}, ''); assert.fail('first run'); } });\n`;
 

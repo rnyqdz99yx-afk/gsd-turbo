@@ -153,6 +153,22 @@ function helpAsked(cmd, args) {
   }
   return false;
 }
+// v0.11.10 (live run 2026-12-04: a probe of the usage ran the commands): start and stop take no argument of their own
+// and only these flags; anything else is refused with the usage before the command does anything (start's lane check,
+// stop's owner-stop mark). daemon, which start spawns, keeps its own reading (rangeFlags).
+const STOP_USAGE = 'usage: turbo-run stop [--project <root>]';
+const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--project'] };
+function refuseStrays(cmd, args) {
+  const own = OWN_FLAGS[cmd];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (own.includes(a)) {
+      if (VALUE_FLAGS.has(a)) i++;
+      continue;
+    }
+    die(`turbo-run ${cmd}: ${a.startsWith('-') ? `unknown flag ${a}` : `it takes no argument (got ${JSON.stringify(a)})`}; nothing was done\n${cmd === 'start' ? START_USAGE : STOP_USAGE}`);
+  }
+}
 // The range flags of start (and of the daemon it spawns): undefined without any (start keeps the
 // stored range), null for --all, else { from, to } of normalized ids, a missing end null (open).
 function rangeFlags(args) {
@@ -1292,6 +1308,7 @@ async function main() {
     out(usageLine(u));
     return 0;
   }
+  if (cmd === 'start' || cmd === 'stop') refuseStrays(cmd, args);
   // attend's --done takes no value (phase-step's does): it never hides a --project after it
   const found = projectArg(cmd === 'attend' ? args.filter((a) => a !== '--done') : args);
   const root = found && OWNER_COMMANDS.has(cmd) ? stateRoot(found) : found;

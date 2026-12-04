@@ -58,10 +58,26 @@ test('turbo-run answer: recorded (0), already answered (3), refused (1), usage (
   r = await run(root, ['answer', '32', '32-10-t3', '--option', '1', '--by', 'session'], { env: { TURBO_LANE: '1' } });
   assert.equal(r.code, 1);
   assert.match(r.text, /^refused: a lane never answers the owner's questions/);
-  for (const bad of [['--by', 'standing-rule', '--option', '1'], ['--option', '1'], ['--option', '0', '--by', 'session'], ['--option', '1', '--text', 'x', '--by', 'session'], ['--by', 'session'], ['--option', '1', '--by', 'pane', '--rev', '0']]) {
+  for (const bad of [['--by', 'standing-rule', '--option', '1'], ['--option', '1'], ['--option', '0', '--by', 'session'], ['--by', 'session'], ['--option', '1', '--by', 'pane', '--rev', '0']]) {
     assert.equal((await run(root, ['answer', '32', '32-10-t3', ...bad])).code, 2, bad.join(' '));
   }
   assert.equal(readAnswers(root, '32').length, 1);
+});
+
+// review of 0.11.10: --text with --option is a condition given with that option, kept on the answer and delivered with it
+test('turbo-run answer --option <k> --text <condition>: the option, with the condition of whoever answers on the record', async () => {
+  const root = project();
+  withLane(root);
+  await run(root, ['questions', '32']);
+  const r = await run(root, ['answer', '32', '32-10-t3', '--option', '1', '--text', 'only after the backup ran', '--by', 'session']);
+  assert.equal(r.code, 0, r.text);
+  const [a] = readAnswers(root, '32');
+  // (this checkpoint card has a condition of its own: the answerer's is joined to it)
+  assert.deepEqual([a.option, a.conditional], [1, true]);
+  assert.match(a.condition, /; and only after the backup ran$/);
+  const secret = await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--text', `token ghp_${'a1B2'.repeat(9)}`, '--by', 'session']);
+  assert.equal(secret.code, 1);
+  assert.match(secret.text, /^refused: the condition looks like it contains a secret/);
 });
 
 test('turbo-run answer --rev: the revision the pane or Telegram showed; another one is exit 4 and records nothing', async () => {

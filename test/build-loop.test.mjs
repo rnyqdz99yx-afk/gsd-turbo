@@ -1498,7 +1498,10 @@ test('v0.11.10: a granted file is kept with the fix; a file the grant does not n
   assert.ok(card.details.includes('files outside the slice: src/extra.js'), card.details.join('\n'));
   assert.ok(card.details.includes("allowed by the answer to the fixer's question, kept with the fix: src/shared.js"), card.details.join('\n'));
   assert.ok(card.details.includes('changed outside: src/extra.js (+1 -0)'), card.details.join('\n'));
-  assert.ok(r.lines.some((l) => l.endsWith(`the fixer changed files outside slice 05-01 (src/shared.js), as allowed in ${asked[0].id} (by the owner): kept`)), r.lines.join('\n'));
+  // (review of 0.11.10, F9: the allowed file goes aside with the rest, and the log says so; never «kept»)
+  assert.ok(r.lines.some((l) => l.endsWith(`the fixer changed files outside slice 05-01 (src/shared.js), as allowed in ${asked[0].id} (by the owner), but the same commits also change files nothing allows (src/extra.js), so they go aside with them (Go on on the scope card brings them all back)`)), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => /\(src\/shared\.js\), as allowed in .*: kept$/.test(l)), r.lines.join('\n'));
+  assert.equal(fs.existsSync(path.join(r.root, 'src', 'shared.js')), false, 'it went aside with the rest');
   assert.ok(r.lines.some((l) => l.endsWith(`the fixer changed files outside slice 05-01 (src/extra.js): ${asked[0].id} allows src/shared.js, not src/extra.js`)), r.lines.join('\n'));
 });
 
@@ -1569,15 +1572,87 @@ test('v0.11.10: an answer in the owner\'s own words grants nothing; the scope ca
     return false;
   });
   assert.equal(await runStep(r.ctx, 'build'), 'done');
-  assert.match(refused ?? '', /only option 1 \(«Yes»\) gives that permission to the build: answer with --option <k>; a condition goes to the phase as a note \(turbo-run note 5 '<text>'\)/);
+  // (review of 0.11.10, F7: the option by its number, and the condition with it reaches the fixer)
+  assert.match(refused ?? '', /only option 1 \(«Yes»\) gives that permission to the build: answer with --option 1, and give a condition with it as --text '<condition>' \(the fixer gets both\); words alone allow nothing; or ask the owner$/);
   assert.equal(asked.length, 2);
   const card = asked[1];
   assert.deepEqual(card.options.map((o) => [o.label, o.recommended]), [['Go on', true], ['Try again', false], ['Stop here', false]]);
-  assert.match(card.context, /the answer was given in words of its own, which the build cannot take as a permission; another try would need the same files\./);
-  assert.ok(card.details.includes(`asked before: ${asked[0].id} (answered in own words)`), card.details.join('\n'));
+  assert.match(card.context, /the answer was given in words of its own, which the build cannot take as a permission \(the details quote them\); another try would need the same files\./);
+  // (review of 0.11.10, F6: the words themselves, which Go on is recommended with)
+  assert.ok(card.details.includes(`asked before: ${asked[0].id}, answered in own words: «yes, if the test keeps its name»`), card.details.join('\n'));
   assert.ok(r.lines.some((l) => l.endsWith(`the fixer changed files outside slice 05-01 (src/shared.js): ${asked[0].id} was answered by the owner in words of their own, which the build cannot read as a permission (only the option the fixer marked as allowing grants)`)), r.lines.join('\n'));
   assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n', 'Go on kept the fix');
   assert.equal(r.ctx.state.red, null);
+});
+
+// review of 0.11.10 (F7): the assistant answers with the option and gives its condition with it: the grant holds, and the
+// fixer that takes the answer gets the condition with it (words alone still grant nothing)
+test('review of 0.11.10: an option with a condition grants, and the fixer that takes the answer gets the condition', async (t) => {
+  const r = await scopeFixRig(t);
+  const asked = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || asked.some((a) => a.id === q.id)) return false;
+    asked.push(q);
+    answerQuestion({ root: r.root, phase: '5', id: q.id, option: isAsk(q) ? 1 : 3, by: 'agent', laneRunning: true, ...(isAsk(q) ? { condition: 'keep the test name as it is' } : {}) });
+    return false;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(asked.length, 1, 'no scope card');
+  assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n');
+  const resumed = r.f.calls().find((c) => c.stdin.startsWith(`The answer to the question you asked (${asked[0].id})`));
+  assert.ok(resumed, 'the fixer was resumed with the answer');
+  assert.match(resumed.stdin, /: option 1, Yes — update it\. With it, the assistant's condition: keep the test name as it is\. This was answered by the owner's assistant/);
+});
+
+// review of 0.11.10 (F4, the reader's carry): a grant meant for its own round covered the next round's fixer after the
+// scope card's Try again (the step's record kept the answered card's id), and «Files: *» granted every file
+const LIB_ASK = 'Need you.\n## OWNER QUESTION\nQuestion: May I update the helpers in lib outside this slice?\nContext: The fix needs a helper there.\nFiles: lib/\nOptions:\n1. Yes — update them (recommended) (grants)\n2. No — leave it red';
+test('review of 0.11.10: a grant holds for its own round only, after the scope card\'s Try again too; a bare pattern in Files grants nothing', async (t) => {
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    config: { build: { flake_rerun: false } },
+    slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) } },
+    script: {
+      fixes: [
+        // round 1: asks for lib/, changes lib/x.js (granted) and other/z.js (not): the scope card
+        { ask: LIB_ASK, files: { ...src('a', 2), 'lib/x.js': 'module.exports = 1;\n', 'other/z.js': 'module.exports = 1;\n' }, message: 'fix(05): round 1', result: 'fixed' },
+        // round 2, after Try again: no question, changes lib/y.js besides its slice
+        { files: { ...src('a', 2), 'lib/y.js': 'module.exports = 2;\n' }, message: 'fix(05): round 2', result: 'fixed' },
+      ],
+    },
+  });
+  const seen = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || seen.some((s) => s.id === q.id)) return false;
+    seen.push(q);
+    const halts = seen.filter((s) => !/^May I update/.test(s.question)).length;
+    answer(r.root, q.id, /^May I update/.test(q.question) ? 1 : halts === 1 ? 1 : 3); // the grant; Try again; then Stop here
+    return false;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'stopped', r.lines.join('\n'));
+  assert.deepEqual(seen.map((q) => (/^May I update/.test(q.question) ? 'grant' : 'scope')), ['grant', 'scope', 'scope']);
+  assert.ok(seen[1].details.includes('files outside the slice: other/z.js'), seen[1].details.join('\n'));
+  assert.ok(seen[2].details.includes('files outside the slice: lib/y.js'), seen[2].details.join('\n'));
+  assert.deepEqual(r.ctx.state.red.scope, ['lib/y.js']);
+  assert.equal(fs.existsSync(path.join(r.root, 'lib', 'y.js')), false, 'round 2\'s file is off the phase branch');
+
+  // «Files: *»: the grant option chosen, and nothing granted
+  const star = await scopeFixRig(t, { ask: SCOPE_ASK.replace('Files: src/shared.js', 'Files: *') });
+  const cards = [];
+  every(t, () => {
+    const q = openCard(star.root);
+    if (!q || cards.some((c) => c.id === q.id)) return false;
+    cards.push(q);
+    answer(star.root, q.id, isAsk(q) ? 1 : 3);
+    return false;
+  });
+  assert.equal(await runStep(star.ctx, 'build'), 'stopped');
+  assert.deepEqual(cards.map((q) => (isAsk(q) ? 'grant' : 'scope')), ['grant', 'scope']);
+  assert.deepEqual(star.ctx.state.red.scope, ['src/shared.js']);
+  assert.ok(star.lines.some((l) => l.endsWith(`${cards[0].id} names * in its Files line: a bare pattern grants nothing (a path or a directory does)`)), star.lines.join('\n'));
+  assert.ok(star.lines.some((l) => l.endsWith(`${cards[0].id} allows no file (its Files line holds only bare patterns), not src/shared.js`)), star.lines.join('\n'));
 });
 
 // v0.8.1 (live run 2026-11-12, ask-4 of phase 36): the red after a fix was another red, of the machine

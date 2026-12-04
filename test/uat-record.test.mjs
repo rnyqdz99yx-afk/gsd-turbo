@@ -291,7 +291,7 @@ test('#30: an issue on a C or D row is recorded with its Gaps entry; after the g
 // #31: a row that asked the owner to fix the review warnings or accept them was recorded as an issue, and gap rounds fixed
 // the warnings; the re-test then classed it D again and asked the same sign-off card, with nothing left to accept. The
 // fix was chosen: the re-test is a class A check of that fix, whatever class was recorded on the row.
-const FIX_ROW = '### 1. Owner decision on the open review warnings\nexpected: fix them or accept them explicitly';
+const FIX_ROW = '### 1. Owner decision on the open review warnings: fix them or accept them explicitly\nexpected: no open review warning is left';
 const fixRowUat = (row = FIX_ROW) => UAT.replace('### 1. Settings page shows the saved value\nexpected: the value persists after reload', row);
 // the row an owner item, then an issue, then pending again after gap round 1, as the build path leaves it
 function retested(row = FIX_ROW) {
@@ -346,8 +346,32 @@ test('#31: the fix rule holds only for a fix-or-accept row with a retest line wh
   assert.equal(planOf(retested('### 1. Owner decision on the warnings\nexpected: fix the build or leave it. Accept the copy')).class, 'D');
 });
 
+// review of 0.11.8: the guard compared rule names, so an approval in another clause hid behind the same «owner decision»
+// as the fix-or-accept clause: such rows became A and their approval never reached the owner. Only a row whose one
+// clause with a live rule hit is the fix-or-accept clause, with no hit but the owner's decision, is the fix check.
+test('#31: a fix-or-accept row that asks another owner decision in another clause stays D; it is never deferred off the card', () => {
+  const opts = { head: HEAD2, phase: '3' };
+  for (const name of [
+    'Owner approves the new refund policy wording. Fix the 2 review warnings or accept them as they are.',
+    'Owner decision: fix or accept WR-01; owner approves the launch budget',
+    'Решение владельца: утвердить тариф. Исправить предупреждения или принять как есть.',
+  ]) {
+    const back = retested(`### 1. ${name}\nexpected: done`);
+    assert.match(back, /\nretest: "gap round 1: /, name);
+    assert.equal(planOf(back).class, 'D', name);
+    assert.throws(() => applyUatResults(back, [{ test: 1, result: 'pass', class: 'A', evidence: EV }], opts), /class A is below/, name);
+    // a deferral (class C) is below its floor too: the row stays on the sign-off card
+    assert.throws(() => applyUatResults(back, [{ test: 1, result: 'deferred', class: 'C', reason: 'needs a person' }], opts), /class C is below/, name);
+    assert.ok(ownerRequest({ phase: '3', tests: parseUat(back).tests }).sign.includes(1), name);
+  }
+  // the pure rows still become the check of the fix, in either language
+  for (const row of [FIX_ROW, '### 1. Решение владельца по открытым предупреждениям ревью: исправить их или явно принять\nexpected: открытых предупреждений не осталось']) {
+    assert.deepEqual([planOf(retested(row)).class, planOf(retested(row)).rule], ['A', 'fix chosen on a fix-or-accept row'], row);
+  }
+});
+
 test('#31: the Russian wording of a fix-or-accept row', () => {
-  for (const row of ['### 1. Решение владельца по открытым предупреждениям ревью\nexpected: исправить их или явно принять', '### 1. Решение владельца по замечаниям\nexpected: принять их как есть или исправить']) {
+  for (const row of ['### 1. Решение владельца по открытым предупреждениям ревью: исправить их или явно принять\nexpected: открытых предупреждений не осталось', '### 1. Решение владельца по замечаниям: принять их как есть или исправить\nexpected: замечаний не осталось']) {
     assert.equal(planOf(fixRowUat(row)).class, 'D', row);
     const back = retested(row);
     assert.deepEqual([planOf(back).class, planOf(back).rule], ['A', 'fix chosen on a fix-or-accept row'], row);

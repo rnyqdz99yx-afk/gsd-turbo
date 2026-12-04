@@ -302,6 +302,8 @@ test('failureSigns: the error line of each failing test, the same signature in s
   assert.equal(other['equal fails'].sig, spec['equal fails'].sig);
   assert.equal(failureSig("Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'x' imported from /w/base-p5/src/a.js"), "Error: Cannot find package 'x' imported from <path>");
   assert.equal(failureSig('Error: connect ETIMEDOUT 127.0.0.1:54321'), 'Error: connect ETIMEDOUT #');
+  // a tag in brackets after the class, as some node builds print it, reads as the class alone
+  assert.equal(failureSig('TypeError [Error]: a.extra is not a function'), 'TypeError: a.extra is not a function');
   assert.equal(failureSig('Error: job 3f2a9c71 of session 0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0 timed out'), 'Error: job # of session # timed out');
   // a relative or absolute module path, a node: builtin and a drive path are no package
   const crash = (what) => failureSigns(`✖ t (1ms)\n✖ failing tests:\n\ntest at a.test.js:1:1\n✖ t (1ms)\n  Error: Cannot find module '${what}'\n`);

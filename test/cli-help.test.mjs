@@ -135,7 +135,7 @@ test('an unknown flag or a stray argument on stop or start is an error: exit 1, 
   const before = [tree(s.root), tree(s.home), s.state()];
   const cases = [
     [['stop', '--force'], /^turbo-run stop: unknown flag --force; nothing was done\nusage: turbo-run stop \[--project <root>\]\n$/],
-    [['stop', '39.3'], /^turbo-run stop: it takes no argument \(got "39\.3"\); nothing was done\nusage: turbo-run stop/],
+    [['stop', '12.3'], /^turbo-run stop: it takes no argument \(got "12\.3"\); nothing was done\nusage: turbo-run stop/],
     [['stop', '--project', s.root, '--now'], /^turbo-run stop: unknown flag --now; nothing was done/],
     [['start', '--frm', '3'], /^turbo-run start: unknown flag --frm; nothing was done\nusage: turbo-run start \[--from <phase>\] \[--to <phase>\] \| start --only <phase> \| start --all\n$/],
     [['start', '3'], /^turbo-run start: it takes no argument \(got "3"\); nothing was done/],

@@ -8,9 +8,12 @@ import { adoptRound, openBuild, resultWith, runStep, setStep, whoAnswered, withO
 import { needsSecurity, readPhaseInfo } from '../lib/phase-signals.mjs';
 import { liveAnswer, readAnswers, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
-import { runDir } from '../lib/paths.mjs';
+import { gsdCoreDir, runDir } from '../lib/paths.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
+import { runGsdJson } from '../lib/gsd.mjs';
+import { gsdText } from '../lib/gates.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
+import { setStrictComplete } from './helpers/fake-gsd.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -633,15 +636,25 @@ test('verify: the owner\'s accept on a gap round\'s card is written into the rep
   assert.equal(ctx.state.steps.verify.accepted, seen[0].id);
 });
 
-// review of 0.11.7 (reproduced on the fake build): the owner accepted the gap on the slicer's card, the verifier still
-// listed it, the verify card recommended Go on and the assistant answered so (--by agent), as recommended; the close then
-// took that Go on for an unsigned one and asked the owner the same again (gap round 2's slicer, or with gap_rounds 1 the
-// unsigned card). Gaps the owner's overrides cover are signed: the close completes the phase.
+// review of 0.11.7: the owner accepted the gap on the slicer's card, the verifier still listed it (status gaps_found),
+// the verify card recommended Go on and the assistant answered so (--by agent). GSD's phase.complete reads the report's
+// status alone, never its overrides, so it refuses such a phase (the strict fake does too): the close never reaches it.
+// It asks the owner again instead, the smaller harm: gap round 2's slicer, or with gap_rounds 1 the unsigned card.
 for (const rounds of [2, 1]) {
-  test(`close: gaps the owner accepted on a gap round's card are signed after the assistant's Go on at the verify card; no round, no card (gap_rounds ${rounds}, review of 0.11.7)`, async (t) => {
+  test(`close in a checkout: gaps the owner accepted on a gap round's card, still gaps_found, after the assistant's Go on at the verify card: a gap round or the owner's card, never phase.complete (gap_rounds ${rounds}, review of 0.11.7)`, async (t) => {
+    const called = [];
+    const holder = {};
+    const gsd = (args, { json = true } = {}) => {
+      called.push(args.join(' '));
+      const core = gsdCoreDir(holder.root);
+      return json ? runGsdJson(core, args, { cwd: holder.root }) : gsdText(core, holder.root, args);
+    };
     const r = await gatesRig(t, {
+      deps: { gsd },
       script: { verifications: [gapReport, gapReport, gapReport], results: ['report written', ACCEPT_ASK, 'no slices: the owner accepts the gap', 'report written', ACCEPT_ASK, 'no slices again'] },
       setup: (x) => {
+        holder.root = x.root;
+        setStrictComplete(gsdCoreDir(x.root));
         x.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js'], reqs: ['DEMO-01', 'DEMO-02'] }));
         x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
         x.commit('docs: plan and summary');
@@ -671,14 +684,29 @@ for (const rounds of [2, 1]) {
     assert.equal(ctx.state.steps.verify.acceptedBy, 'agent');
     for (const s of ['security', 'uat', 'tests']) setStep(ctx.state, s, { state: 'done' });
     ctx.save();
-    assert.equal(await runStep(ctx, 'close'), 'done');
-    assert.equal(slicers(r).length, 1, 'no second gap round');
-    assert.equal(ctx.state.gapRounds, 1);
-    assert.deepEqual(seen.map((q) => q.id), ['ask-1', 'ask-2'], 'no card more');
-    assert.equal(r.lines.some((l) => /signs nothing/.test(l)), false, r.lines.join('\n'));
-    assert.equal(readLaneStatus(r.root, '5').status, 'done');
+    assert.equal(ctx.state.gapOverrides.length, 1, 'the owner accepted the gap on the slicer\'s card');
+    if (rounds === 2) {
+      assert.equal(await runStep(ctx, 'close'), 'gap');
+      assert.equal(slicers(r).length, 2, 'gap round 2');
+      assert.equal(ctx.state.gapRounds, 2);
+    } else {
+      assert.equal(await runStep(ctx, 'close'), 'stopped');
+      assert.equal(slicers(r).length, 1);
+      assert.match(seen.at(-1).question, /GSD will refuse to complete this phase/);
+    }
+    assert.equal(called.some((c) => c.startsWith('query phase.complete')), false, called.join(' | '));
+    assert.doesNotMatch(fs.readFileSync(path.join(r.root, '.planning', 'ROADMAP.md'), 'utf8'), /^- \[x\] \*\*Phase 5/m);
+    assert.notEqual(readLaneStatus(r.root, '5')?.status, 'done');
+    assert.ok(r.lines.some((l) => /accepted by the owner's assistant, not by the owner: that signs nothing/.test(l)), r.lines.join('\n'));
   });
 }
+
+test('the strict fake refuses phase.complete as GSD does while the report is not passed (review of 0.11.7)', async (t) => {
+  const r = await gatesRig(t, { setup: (x) => { setStrictComplete(gsdCoreDir(x.root)); x.write(gapReport.path, gapReport.text); x.commit('docs: v'); } });
+  assert.throws(() => runGsdJson(gsdCoreDir(r.root), ['query', 'phase.complete', '5'], { cwd: r.root }), /Phase 5 verification is incomplete: status gaps_found/);
+  r.write(gapReport.path, gapReport.text.replace('status: gaps_found', 'status: passed'));
+  assert.equal(runGsdJson(gsdCoreDir(r.root), ['query', 'phase.complete', '5'], { cwd: r.root }).completed, true);
+});
 
 test('verify: an accept on a gap round\'s card that is not the owner\'s own writes nothing into the report (v0.11.7)', async (t) => {
   const r = await acceptRig(t);

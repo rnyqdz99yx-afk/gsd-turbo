@@ -7,7 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { ACTION_PLAN, DECISION_PLAN, VERIFY_PLAN, writePhase } from './helpers/plans.mjs';
 import { laneRuns, runPhaseCommand } from '../lib/cli-phase.mjs';
-import { readAnswers } from '../lib/questions.mjs';
+import { askOwner, readAnswers } from '../lib/questions.mjs';
+import { haltQuestion } from '../lib/build.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 
@@ -47,10 +48,10 @@ test('turbo-run answer: recorded (0), already answered (3), refused (1), usage (
   await run(root, ['questions', '32']);
   let r = await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'session']);
   assert.equal(r.code, 0);
-  assert.match(r.text, /^answered 32-09-t2: Clerk, session, \d{4}-/);
+  assert.match(r.text, /^answered 32-09-t2: Clerk \(condition: the checkpoint offers the options the plan lists\), session, \d{4}-/);
   r = await run(root, ['answer', '32', '32-09-t2', '--text', 'no, the other', '--by', 'pane']);
   assert.equal(r.code, 3);
-  assert.match(r.text, /^already answered: Clerk, session, /);
+  assert.match(r.text, /^already answered: Clerk \(condition: the checkpoint offers the options the plan lists\), session, /);
   r = await run(root, ['answer', '32', '32-10-t3', '--text', `token ghp_${'a1B2'.repeat(9)}`, '--by', 'session']);
   assert.equal(r.code, 1);
   assert.match(r.text, /^refused: the answer looks like it contains a secret \(github token\)/);
@@ -78,6 +79,41 @@ test('turbo-run answer --option <k> --text <condition>: the option, with the con
   const secret = await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--text', `token ghp_${'a1B2'.repeat(9)}`, '--by', 'session']);
   assert.equal(secret.code, 1);
   assert.match(secret.text, /^refused: the condition looks like it contains a secret/);
+});
+
+// review 2 of 0.11.10: the condition reaches the session that asked its own question (turbo-run ask), and the line that
+// confirms the answer shows it; on a card acted on by its option alone (turbo's halt card, a sign-off card) it is refused
+test('turbo-run answer --option <k> --text <condition>: a lane\'s own question gets the condition with the answer, and the confirmation names it', async () => {
+  const root = project();
+  withLane(root);
+  let r = await run(root, ['ask', '32', '--question', 'The fix needs a shared helper. May I change it?', '--option', 'Yes|Change the helper.', '--option', 'No|Leave it red.', '--recommended', '1']);
+  assert.equal(r.code, 0, r.text);
+  r = await run(root, ['answer', '32', 'ask-1', '--option', '1', '--text', 'keep its name', '--by', 'session']);
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.text, /^answered ask-1: Yes \(condition: keep its name\), session, \S+$/);
+  r = await run(root, ['questions', '32', '--deliver']);
+  assert.match(r.text, /message: The owner's answer to the question you asked \(ask-1\): option 1, Yes — Change the helper\. With it, the owner's condition: keep its name\. /);
+  r = await run(root, ['answer', '32', 'ask-1', '--option', '2', '--by', 'pane']);
+  assert.equal(r.code, 3);
+  assert.match(r.text, /^already answered: Yes \(condition: keep its name\), session, \S+$/);
+});
+
+test('turbo-run answer --option <k> --text <condition> on a card acted on by its option alone: refused (exit 1) with why, from the owner and the assistant; nothing is recorded', async () => {
+  const root = project();
+  withLane(root);
+  const halt = askOwner(root, '32', haltQuestion('red', { phase: '32', lang: 'en' }), { lang: 'en', keepRunning: true }).question;
+  const sign = askOwner(root, '32', { question: 'Do these items pass?', sign: [1, 2], signText: ['the page loads', 'the camera works'] }, { lang: 'en', keepRunning: true }).question;
+  for (const by of ['session', 'agent']) {
+    let r = await run(root, ['answer', '32', halt.id, '--option', '1', '--text', 'only after you revert the helper', '--by', by]);
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.text, new RegExp(`^refused: question ${halt.id} is acted on by its option alone .*; nothing was recorded\\. Answer with option 1 alone, or, when it holds only under that condition, choose another option: 2 \\(«Stop here»\\)$`));
+    r = await run(root, ['answer', '32', sign.id, '--option', '2', '--text', 'but not row 2', '--by', by]);
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.text, new RegExp(`^refused: question ${sign.id} is a sign-off card: `));
+  }
+  assert.deepEqual(readAnswers(root, '32'), []);
+  const r = await run(root, ['answer', '32', halt.id, '--option', '1', '--by', 'session']);
+  assert.match(r.text, new RegExp(`^answered ${halt.id}: Try again, session, \\S+$`), 'the option alone is taken');
 });
 
 test('turbo-run answer --rev: the revision the pane or Telegram showed; another one is exit 4 and records nothing', async () => {
@@ -201,7 +237,7 @@ test('while a lane runs, an answer to another phase is not committed by turbo-ru
   withLane(root);
   await run(root, ['questions', '33']);
   const r = await run(root, ['answer', '33', '33-01-t2', '--option', '1', '--by', 'session']);
-  assert.match(r.text, /^answered 33-01-t2: Clerk, session, \S+$/);
+  assert.match(r.text, /^answered 33-01-t2: Clerk \(condition: the checkpoint offers the options the plan lists\), session, \S+$/);
 });
 
 test('turbo-run questions --stop --unmet after the owner answered a deploy consent the rule had answered: the owner is asked again, the rule stays out', async () => {
@@ -231,7 +267,7 @@ test('during an attend sitting turbo-run answer commits the answer itself, also 
   writeJsonAtomic(path.join(root, '.planning', 'turbo', 'run', 'p32-attend.json'), { phase: '32', at: '2026-01-01T10:00:00.000Z', sessionId: '1a2b3c4d' });
   await run(root, ['questions', '32']);
   const r = await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'session']);
-  assert.match(r.text, /^answered 32-09-t2: Clerk, session, \S+ · committed$/);
+  assert.match(r.text, /^answered 32-09-t2: Clerk \(condition: the checkpoint offers the options the plan lists\), session, \S+ · committed$/);
 });
 
 // v0.3.3: turbo-run ask (D2, D7) and owner-gaps (D6)

@@ -1085,6 +1085,26 @@ test('close in a checkout: the owner\'s own Go on is written into the report as 
   assert.ok(!bare.r.git('log', '--format=%s').includes('the owner accepts'));
 });
 
+test('close in a checkout: a re-verification after the owner\'s acceptance that lists a goal the acceptance does not cover asks the one card, and a relaunch or a resume asks it again, never phase.complete (v0.11.9)', async (t) => {
+  const twoGaps = gapsAndHuman.replace('    status: failed\n', '    status: failed\n  - truth: "the keys are rotated"\n    status: failed\n');
+  const more = await ownCheckout(t, { reports: [twoGaps] });
+  more.r.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) writeOwnerStop(more.r.ctx.control);
+  };
+  assert.equal(await runStep(more.r.ctx, 'close'), 'paused');
+  assert.match(readQuestions(more.r.root, '5')[0].question, /still has not passed after your acceptance/);
+  more.r.ctx.release();
+  const again = await openBuild(more.r.root, '5', { resume: true, deps: { ...more.r.ctx.deps, checkpoint: () => {} } });
+  t.after(() => again.release());
+  answerNext(t, more.r.root, '5', 2);
+  assert.equal(await runStep(again, 'close'), 'stopped');
+  assert.deepEqual([readQuestions(more.r.root, '5').length, more.completes(), sessionsOf(more.r.f, 'gsd-verifier')], [1, 0, 1], 'the same card; nothing completed or verified again');
+  // a resume after Stop here asks it afresh
+  answerNext(t, more.r.root, '5', 2);
+  assert.equal(await runStep(again, 'close'), 'stopped');
+  assert.deepEqual([readQuestions(more.r.root, '5').length, more.completes(), ticked(more.r.root)], [2, 0, false]);
+});
+
 test('close in a slot: the owner\'s acceptance the verifier run again does not apply asks one card and never reports ready; a relaunch while it waits writes nothing again and runs no verifier; Try again is a gap round (v0.11.9)', async (t) => {
   const a = await unsignedClose(t, { by: 'pane', rounds: 1, reports: [gapsAndHuman] });
   a.ctx.deps.checkpoint = (n) => {

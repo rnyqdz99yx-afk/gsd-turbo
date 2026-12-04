@@ -148,8 +148,9 @@ test('a merge whose test run the preflight stops: no fixer, the retest runs the 
 });
 
 // A build of one slice 05-01 whose test is red (fix: a fixer that makes it green), with lanes.preflight check.
-async function oneSlice(t, check, { red = false, config = {} } = {}) {
+async function oneSlice(t, check, { red = false, config = {}, deps = {} } = {}) {
   const r = await buildRig({
+    deps,
     project: { config: { lanes: { preflight: { check, timeout_seconds: 1 } }, ...config } },
     script: {
       slices: { '05-01': { files: { 'src/a.js': 'module.exports = () => 1;\n', 'test/a.test.js': spec('a', red ? 2 : 1) } } },
@@ -255,4 +256,60 @@ test('the retest after the review fixes red while the services went down: the ma
   assert.equal(seen[0].details.some((d) => /^red now|the service answers/.test(d)), false, seen[0].details.join('\n'));
   assert.equal(fixers(r).length, 0);
   assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'review'));
+});
+
+// review of 0.11.7: the services went down between a red run and the run of its red tests alone (passAlone), which the
+// preflight stopped: «could not run again alone», then a fixer or the red card, on a machine that broke. That run alone
+// stands for the red now: no fixer, the machine card, whose Try again tests again.
+// A readiness check that passes its first k runs, then fails (a failing check before a run is tried twice in 1 s).
+const passesFirst = (k) => {
+  const count = path.join(tmpDir('checks'), 'count').replace(/\\/g, '/');
+  return `n=$(cat "${count}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "${count}"; test $n -le ${k}`;
+};
+const greenBase = { baseTests: async () => ({ green: true, code: 0, tests: [], whole: null, log: null }) };
+const OLD_RED = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('old is red', () => assert.equal(1, 2));\n";
+
+test('the retest after the review fixes whose run alone the preflight stops: no fixer, the machine card', { skip: !hasBash() && 'bash not available' }, async (t) => {
+  // the retest: the check before it and after its red pass; its red test's run alone: the check fails
+  const { r, ctx } = await oneSlice(t, passesFirst(2), { config: { lean: { enabled: false } }, deps: greenBase });
+  r.write('test/old.test.js', OLD_RED);
+  r.commit('test: a red test');
+  setStep(ctx.state, 'review', { phase: 'retest', since: r.git('rev-parse', 'HEAD'), findings: [], fixerResult: '' });
+  ctx.save();
+  const seen = answerNext(t, r.root, [1, 2]);
+  assert.equal(await runStep(ctx, 'review'), 'stopped');
+  assert.equal(fixers(r).length, 0, 'no fixer for a machine fault');
+  assert.deepEqual(seen.map((q) => q.question), [MACHINE_Q.en, MACHINE_Q.en], 'Try again tested again');
+  assert.ok(r.lines.some((l) => /red test after the review fixes could not run again alone: lanes\.preflight stopped that run, a fault of this machine/.test(l)), r.lines.join('\n'));
+  assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'review'));
+});
+
+test('the full run whose red test\'s run alone the preflight stops: no fixer, the machine card', { skip: !hasBash() && 'bash not available' }, async (t) => {
+  const turbo = async () => ({ code: 1, out: '[turbo-test] full: TURBO_FULL=1\n✖ old is red (1ms)\nℹ fail 1\n\n✖ failing tests:\n\ntest at test/old.test.js:3:1\n✖ old is red (1ms)\n' });
+  const r = await buildRig({ project: { config: { lanes: { preflight: { check: 'exit 1', timeout_seconds: 1 } } } }, deps: { turbo } });
+  r.write('test/old.test.js', OLD_RED);
+  r.commit('test: a red test');
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => ctx.release());
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  ctx.save();
+  const seen = answerNext(t, r.root, 2);
+  assert.equal(await runStep(ctx, 'tests'), 'stopped');
+  assert.equal(fixers(r).length, 0, 'no fixer for a machine fault');
+  assert.equal(seen[0].question, MACHINE_Q.en);
+  assert.equal(seen[0].context, MACHINE_CONTEXT.en);
+  assert.ok(r.lines.some((l) => /red test of the full run could not run again alone: lanes\.preflight stopped that run, a fault of this machine/.test(l)), r.lines.join('\n'));
+  assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'tests'));
+});
+
+test('a merge\'s red whose run alone the preflight stops: no fixer, the tests again, then the machine card', { skip: !hasBash() && 'bash not available' }, async (t) => {
+  // the merge's run: the check before it and after its red pass; the run alone and every run after: the check fails
+  const { r, ctx } = await oneSlice(t, passesFirst(2), { red: true, deps: greenBase });
+  const seen = answerNext(t, r.root, 2);
+  assert.equal(await runStep(ctx, 'build'), 'stopped');
+  assert.equal(fixers(r).length, 0, 'no fixer for a machine fault');
+  assert.equal(seen[0].question, MACHINE_Q.en);
+  assert.ok(r.lines.some((l) => /red test after 05-01 could not run again alone: lanes\.preflight stopped that run, a fault of this machine/.test(l)), r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => /stopped at lanes\.preflight, a fault of this machine: no fixer; the tests run again/.test(l)), r.lines.join('\n'));
+  assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'build'));
 });

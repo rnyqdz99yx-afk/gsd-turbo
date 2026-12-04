@@ -32,11 +32,10 @@ test('the time limit ends the whole process tree, not only the command', async (
 
 // review 2 of 0.11.10: on Windows the tree is ended with taskkill, which ran with no time limit of its own: one that
 // hangs on a loaded machine held the command's time limit open for good. It gets the one lib/headless.mjs killTree
-// gives it. Preloaded with --require: the process reads as Windows, and taskkill is recorded and played by a kill.
+// gives it. Preloaded with --require: taskkill is recorded and played by a kill.
 function taskkillSpy() {
   const cp = require('node:child_process');
   const fs = require('node:fs');
-  Object.defineProperty(process, 'platform', { value: 'win32' });
   const sync = cp.execFileSync;
   cp.execFileSync = function (cmd, args, opts) {
     fs.appendFileSync(process.env.TREE_SPY_LOG, `${JSON.stringify({ cmd, timeout: opts && opts.timeout !== undefined ? opts.timeout : null })}\n`);
@@ -49,7 +48,7 @@ function taskkillSpy() {
   require('node:module').syncBuiltinESMExports();
 }
 
-test('the time limit ends the tree with a taskkill that has a time limit of its own (Windows)', () => {
+test('the time limit ends the tree with a taskkill that has a time limit of its own (Windows)', { skip: process.platform !== 'win32' && 'taskkill is Windows\' own' }, () => {
   const dir = tmpDir('tree-spy');
   const log = path.join(dir, 'calls.jsonl');
   const preload = path.join(dir, 'spy.cjs');

@@ -1257,6 +1257,18 @@ test('close: a run that ends after the verifier ran again on the owner\'s accept
     assert.equal(fs.readFileSync(reportIn(c.r.root), 'utf8'), left, die);
     assert.equal(c.r.git('status', '--porcelain', '--', `${REL}/05-VERIFICATION.md`), '', `the report the verifier left is committed (${die})`);
   }
+  // the run ended while the overrides were being written, and the report now holds a goal the owner never accepted (a
+  // slot's relaunch took in main and the verifier wrote another report): nothing is written for it, no verifier runs
+  // again, and the card is asked on that report
+  const w = await ownCheckout(t, { reports: [], report: TWO_GAPS });
+  setStep(w.r.ctx.state, 'verify', { ...acceptedBy('pane', gapsAndHuman), honouring: 'writing' });
+  w.r.ctx.save();
+  const asked = answerNext(t, w.r.root, '5', 2);
+  assert.equal(await runStep(w.r.ctx, 'close'), 'stopped');
+  assert.equal(asked[0].question, `Phase 5: ${UNHONOURED}. What should the build do?`);
+  assert.ok(!w.r.git('log', '--format=%s').includes('the owner accepts'), w.r.git('log', '--format=%s'));
+  assert.equal(fs.readFileSync(reportIn(w.r.root), 'utf8'), TWO_GAPS);
+  assert.deepEqual([sessionsOf(w.r.f, 'gsd-verifier'), w.completes()], [0, 0]);
   // a slot, the run ended at the same place: the relaunch takes in main, runs the full suite and comes to the card
   const s = await unsignedClose(t, { by: 'pane', rounds: 1, reports: [verification('human_needed')] });
   endAfterVerifier(s.holder);

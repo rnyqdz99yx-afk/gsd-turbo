@@ -856,7 +856,8 @@ test('a test red at the phase base makes no merge red: no fixer, every slice mer
   // the base's worktree is gone
   assert.ok(!r.git('worktree', 'list').includes('base-p5'));
   // v0.11.10: the end of the build step lists what its green does not cover
-  assert.match(log, /the tests still excused as red before this phase \(1\), which a green of this phase does not cover: test\/old\.test\.js > old is red \(each failed in a run of this build as at the phase base [0-9a-f]{7}; its log: .*tests-base-[0-9a-f]{7}\.log\)/);
+  // (review of 0.11.10, F11: the merges' judgement did not cover them; the phase's full run excuses none)
+  assert.match(log, /the tests still excused as red before this phase \(1\), which the judgement of this build's merges and retests did not cover: test\/old\.test\.js > old is red \(each failed in a run of this build as at the phase base [0-9a-f]{7}; its log: .*tests-base-[0-9a-f]{7}\.log\); the phase's full test run \(the tests and close steps\) excuses none of them/);
   assert.equal(base.signs['test/old.test.js > old is red'].sig, 'AssertionError: # == #');
 });
 
@@ -1011,7 +1012,14 @@ test('v0.11.10: a base red that passed in an earlier run of this phase is not ex
   r.ctx.deps.checkpoint = (n) => {
     if (n === 'merged:05-02') fs.writeFileSync(busy, '');
   };
-  every(t, () => Boolean(openCard(r.root)) && (answer(r.root, openCard(r.root).id, 2), true)); // a card: Stop here
+  let card = null;
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q) return false;
+    card = q;
+    answer(r.root, q.id, 2); // a card: Stop here
+    return true;
+  });
   assert.equal(await runStep(r.ctx, 'build'), 'stopped', r.lines.join('\n'));
   const base = r.ctx.state.baseRed;
   assert.deepEqual(base.tests, ['temp writes', 'test/temp.test.js > temp writes'], 'red at the base under the same fault');
@@ -1019,8 +1027,13 @@ test('v0.11.10: a base red that passed in an earlier run of this phase is not ex
   assert.equal(r.ctx.state.slices['05-02'].tests, 'red', 'the merge does not count green');
   assert.equal(fixerActs(r), 1);
   const log = read(r, '.planning/turbo/logs/supervisor.log');
-  assert.match(log, /base red: a test red at the phase base passed in tests-[0-9a-f]{7}\.log, an earlier run of this phase's build \(temp writes\): the machine or the base checkout differs from that run \(or this phase made it pass\), so the red at the base does not excuse it; it counts as red/);
+  assert.match(log, /base red: a test red at the phase base passed in tests-[0-9a-f]{7}\.log, an earlier full run of this phase's build \(temp writes\): the machine or the base checkout differs from that run \(or this phase made it pass\), so the red at the base does not excuse it; it counts as red/);
   assert.doesNotMatch(log, /only tests red at the phase base already failed/);
+  // review of 0.11.10 (F8): the fixer and the card say why a test red at the base counts as this phase's red
+  const [fixer] = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
+  assert.match(fixer.stdin, /This test was red at the phase base too, yet it counts as this phase's red: "test\/temp\.test\.js > temp writes" \(it passed in tests-[0-9a-f]{7}\.log, an earlier full run of this phase's build\)\. This merge need not have caused it/);
+  assert.match(card.context, /Of them, red before this phase too but counted now: 1; the details say why\./);
+  assert.ok(card.details.some((d) => /^red at the phase base too, counted now: test\/temp\.test\.js > temp writes — it passed in tests-[0-9a-f]{7}\.log, an earlier full run of this phase's build$/.test(d)), card.details.join('\n'));
 });
 
 const LOCK = (pkg) => `${JSON.stringify({ name: 'demo', lockfileVersion: 3, packages: { '': { name: 'demo' }, [`node_modules/${pkg}`]: { version: '1.0.0' } } }, null, 2)}\n`;
@@ -1050,6 +1063,10 @@ test('v0.11.10: base reds on a package the lockfile names are a state of the bas
   const log = read(r, '.planning/turbo/logs/supervisor.log');
   assert.match(log, /the phase base's red tests fail on packages the project's lockfile names \(no-such-package-q7; package-lock\.json\) and its checkout lacks: a state of the base checkout, not a red of its code, so they are not excused/);
   assert.doesNotMatch(log, /only tests red at the phase base already failed/);
+  // review of 0.11.10 (F8): the fixer is told why these count, and that only an install mends that
+  const [fixer] = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
+  assert.ok(fixer.stdin.includes('"test/smoke.test.js > loads every module" (at the phase base it failed on a package the base checkout lacked (no-such-package-q7, named in package-lock.json))'), fixer.stdin);
+  assert.match(fixer.stdin, /what only an install or the machine can mend is not yours to change/);
 });
 
 test('v0.11.10: a base record from before 0.11.10 whose log fails a test on a package the lockfile names excuses it in no run, the first included', async (t) => {
@@ -1104,6 +1121,58 @@ test('v0.11.10: a base record from before 0.11.10 (no signs) reads them from its
       assert.equal(fixerActs(r), 1);
     }
   }
+});
+
+// review of 0.11.10 (F1, the reader's dupname2): merge 1 has a flaky test in a file that also holds a passing test named
+// like the base red («works»); its run alone passed «works»; merge 2's full run fails the base red exactly as at the base.
+// A run of some files alone proves nothing about the base red's own test, and a full run where the name also fails
+// proves nothing either: the base red stays excused, and the build goes on
+test('review of 0.11.10: a test of the base red\'s name that passes in another file (a run alone, a run where the base red fails too) un-excuses nothing', async (t) => {
+  const marker = path.join(tmpDir('flake'), 'once').replace(/\\/g, '/');
+  const aTest = `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('a', () => { if (!fs.existsSync(${JSON.stringify(marker)})) { fs.writeFileSync(${JSON.stringify(marker)}, ''); assert.fail('first run only'); } assert.equal(require('../src/a.js')(), 1); });\ntest('works', () => assert.ok(true));\n`;
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { wave: 2, deps: ['05-01'] }) },
+    config: { build: { max_builders: 1 } },
+    slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': aTest } }, '05-02': { files: files('b') } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+    before: (x) => {
+      x.write('test/old.test.js', "const test = require('node:test');\nconst assert = require('node:assert');\ntest('works', () => assert.equal(1, 2));\n");
+      x.commit('test: red before the phase');
+    },
+  });
+  every(t, () => Boolean(openCard(r.root)) && (answer(r.root, openCard(r.root).id, 2), true)); // a card: Stop here
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => /flake: 1 red test passes when run again alone \(test\/a\.test\.js > a\)/.test(l)), 'the run alone of a.test.js passed «works» there');
+  assert.deepEqual(r.ctx.state.baseRed.passedIn ?? {}, {});
+  assert.deepEqual(Object.values(r.ctx.state.slices).map((s) => [s.state, s.tests]), [['merged', 'green'], ['merged', 'green']]);
+  assert.equal(fixerActs(r), 0);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+});
+
+// review of 0.11.10 (F2, the reader's proto): a base red named like a key of Object.prototype was never excused (the
+// record's lookups found the inherited function)
+test('review of 0.11.10: base reds named toString, constructor and __proto__ are excused like any other', async (t) => {
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    config: { build: { flake_rerun: false } },
+    slices: { '05-01': { files: files('a') } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+    before: (x) => {
+      x.write('test/old.test.js', "const test = require('node:test');\nconst assert = require('node:assert');\nfor (const n of ['toString', 'constructor', '__proto__']) test(n, () => assert.equal(1, 2));\n");
+      x.commit('test: red before the phase');
+    },
+  });
+  every(t, () => Boolean(openCard(r.root)) && (answer(r.root, openCard(r.root).id, 2), true)); // a card: Stop here
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([r.ctx.state.slices['05-01'].state, r.ctx.state.slices['05-01'].tests], ['merged', 'green']);
+  assert.equal(fixerActs(r), 0);
+  const base = r.ctx.state.baseRed;
+  assert.deepEqual(Object.keys(base.signs).sort(), ['__proto__', 'constructor', 'test/old.test.js > __proto__', 'test/old.test.js > constructor', 'test/old.test.js > toString', 'toString']);
+  assert.deepEqual(Object.keys(base.excused).sort(), ['test/old.test.js > __proto__', 'test/old.test.js > constructor', 'test/old.test.js > toString']);
+  // and the record survives its file: own keys after a save and a load
+  const saved = loadBuildState(runDir(r.root), '5').baseRed;
+  assert.equal(Object.hasOwn(saved.signs, '__proto__'), true);
+  assert.match(read(r, '.planning/turbo/logs/supervisor.log'), /the tests still excused as red before this phase \(3\)/);
 });
 
 test('with a red base, the fixer of a red merge gets only the tests it turned red and its slice\'s files', async (t) => {

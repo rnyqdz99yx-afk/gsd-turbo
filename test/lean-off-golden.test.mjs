@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { laneSystemPrompt } from '../lib/lane-prompt.mjs';
+import { WINDOW_RULE, WINDOW_RULE_LINE, laneSystemPrompt } from '../lib/lane-prompt.mjs';
 import { fanoutJobs, prologueJobs } from '../lib/phase-jobs.mjs';
 import { sha256, stripLean } from './helpers/lean.mjs';
 
@@ -21,6 +21,8 @@ const F = { phase: '3', active: ['security', 'ui', 'code-review', 'nyquist'], ar
 // Deliberate changes of the lean-off text since stage 5, per skill [now, stage-5's]: each is put back before the hash,
 // so the fixture stays stage-5's and every other line stays pinned. v0.5.1: the fan-out commit names the gates that ran;
 // v0.7.0: the inbox's note messages.
+// The no-window rule (seen live 2026-12-04), a Conventions line of both lane skills, handed on to every subagent.
+const WINDOW_LINE = `\n- ${WINDOW_RULE} Subagents do not see this skill: add this rule, from Open no window to desktop applications, unchanged, at the end of every subagent prompt you send or a GSD workflow builds, next to the temporary-files paragraph.`;
 const SINCE_STAGE5 = {
   'turbo-phase': [[
     '`gsd-tools commit "docs(phase-N): gate fan-out (<gates>)" --files <each of the phase\'s SECURITY.md, UI-REVIEW.md and REVIEW.md that exists>`, where `<gates>` names only the read-only gates point 3 ran, in this order: `security`, `UI review`, `code review`, comma-separated (only the code review ran: `docs(phase-N): gate fan-out (code review)`).',
@@ -52,13 +54,18 @@ const SINCE_STAGE5 = {
   ], [
     'run `gsd-pause-work` (`--role turbo-pN` as above), `turbo-run state-sync N`',
     'run `gsd-pause-work`, `turbo-run state-sync N`',
-  ]],
+  ], [WINDOW_LINE, '']],
+  'turbo-prep': [[WINDOW_LINE, '']],
 };
 // The same for the lane prompts (rule 7, the temporary-files rule), [now, stage-5's].
 const PROMPT_SINCE_STAGE5 = [[
   // v0.11.0: as the turbo-phase pair above
   "GSD's TDD RED evidence record goes where GSD's references/tdd.md says (from GSD 1.22 on: under .gsd/tdd-evidence/ at the root of the checkout you work in, a folder that ignores itself, and nowhere else); only when tdd.md names no place for it, under .planning/turbo/run/tdd/ in the checkout (git ignores that folder);",
   "GSD's TDD RED evidence record, which its classifier reads only from inside the project, goes under .planning/turbo/run/tdd/ in the checkout (git ignores that folder);",
+], [
+  // v0.11.7: the no-window rule, a line of its own, handed on to every subagent (as the WINDOW_LINE of the skills)
+  `\n${WINDOW_RULE_LINE}`,
+  '',
 ]];
 const promptText = (opts) => PROMPT_SINCE_STAGE5.reduce((s, [now, was]) => s.split(now).join(was), laneSystemPrompt(opts));
 const skill = (name) => {

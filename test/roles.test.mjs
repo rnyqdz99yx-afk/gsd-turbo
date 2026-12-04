@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROLES, fillTemplate, rolePrompt } from '../lib/roles.mjs';
+import { WINDOW_RULE, WINDOW_RULE_LINE, laneSystemPrompt } from '../lib/lane-prompt.mjs';
+import { jobSystemPrompt } from '../lib/prep.mjs';
 import { slicePhase, compactPlan, writePlan, DEMO_INFO } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
@@ -78,9 +80,10 @@ test('ROLES names the three build-path roles', () => {
   assert.ok(Object.isFrozen(ROLES));
 });
 
-test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 6144 bytes', () => {
+// 2026-12-04: 6656 (the no-window rule, 475 bytes; the builder had 4 bytes left)
+test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 6656 bytes', () => {
   const p = rolePrompt('builder', builderCtx());
-  assert.ok(Buffer.byteLength(p) <= 6144, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 6656, `${Buffer.byteLength(p)} bytes`);
   for (const s of [
     `.planning/phases/05-${SLUG}/05-02-PLAN.md`,
     `.planning/phases/05-${SLUG}/05-02-SUMMARY.md`,
@@ -97,12 +100,48 @@ test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 
 });
 
 test('v0.9.2: builder and fixer are told to build a secret-shaped test value at run time', () => {
-  // obs-chat phase 36 (2026-11-12): a made-up AWS-key-shaped scrubber vector written whole in a test turned the
+  // a live run, phase 36 (2026-11-12): a made-up AWS-key-shaped scrubber vector written whole in a test turned the
   // project's own CI secret scan red after the push; the CI fixer then built it from parts at run time (059a5458)
   const rule = /A secret-shaped test value \(key, token\) is built from parts at run time, never written whole: secret scans flag it\./;
   assert.match(rolePrompt('builder', builderCtx()), rule);
   const root = tmpDir('fixer-root');
   assert.match(rolePrompt('fixer', { root, phase: '5', contextPath: '.planning/phases/05-x/05-CONTEXT.md', findingsPath: '.planning/turbo/run/build-p5/tests-full-1.log', lang: 'en' }), rule);
+});
+
+// seen live 2026-12-04: what role sessions started themselves (a research script's headed browser, node.exe consoles
+// started through PowerShell) opened windows on the owner's desktop and took the focus from a full-screen application
+test('every prompt a background session follows carries the no-window rule verbatim: each role, each agent, the lane skills, the lane and job system prompts, each step prompt', async () => {
+  for (const n of ['Open no window on the desktop', 'Run browsers headless', '--window-position=-32000,-32000', 'never bring it to the front', 'windowsHide: true', '-WindowStyle Hidden', 'Start-Process -NoNewWindow', 'Never start desktop applications']) assert.ok(WINDOW_RULE.includes(n), n);
+  assert.ok(!/["%<>`]/.test(WINDOW_RULE) && !WINDOW_RULE.startsWith('-'), 'a plain argv value');
+  assert.deepEqual(Object.keys(CASES).sort(), [...ROLES].sort(), 'every role is checked');
+  for (const [role, ctx] of Object.entries(CASES)) {
+    for (const lang of ['en', 'ru']) assert.ok(rolePrompt(role, ctx({ lang })).includes(WINDOW_RULE), `${role} (${lang})`);
+  }
+  const agents = fs.readdirSync('agents').filter((f) => f.endsWith('.md')).map((f) => `agents/${f}`);
+  assert.ok(agents.length >= 2, agents.join(', '));
+  // the skills a lane or prep session runs (lib/lane-prompt.mjs, lib/prep.mjs); the owner's own skills are not among them
+  const skills = ['turbo-phase', 'turbo-prep'].map((s) => `skills/${s}/SKILL.md`);
+  for (const f of [...agents, ...skills]) assert.ok(fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n').includes(WINDOW_RULE), f);
+  // subagents never see a skill: the lane skills hand the rule on
+  for (const f of skills) assert.ok(fs.readFileSync(f, 'utf8').includes(`${WINDOW_RULE} Subagents do not see this skill: add this rule, from Open no window to desktop applications, unchanged, at the end of every subagent prompt`), f);
+  // the other sessions that can start programs, the rule once in each: a lane's and a prep or markup job's system
+  // prompt (handed on to every subagent) and the build path's step prompts
+  const once = (p, what) => assert.equal(p.split(WINDOW_RULE).length, 2, what);
+  assert.ok(WINDOW_RULE_LINE.includes(`${WINDOW_RULE} Add that rule, unchanged, at the end of every subagent prompt`));
+  assert.ok(!/["%<>`]/.test(WINDOW_RULE_LINE) && !WINDOW_RULE_LINE.startsWith('-'), 'a plain argv value');
+  for (const mode of ['safe', 'full']) {
+    const s = laneSystemPrompt({ phase: '3', turboRun: 'node x', contextPct: 55, autonomy: 'standard', mode });
+    once(s, `lane (${mode})`);
+    assert.ok(s.split('\n').includes(WINDOW_RULE_LINE), `lane (${mode})`);
+  }
+  for (const job of [{ kind: 'prep', phase: '5' }, { kind: 'annotate', phase: null }]) {
+    const s = jobSystemPrompt({ job, turboRun: 'node x', contextPct: 55 });
+    once(s, job.kind);
+    assert.ok(s.split('\n').includes(WINDOW_RULE_LINE), job.kind);
+  }
+  const { stepPrompt } = await import('../lib/build.mjs');
+  const v = { core: 'C:/gsd', phase: '5', name: 'Demo', phaseDir: '.planning/phases/05-demo', padded: '05', section: 'Ship it', reqIds: ['DEMO-01'], reviewPath: '.planning/phases/05-demo/05-REVIEW.md', base: 'abc1234', files: ['src/a.js'], goal: 'Ship it', asvs: 1, blockOn: 'high', lang: 'en' };
+  for (const kind of ['discuss', 'research', 'review', 'verify', 'security', 'uat', 'verify-work', 'integrate']) once(stepPrompt(kind, v), kind);
 });
 
 test('builder prompt carries the rules the spec fixes', () => {
@@ -122,11 +161,12 @@ test('builder prompt carries the rules the spec fixes', () => {
   assert.ok(d.includes('You may create, change or delete only: src/new.js, old.js (delete);'), d);
 });
 
-test('slicer prompt: the phase, the plan files to write, within 8192 bytes (en; 9216 with Russian instructions)', () => {
+// 2026-12-04: 512 bytes more for the no-window rule
+test('slicer prompt: the phase, the plan files to write, within 8704 bytes (en; 9728 with Russian instructions)', () => {
   const p = rolePrompt('slicer', slicerCtx());
-  assert.ok(Buffer.byteLength(p) <= 9216, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 9728, `${Buffer.byteLength(p)} bytes`);
   const en = rolePrompt('slicer', slicerCtx({ lang: 'en' }));
-  assert.ok(Buffer.byteLength(en) <= 8192, `${Buffer.byteLength(en)} bytes`);
+  assert.ok(Buffer.byteLength(en) <= 8704, `${Buffer.byteLength(en)} bytes`);
   for (const s of [
     'Goal: Owner questions from',
     `1. ${INFO6.successCriteria[0]}`,
@@ -152,6 +192,9 @@ test('slicer prompt: open questions without research, the security signal, a gap
   assert.ok(sec.includes('## Signals\nSecurity: it changes files under auth/. Keep auth, private data and data routing between users in slices of their own, each protection with a must_haves truth and a test.\n'), sec);
   assert.ok(!sec.includes('Research signal:'));
   assert.ok(!rolePrompt('slicer', slicerCtx({ signals: NO_SIGNALS })).includes('## Signals'));
+  // #23: an audit that runs only by default asks for no security slices
+  const byDefault = { research: { yes: false, why: '' }, security: { yes: true, byDefault: true, why: 'no planned or changed file to judge: the audit runs' } };
+  assert.ok(!rolePrompt('slicer', slicerCtx({ signals: byDefault })).includes('## Signals'));
 
   const ctx = slicerCtx({ findingsPath: undefined });
   for (const id of ['05-01', '05-02']) writePlan(ctx.root, id, compactPlan({ id }), SLUG);
@@ -159,6 +202,12 @@ test('slicer prompt: open questions without research, the security signal, a gap
   assert.ok(gap.includes(`## Gap round\n.planning/phases/05-${SLUG}/05-VERIFICATION.md is the verification report; its gaps are why you run again.`), gap);
   assert.ok(gap.includes('gap_closure: true, numbered from 03'));
   assert.ok(gap.includes(`Write .planning/phases/05-${SLUG}/05-NN-PLAN.md, NN two digits from 03 up:`));
+  assert.ok(!gap.includes('(accepts)'), 'a report that cannot be read lists no gaps');
+  // v0.11.7: how a gap that needs only the owner's acceptance is asked, when the report lists gaps
+  const report = path.join(phaseDir(ctx.root), '05-VERIFICATION.md');
+  fs.writeFileSync(report, '---\nstatus: gaps_found\ngaps:\n  - truth: "The greeting speaks the visitor\'s language"\n    status: failed\n    reason: "English only"\n---\n\n# Verification\n');
+  const asks = rolePrompt('slicer', { ...ctx, findingsPath: report });
+  assert.ok(asks.includes('its gaps are why you run again.') && asks.includes(' A gap only the owner can accept as it is: no slice; ask with "Gaps: <its numbers in the report\'s gaps list>" after Context and "(accepts)" ending the accepting option.'), asks);
 
   const none = rolePrompt('slicer', slicerCtx({ info: { ...INFO6, requirements: [], successCriteria: [], goal: '' } }));
   assert.ok(none.includes('Requirements (each id goes into the requirements of at least one slice):\n- none mapped to this phase\n'), none);
@@ -195,18 +244,22 @@ test('slicer prompt: signals in L1\'s words are not repeated, and stay short', (
 
 // v0.6.1: the decide rule and the language line grew the slicer prompt; Russian instructions take two bytes a letter
 // v0.8.1: 9472 for en (two rules more: the pinned files, the owner's live steps)
-test('slicer prompt: the worst case stays within 9472 bytes (en) and 10240 (ru)', () => {
+// 2026-12-04: 9984 for en and 10752 for ru (the no-window rule)
+test('slicer prompt: the worst case stays within 9984 bytes (en) and 10752 (ru)', () => {
   const ctx = slicerCtx({
     info: { ...INFO6, needsResearchItems: TOPICS },
     researchPath: undefined,
     signals: { research: { yes: true, why: `external API: "${'Q'.repeat(300)} API" in the goal` }, security: L1_SECURITY },
   });
   for (const id of ['05-01', '05-02']) writePlan(ctx.root, id, compactPlan({ id }), SLUG);
+  // v0.11.7: a report with many long gaps, listed by number in the gap round
+  const gaps = Array.from({ length: 12 }, (_, i) => `  - truth: "${long(`gap ${i + 1}`, 400)}"\n    status: failed`).join('\n');
+  fs.writeFileSync(path.join(phaseDir(ctx.root), '05-VERIFICATION.md'), `---\nstatus: gaps_found\ngaps:\n${gaps}\n---\n`);
   const p = rolePrompt('slicer', { ...ctx, info: { ...ctx.info, needsResearchItems: [] }, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const q = rolePrompt('slicer', { ...ctx, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const e = rolePrompt('slicer', { ...ctx, lang: 'en', findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
-  for (const [x, cap] of [[p, 10240], [q, 10240], [e, 9472]]) {
-    assert.ok(x.includes('## Gap round') && x.includes('Security: ') && x.includes('## Owner answers given ahead'));
+  for (const [x, cap] of [[p, 10752], [q, 10752], [e, 9984]]) {
+    assert.ok(x.includes('## Gap round') && x.includes('Security: ') && x.includes('## Owner answers given ahead') && x.includes('"(accepts)"'));
     assert.ok(Buffer.byteLength(x) <= cap, `${Buffer.byteLength(x)} bytes`);
   }
   assert.ok(p.includes('Research signal: ') && q.includes('## Open questions'));
@@ -255,6 +308,15 @@ test('v0.11.0: the fixer of a red the phase owns works within the files of all i
   assert.ok(all.includes('Change only the files of the phase\'s slices: src/a.js, src/b.js.'), all);
   assert.ok(all.includes('naming every file outside that list you would change'), all);
   assert.ok(!all.includes('slice 05-01'), 'the first slice is not named as the red\'s owner');
+});
+
+// #25: a file outside the slice the owner allowed an earlier fixer of the phase is the next fixer's to change too
+test('v0.11.7: the fixer is told the files outside its slice the owner allowed earlier in the phase', () => {
+  const red = { findingsPath: '.planning/turbo/run/tests-retest-1.log', diffRange: undefined, redSlice: '05-02', redTests: ['test/registry.test.js > every source is registered'], allowedFiles: ['src/b.js'], ownerFiles: ['test/registry.test.js'] };
+  const p = rolePrompt('fixer', fixerCtx(red));
+  assert.ok(p.includes('Change only the files of slice 05-02: src/b.js. The owner already allowed changes to these files outside the slice earlier in this phase; you may change them too: test/registry.test.js. Code checks your commits against these lists and takes back any that change another file'), p);
+  const none = rolePrompt('fixer', fixerCtx({ ...red, ownerFiles: [] }));
+  assert.ok(none.includes('Change only the files of slice 05-02: src/b.js. Code checks your commits against that list'), none);
 });
 
 test('fixer prompt: a security audit, failing tests, named findings', () => {

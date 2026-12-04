@@ -84,6 +84,26 @@ test('CI pending waits; red is told once per red commit and keeps the slot; gree
   assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'released');
 });
 
+test('#22: a refused push of the merge that the owner then pushes by hand releases the slot at the next check', async () => {
+  const { p, m, sha, bare } = await merged({ push: { mode: 'after-phase', ci: 'none' }, remote: true });
+  const id = mergeState(p.root, '3').pushRequestId;
+  // a refusal under this version's scan rules (scan: 2): an older one is scanned again
+  writeJsonAtomic(recordFile(p.root, '3'), { requestId: id, phase: '3', remote: 'origin', at: 'x', outcome: 'refused', branch: 'main', sha, findings: [{ file: 'a.log', kind: 'forbidden name *.log' }], scan: 2 });
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'needs-owner');
+  assert.equal(readLaneStatus(p.root, '3').status, 'needs-owner');
+  // not on the remote yet: the refusal stays
+  await pushTick(m.ctx, new Date('2026-10-13T13:01:00.000Z'));
+  assert.equal(readJson(recordFile(p.root, '3')).outcome, 'refused');
+  // the owner pushes by hand, as the refusal tells; turbo pushes nothing itself
+  p.inMain('push', '-q', 'origin', 'main');
+  await pushTick(m.ctx, new Date('2026-10-13T13:01:20.000Z'));
+  const rec = readJson(recordFile(p.root, '3'));
+  assert.deepEqual([rec.requestId, rec.outcome, rec.already, rec.sha], [id, 'pushed', true, sha]);
+  assert.equal(gitIn(p.root, 'ls-remote', bare, 'refs/heads/main').split(/\s/)[0], sha);
+  assert.deepEqual(await mergeFollowUp(m.ctx, laneOf(p)), { outcome: 'released', sha });
+  assert.equal(readLaneStatus(p.root, '3').status, 'done');
+});
+
 test('a refused push or a CI timeout goes to the owner and keeps the slot; the lane record is written once', async () => {
   const { p, m, sha } = await merged({ push: { mode: 'after-phase', ci: 'github' } });
   const id = mergeState(p.root, '3').pushRequestId;
@@ -104,7 +124,7 @@ test('a refused push or a CI timeout goes to the owner and keeps the slot; the l
 });
 
 test('v0.9.2: a refused push the owner allowed and turbo then pushed leaves no stale needs-owner lane record', async () => {
-  // seen live on obs-chat phase 36 (2026-11-12 15:48Z): push refused → turbo-run push-allow → «pushed 7776883», and 7 s
+  // seen live in a project's phase 36 (2026-11-12 15:48Z): push refused → turbo-run push-allow → «pushed 7776883», and 7 s
   // later «phase 36 needs the owner» with the refused text: the follow-up only waited for CI (outcome wait), so the
   // supervisor read the lane record this follow-up had written at the refusal, and it stayed needs-owner
   const { p, m, sha } = await merged({ push: { mode: 'after-phase', ci: 'github' } });

@@ -14,6 +14,7 @@ import { clearAttend, writeAttend } from '../lib/attend.mjs';
 import { loadBuildState, reconcileBuildState, setSlice } from '../lib/build-queue.mjs';
 import { writeOwnerStop } from '../lib/autostart.mjs';
 import { runDir } from '../lib/paths.mjs';
+import { appendInbox } from '../lib/inbox.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -363,7 +364,7 @@ test('a new break no slice ahead is built on gets its fixer and the owner\'s car
   assert.equal(fixer.length, 2);
   assert.ok(fixer[1].stdin.includes('Change only the files of slice 05-02: src/b.js, test/b.test.js.'), fixer[1].stdin);
   // the tests put off are not this slice's: its fixer is told only what its merge turned red
-  assert.ok(fixer[1].stdin.includes('The merge of slice 05-02 turned these tests red: "b", "test/b.test.js > b".'), fixer[1].stdin);
+  assert.ok(fixer[1].stdin.includes('The merge of slice 05-02 turned these tests red: "test/b.test.js > b".'), fixer[1].stdin);
   assert.equal(r.ctx.state.red.after, '05-02');
   assert.equal(r.ctx.state.pendingRed.after, '05-01', 'the planned break stays deferred');
   assert.equal(r.ctx.state.slices['05-03'].state, 'waiting', 'nothing new started while red');
@@ -818,10 +819,114 @@ test('a test red at the phase base makes no merge red: no fixer, every slice mer
   const base = r.ctx.state.baseRed;
   assert.deepEqual([base.sha, base.known, base.tests], [r.ctx.state.base, true, ['old is red', 'test/old.test.js > old is red']]);
   const log = fs.readFileSync(path.join(r.root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8');
-  assert.match(log, /tests after 05-0[12]: only tests red at the phase base already failed \(old is red; test\/old\.test\.js > old is red\); the merge counts green/);
+  assert.match(log, /tests after 05-0[12]: only tests red at the phase base already failed \(test\/old\.test\.js > old is red\); the merge counts green/);
+  // v0.11.7: each test once in the log
+  assert.match(log, /the phase base has 1 red test\(s\): test\/old\.test\.js > old is red(?:\r?\n|$)/);
   assert.equal((log.match(/the tests at the phase base [0-9a-f]{7} run once/g) ?? []).length, 1, 'the base runs once a phase');
   // the base's worktree is gone
   assert.ok(!r.git('worktree', 'list').includes('base-p5'));
+});
+
+// v0.11.7 (live run 2026-12-03: the base run's checkout had no whole dependencies that minute; its one red test, on
+// «Cannot find module» of a bare package, stayed excused for the whole phase): a base run with a fault of the machine is
+// no base. A guard test that needs a package nobody installed, in every run.
+const MISSING = { 'test/guard.test.js': "const test = require('node:test');\ntest('old guard', () => { require('no-such-package-q7'); });\n" };
+
+// review of 0.11.7: a test that always fails on a machine fault in two base runs once made the whole base unknown, and
+// every other test red before the phase then counted as the phase's own
+test('v0.11.7: a phase base faulty twice with the same red tests keeps them as its red, the others too: no fixer, no card', async (t) => {
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    slices: { '05-01': { files: files('a') } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+    before: (x) => {
+      for (const [f, text] of Object.entries({ ...MISSING, ...OLD_RED })) x.write(f, text);
+      x.commit('test: a guard that needs a package, and a test red before the phase');
+    },
+  });
+  every(t, () => Boolean(openCard(r.root)) && (answer(r.root, openCard(r.root).id, 2), true)); // a card: Stop here
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const base = r.ctx.state.baseRed;
+  assert.deepEqual([base.known, base.fault, base.tests], [true, undefined, ['old guard', 'old is red', 'test/guard.test.js > old guard', 'test/old.test.js > old is red']]);
+  assert.equal(base.sign, "a dependency is not installed (Cannot find module 'no-such-package-q7')");
+  const log = read(r, '.planning/turbo/logs/supervisor.log');
+  assert.match(log, /the tests at the phase base failed on a fault of this machine \(a dependency is not installed: Cannot find module 'no-such-package-q7'\): that run is no base; the dependencies are made ready and the base runs once more/);
+  assert.match(log, /the tests at the phase base failed on a fault of this machine again \(.*\), with the same red tests: they are kept as red before this phase \(the base carries that fault\)/);
+  assert.equal((log.match(/the tests at the phase base [0-9a-f]{7} run once/g) ?? []).length, 1);
+  // both red tests were red before the phase: the merge counts green
+  assert.equal(fixerActs(r), 0);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  assert.deepEqual([r.ctx.state.slices['05-01'].state, r.ctx.state.slices['05-01'].tests], ['merged', 'green']);
+});
+
+test('v0.11.7: a phase base faulty twice with other red tests each time keeps no list yet; the next red run takes the base again', async (t) => {
+  const counter = path.join(tmpDir('base-differ'), 'count').replace(/\\/g, '/');
+  // in the base's worktree only: run 1 two red guards on «Cannot find module», run 2 one, then none
+  const guard = `const test = require('node:test');\nconst fs = require('node:fs');\nconst f = ${JSON.stringify(counter)};\nlet n = 0;\nif (__dirname.includes('base-p')) {\n  n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;\n  fs.writeFileSync(f, String(n));\n}\ntest('guard one', () => { if (n === 1 || n === 2) require('no-such-package-q7'); });\ntest('guard two', () => { if (n === 1) require('no-such-package-q7'); });\n`;
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    config: { build: { flake_rerun: false } },
+    slices: { '05-01': { files: files('a') } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+    before: (x) => {
+      for (const [f, text] of Object.entries({ 'test/guard.test.js': guard, ...OLD_RED })) x.write(f, text);
+      x.commit('test: guards, and a test red before the phase');
+    },
+  });
+  every(t, () => Boolean(openCard(r.root)) && (answer(r.root, openCard(r.root).id, 2), true)); // a card: Stop here
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(fs.readFileSync(counter, 'utf8'), '3', 'two faulty base runs, then the base taken again at the retest');
+  const log = read(r, '.planning/turbo/logs/supervisor.log');
+  assert.match(log, /the tests at the phase base failed on a fault of this machine again \(.*\), with other red tests than the run before: no list of tests red before this phase is kept yet, so this red run counts every red test as the phase's; the next red run takes the base again/);
+  assert.equal((log.match(/the tests at the phase base [0-9a-f]{7} run once/g) ?? []).length, 2);
+  // the merge's red could not be told from the base: one fixer; at the retest the base is known and the old red excused
+  assert.equal(fixerActs(r), 1);
+  const base = r.ctx.state.baseRed;
+  assert.deepEqual([base.known, base.fault, base.tests], [true, undefined, ['old is red', 'test/old.test.js > old is red']]);
+  assert.match(log, /the retest is green but for tests red at the phase base already \(test\/old\.test\.js > old is red\)/);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+});
+
+test('v0.11.7: a phase base faulty once runs again and is taken from the second run; a base red that passes alone is not kept', async (t) => {
+  const flag = path.join(tmpDir('base-fault'), 'once').replace(/\\/g, '/');
+  // red only in the base's worktree, only the first time: «Cannot find module» of a bare package
+  const once = `const test = require('node:test');\nconst fs = require('node:fs');\ntest('old guard', () => {\n  if (__dirname.includes('base-p') && !fs.existsSync(${JSON.stringify(flag)})) {\n    fs.writeFileSync(${JSON.stringify(flag)}, '');\n    require('no-such-package-q7');\n  }\n});\n`;
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) } },
+    script: { fixes: [{ files: src('a', 2), message: 'fix(05): the red test', result: 'fixed' }] },
+    before: (x) => {
+      x.write('test/old.test.js', once);
+      x.commit('test: a guard');
+    },
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const base = r.ctx.state.baseRed;
+  assert.deepEqual([base.green, base.known, base.tests], [true, true, []]);
+  const log = read(r, '.planning/turbo/logs/supervisor.log');
+  assert.match(log, /that run is no base; the dependencies are made ready and the base runs once more/);
+  assert.match(log, /the phase base is green/);
+  assert.doesNotMatch(log, /fault of this machine again/);
+  assert.equal(fixerActs(r), 1);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  // a base red with no machine fault that passes when its file runs alone: not kept
+  const flag2 = path.join(tmpDir('base-flaky'), 'once').replace(/\\/g, '/');
+  const flaky = `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('old flaky', () => {\n  if (__dirname.includes('base-p') && !fs.existsSync(${JSON.stringify(flag2)})) {\n    fs.writeFileSync(${JSON.stringify(flag2)}, '');\n    assert.fail('busy');\n  }\n});\n`;
+  const b = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) } },
+    script: { fixes: [{ files: src('a', 2), message: 'fix(05): the red test', result: 'fixed' }] },
+    before: (x) => {
+      x.write('test/old.test.js', flaky);
+      x.commit('test: a flaky guard');
+    },
+  });
+  assert.equal(await runStep(b.ctx, 'build'), 'done');
+  const bb = b.ctx.state.baseRed;
+  assert.deepEqual([bb.green, bb.known, bb.tests], [false, true, []]);
+  assert.deepEqual(bb.alone.passed, ['old flaky', 'test/old.test.js > old flaky']);
+  assert.match(bb.alone.log, /tests-base-[0-9a-f]{7}-alone\.log$/);
+  assert.match(read(b, '.planning/turbo/logs/supervisor.log'), /the phase base's red test passes when run again alone \(test\/old\.test\.js > old flaky\): not kept as red before this phase/);
 });
 
 test('with a red base, the fixer of a red merge gets only the tests it turned red and its slice\'s files', async (t) => {
@@ -836,7 +941,7 @@ test('with a red base, the fixer of a red merge gets only the tests it turned re
   assert.equal(await runStep(r.ctx, 'build'), 'done');
   const fixer = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
   assert.equal(fixer.length, 1);
-  assert.ok(fixer[0].stdin.includes('The merge of slice 05-01 turned these tests red: "a", "test/a.test.js > a". Other failures in the output were red before this phase: leave them alone.'), fixer[0].stdin);
+  assert.ok(fixer[0].stdin.includes('The merge of slice 05-01 turned these tests red: "test/a.test.js > a". Other failures in the output were red before this phase: leave them alone.'), fixer[0].stdin);
   assert.ok(fixer[0].stdin.includes('Change only the files of slice 05-01: src/a.js, test/a.test.js. Code checks your commits against that list'), fixer[0].stdin);
   assert.ok(!fixer[0].stdin.includes('"old is red"'));
   assert.equal(r.ctx.state.red, null, 'the retest is green but for the base\'s red test');
@@ -992,6 +1097,108 @@ test('the owner\'s «no», or an allowing option without the file in Files, keep
   }
 });
 
+// issue #25 (a report of 2026-12-03: three slices each turned the same registry test outside them red, and the same
+// scope card was asked three times): an allowance answered once holds for the phase. A registry test outside both
+// slices that names their sources; each slice's merge turns it red, and each fixer has to change it.
+const REGISTRY = (known) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst path = require('node:path');\nconst KNOWN = ${JSON.stringify(known)};\ntest('every source is registered', () => {\n  for (const n of ['a', 'b']) if (fs.existsSync(path.join(__dirname, '..', 'src', n + '.js'))) assert.ok(KNOWN.includes(n), n + ' is not registered');\n});\n`;
+const registryRig = (t, ask = null) => loopRig(t, {
+  plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'] }) },
+  config: { build: { max_builders: 1 } },
+  slices: { '05-01': { files: files('a') }, '05-02': { files: files('b') } },
+  before: (x) => {
+    x.write('test/registry.test.js', REGISTRY([]));
+    x.commit('test: the registry');
+  },
+  script: { fixes: [{ ...(ask ? { ask } : {}), files: { 'test/registry.test.js': REGISTRY(['a']) }, message: 'fix(05): register a', result: 'fixed' }, { files: { 'test/registry.test.js': REGISTRY(['a', 'b']) }, message: 'fix(05): register b', result: 'fixed' }] },
+});
+
+test('#25: two slices that turn one registry test outside them red: the scope card is asked once; the next fixer is told the file', async (t) => {
+  const r = await registryRig(t);
+  const asked = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || asked.includes(q.id)) return false;
+    asked.push(q.id);
+    assert.match(q.question, /needed changes outside that part/);
+    answer(r.root, q.id, 2); // Go on: keep that fix
+    // a note sent after the answer reaches the next fixer's prompt
+    appendInbox(r.root, '5', { kind: 'note', by: 'owner', text: 'The registry lists every source by name.' });
+    return false;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(asked.length, 1, `one card: ${asked.join(', ')}`);
+  assert.deepEqual(r.ctx.state.fixAllowed, [{ files: ['test/registry.test.js'], by: `${asked[0]} (by the owner)` }]);
+  assert.deepEqual(Object.values(r.ctx.state.slices).map((s) => [s.state, s.tests]), [['merged', 'green'], ['merged', 'green']]);
+  assert.equal(r.ctx.state.red, null);
+  assert.equal(read(r, 'test/registry.test.js'), REGISTRY(['a', 'b']));
+  const fixers = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
+  assert.equal(fixers.length, 2);
+  assert.ok(!fixers[0].stdin.includes('earlier in this phase'), fixers[0].stdin);
+  assert.ok(fixers[1].stdin.includes('Change only the files of slice 05-02: src/b.js, test/b.test.js. The owner already allowed changes to these files outside the slice earlier in this phase; you may change them too: test/registry.test.js. Code checks your commits against these lists'), fixers[1].stdin);
+  assert.ok(fixers[1].stdin.includes('The registry lists every source by name.'), 'the note reaches the next fixer');
+  const log = read(r, '.planning/turbo/logs/supervisor.log');
+  assert.match(log, /ask-\d+ \(by the owner\) allows test\/registry\.test\.js to every later fixer of this phase/);
+  assert.match(log, /fixing the red tests after 05-02 \(only its files: src\/b\.js, test\/b\.test\.js\); also allowed earlier in this phase: test\/registry\.test\.js/);
+  assert.match(log, /the fixer changed files outside slice 05-02 \(test\/registry\.test\.js\), as allowed earlier in this phase in ask-\d+ \(by the owner\): kept/);
+});
+
+// review of 0.11.7: a directory or a glob granted once to one fixer opened all of it to every later fixer of the phase
+test('#25: a directory or a glob the owner granted on a fixer\'s question holds for that round only; the next slice asks again', async (t) => {
+  for (const grant of ['test', 'test/registry*']) {
+    const ask = `Need you.\n## OWNER QUESTION\nQuestion: May I update the registry test outside this slice?\nContext: It lists every source.\nFiles: ${grant}\nOptions:\n1. Yes — update it (recommended) (grants)\n2. No — leave it red`;
+    const r = await registryRig(t, ask); // the first fixer asks before its change
+    const asked = [];
+    every(t, () => {
+      const q = openCard(r.root);
+      if (!q || asked.some((a) => a.id === q.id)) return false;
+      asked.push(q);
+      answer(r.root, q.id, /^May I update/.test(q.question) ? 1 : 2); // the grant; Go on on the scope card
+      return false;
+    });
+    assert.equal(await runStep(r.ctx, 'build'), 'done', grant);
+    assert.deepEqual(asked.map((q) => /^May I update/.test(q.question) ? 'grant' : /needed changes outside that part/.test(q.question) ? 'scope' : q.question), ['grant', 'scope'], grant);
+    assert.deepEqual(r.ctx.state.fixAllowed, [{ files: ['test/registry.test.js'], by: `${asked[1].id} (by the owner)` }], grant);
+    assert.equal(read(r, 'test/registry.test.js'), REGISTRY(['a', 'b']), grant);
+    assert.ok(r.lines.some((l) => l.endsWith(`${asked[0].id} (by the owner) allows ${grant} to this fixer only: a directory or a glob is not kept for the phase`)), r.lines.join('\n'));
+  }
+});
+
+// review of 0.11.7: a Files entry the file system refuses to look up (a NUL byte here; a name too long or with
+// characters the OS does not allow alike) threw out of the build where the grant was kept for the phase
+test('#25: a Files entry that cannot be looked up is no exact file: the build goes on, the exact file of the grant holds for the phase', async (t) => {
+  const bad = 'test/bad\u0000name.js';
+  const ask = `Need you.\n## OWNER QUESTION\nQuestion: May I update the registry test outside this slice?\nContext: It lists every source.\nFiles: test/registry.test.js, ${bad}\nOptions:\n1. Yes — update it (recommended) (grants)\n2. No — leave it red`;
+  const r = await registryRig(t, ask);
+  const asked = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || asked.includes(q.id)) return false;
+    asked.push(q.id);
+    answer(r.root, q.id, 1); // the grant
+    return false;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(asked.length, 1, `the grant only, no scope card: ${asked.join(', ')}`);
+  assert.deepEqual(r.ctx.state.fixAllowed, [{ files: ['test/registry.test.js'], by: `${asked[0]} (by the owner)` }]);
+  assert.equal(read(r, 'test/registry.test.js'), REGISTRY(['a', 'b']));
+  assert.ok(r.lines.some((l) => l.endsWith(`${asked[0]} (by the owner) allows ${bad} to this fixer only: a directory or a glob is not kept for the phase`)), r.lines.join('\n'));
+});
+
+test('#25: turbo\'s automatic Go on on the scope card allows nothing for the phase: the next slice asks again', async (t) => {
+  const r = await registryRig(t);
+  const asked = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q || asked.includes(q.id)) return false;
+    asked.push(q.id);
+    answerQuestion({ root: r.root, phase: '5', id: q.id, option: 2, by: 'auto', laneRunning: true });
+    return false;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(asked.length, 2, asked.join(', '));
+  assert.equal(r.ctx.state.fixAllowed ?? null, null);
+});
+
 // v0.8.1 (live run 2026-11-12, ask-4 of phase 36): the red after a fix was another red, of the machine
 const flaky = (marker) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('other', () => { if (!fs.existsSync(${JSON.stringify(marker)})) { fs.writeFileSync(${JSON.stringify(marker)}, ''); assert.fail('first run'); } });\n`;
 
@@ -1119,4 +1326,91 @@ test('the owner keeps a fix that went outside the slice after the branch moved: 
   assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n');
   assert.match(read(r, '.planning/turbo/logs/supervisor.log'), /the owner keeps the fix of the tests after 05-01: its commits are back from turbo-salvage\/fix-05-01-/);
   assert.equal(r.a.acts().filter((x) => x.role === 'fixer').length, 1, 'no second fixer');
+});
+
+// v0.11.7 (live runs 2026-12-01 and 2026-12-03: a red after a merge under load took a fixer round that changed nothing;
+// the test passed alone): before the first fixer the red tests' files run once more, alone. A test that fails on its
+// first run only.
+const flakySpec = (flag) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('a', () => {\n  if (!fs.existsSync(${JSON.stringify(flag)})) {\n    fs.writeFileSync(${JSON.stringify(flag)}, '');\n    assert.fail('a port was taken');\n  }\n  assert.equal(require('../src/a.js')(), 1);\n});\n`;
+
+test('v0.11.7: red tests that pass when run again alone before the first fixer: no fixer, no card, the merge green and recorded', async (t) => {
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': flakySpec(flag) } } } });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(fixerActs(r), 0);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  assert.deepEqual([r.ctx.state.slices['05-01'].state, r.ctx.state.slices['05-01'].tests, r.ctx.state.red], ['merged', 'green', null]);
+  assert.equal(r.ctx.state.flakes.length, 1);
+  const [f] = r.ctx.state.flakes;
+  assert.deepEqual([f.after, f.run, f.tests], ['05-01', 'merge', ['test/a.test.js > a']]);
+  assert.match(f.log, /tests-[0-9a-f]{7}\.log$/);
+  assert.match(f.rerun, /tests-rerun-\d+\.log$/);
+  assert.ok(r.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone (test/a.test.js > a): that red was not the code's, no fixer")), r.lines.join('\n'));
+});
+
+test('v0.11.7: the rerun alone off (build.flake_rerun: false), or a red that stays red alone: the fixer as before', async (t) => {
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const off = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    config: { build: { flake_rerun: false } },
+    slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': flakySpec(flag) } } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+  });
+  assert.equal(await runStep(off.ctx, 'build'), 'done');
+  assert.equal(fixerActs(off), 1);
+  assert.equal(off.ctx.state.flakes ?? null, null);
+  assert.equal(fs.readdirSync(path.join(off.ctx.runDir, 'build-p5')).some((x) => x.startsWith('tests-rerun-')), false);
+  const red = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) } },
+    script: { fixes: [{ files: src('a', 2), message: 'fix(05): the red test', result: 'fixed' }] },
+  });
+  assert.equal(await runStep(red.ctx, 'build'), 'done');
+  assert.equal(fixerActs(red), 1);
+  assert.equal(red.ctx.state.flakes ?? null, null);
+  assert.ok(red.lines.some((l) => l.endsWith('build: the 1 red test after 05-01 stays red when run again alone')), red.lines.join('\n'));
+});
+
+// review of 0.11.7: the merge's red was judged while the phase base could not be told; the judge of the run alone took
+// the base, and a test red again there, red at the base too, was logged and kept as a flake that passed alone
+test('v0.11.7: a red test the phase base, taken only at the run alone, has red too: a base red confirmed alone, never a flake', async (t) => {
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a') } }, before: redBase });
+  const baseTests = r.ctx.deps.baseTests;
+  let runs = 0;
+  r.ctx.deps.baseTests = async (...a) => {
+    if (++runs === 1) throw new Error('the base worktree is held');
+    return baseTests(...a);
+  };
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(runs, 2, 'the base: not at the merge, then at the run alone');
+  assert.equal(fixerActs(r), 0);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  assert.deepEqual([r.ctx.state.slices['05-01'].state, r.ctx.state.slices['05-01'].tests, r.ctx.state.red], ['merged', 'green', null]);
+  assert.deepEqual(r.ctx.state.baseRed.tests, ['old is red', 'test/old.test.js > old is red']);
+  const [f] = r.ctx.state.flakes;
+  assert.deepEqual([f.after, f.run, f.tests, f.baseRed], ['05-01', 'merge', [], ['test/old.test.js > old is red']]);
+  assert.ok(r.lines.some((l) => l.endsWith('build: base red: 1 red test stays red when run again alone, and the phase base, unknown when its run was judged, has it red too (test/old.test.js > old is red): a base red confirmed alone, not a flake; no fixer')), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => l.includes('flake:')), r.lines.join('\n'));
+});
+
+// v0.11.7 (live run 2026-12-03: the fixer changed nothing; the retest of the same tree was red in 179 tests where the
+// run before had 8, 6 of them shared, and a card went out): a test file whose tests read its run count. a: red in the
+// first three runs (the merge's, the run alone, the retest); other: red in the third only.
+const countSpec = (counter) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst f = ${JSON.stringify(counter)};\nconst n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;\nfs.writeFileSync(f, String(n));\ntest('a', () => assert.ok(n > 3, 'red in the first three runs'));\ntest('other', () => assert.ok(n !== 3, 'red in the third run only'));\n`;
+
+test('v0.11.7: a fixer that changed nothing and a retest red in another set: one run more before any card', async (t) => {
+  const counter = path.join(tmpDir('runs'), 'count');
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': countSpec(counter) } } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  assert.equal(fixerActs(r), 1);
+  assert.equal(fs.readFileSync(counter, 'utf8'), '4');
+  const log = read(r, '.planning/turbo/logs/supervisor.log');
+  assert.match(log, /the fixer changed nothing, yet the red is not the one before \(1 red test\(s\) before, 2 now\): the same code gave two results, so one run more before the owner is asked/);
+  assert.match(log, /the run after it is green: that red was not the code's/);
+  assert.equal(r.ctx.state.red, null);
 });

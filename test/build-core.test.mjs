@@ -10,6 +10,7 @@ import { runDir } from '../lib/paths.mjs';
 import { askOwner, laneQuestion, liveAnswer, markDelivered, readAnswers, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion, laneDeliveryMessage } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
+import { wslOnly } from '../lib/which.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -260,6 +261,11 @@ test('the red card: the same red, another red or a part of it; an environment si
   assert.equal(red.context, 'Красных тестов сейчас: 2. Это другие тесты: те, что падали до исправления (1), позеленели. Повторный прогон дал то же самое. Похоже на сбой на этом компьютере, а не на ошибку в коде (сетевой порт, который тестам нельзя использовать): здесь уместно «Ещё раз».');
   assert.deepEqual(red.details, ['red now (2): backend/test/a.test.js > A1; backend/test/a.test.js > A2', 'red before the fix (1): agent/test/t.test.js > trace 1', 'environment signature: bad port', 'step: build', 'log: D:/home/dev/run/build-p5/tests-retest-1.log']);
   assert.deepEqual(distinctTests(['f.js > a', 'a', 'b']), ['f.js > a', 'b']);
+  // v0.11.7: a test whose own name holds ' > ' is one test, not two (it read as a file form and was counted twice)
+  assert.deepEqual(distinctTests(['hub > reconnects', 'test/n.test.js > hub > reconnects']), ['test/n.test.js > hub > reconnects']);
+  assert.deepEqual(distinctTests(['hub > b', 'b']), ['hub > b', 'b'], 'a suite is no file: two tests');
+  assert.deepEqual(distinctTests(['f.js > a', 'f.js > a', 'a']), ['f.js > a']);
+  assert.equal(ctx({ now: ['hub > reconnects', 'test/n.test.js > hub > reconnects', 'x', 'test/n.test.js > x'], before: ['test/n.test.js > x', 'x'] }), 'Red tests now: 2. Still red from before the fix: 1 of 1; new ones: 1.');
   assert.deepEqual([envSign('listen EADDRINUSE: address already in use')?.sign, envSign("Error: Cannot find module 'x'")?.sign, envSign('ENOSPC: no space left')?.sign, envSign('AssertionError: 1 !== 2')], ['EADDRINUSE', "Cannot find module 'x'", 'ENOSPC', null]);
   // a module that is a path is a broken import, the code's own fault: never called a fault of the machine
   for (const text of ["Error: Cannot find module './lib/a.js'", "Cannot find module '../b'", "Cannot find module '/srv/app/c.js'", "Cannot find module 'D:\\home\\dev\\d.js'", "code: 'MODULE_NOT_FOUND'"]) assert.equal(envSign(text), null, text);
@@ -289,6 +295,59 @@ test('v0.11.0: a test NAME that mentions a machine fault is no signature; its er
   assert.equal(tail, '  AssertionError: 1 !== 2\n');
   assert.equal(envSign(tail), null);
   assert.equal(logTail('short'), 'short');
+});
+
+// v0.11.7 (live run 2026-12-03: a retest red in many test files on connections to this machine that timed out after
+// about 300 ms; the card had no machine line)
+test('v0.11.7: a loopback connect fault is a machine sign when its failures span several test files; in one file it is the code\'s', () => {
+  const fail = (file, name, err) => [`test at ${file}:3:1`, `✖ ${name} (301ms)`, '  TypeError: fetch failed', `    [cause]: Error: ${err}`, '        at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1636:16) {', '      errno: -4039,'];
+  const summary = (...fails) => ['ℹ tests 9', 'ℹ fail 2', '', '✖ failing tests:', '', ...fails.flat()].join('\n');
+  const many = summary(fail('test/a.test.js', 'A1', 'connect ETIMEDOUT 127.0.0.1:51234'), fail('test/b.test.js', 'B1', 'connect ETIMEDOUT 127.0.0.1:51240'));
+  assert.deepEqual(envSign(many), { en: 'connections to this machine itself failed in several test files at once', ru: 'подключения к самому этому компьютеру не удались сразу в нескольких файлах тестов', sign: 'connect ETIMEDOUT 127.0.0.1' });
+  // one file: it can be the code's own server that did not start
+  assert.equal(envSign(summary(fail('test/a.test.js', 'A1', 'connect ECONNREFUSED 127.0.0.1:4100'), fail('test/a.test.js', 'A2', 'connect ECONNREFUSED 127.0.0.1:4100'))), null);
+  for (const host of ['::1:4100', 'localhost:4100', '127.0.0.2:80']) {
+    assert.equal(envSign(summary(fail('test/a.test.js', 'A1', `connect ECONNREFUSED ${host}`), fail('test\\b.test.js', 'B1', `connect ECONNREFUSED ${host}`)))?.en, 'connections to this machine itself failed in several test files at once', host);
+  }
+  // another machine's address is no sign of this one; nor is a line under no named file (the streaming output)
+  assert.equal(envSign(summary(fail('test/a.test.js', 'A1', 'connect ETIMEDOUT 10.0.0.5:443'), fail('test/b.test.js', 'B1', 'connect ETIMEDOUT 10.0.0.5:443'))), null);
+  assert.equal(envSign('✖ A1 (301ms)\n  Error: connect ETIMEDOUT 127.0.0.1:1\n✖ B1 (300ms)\n  Error: connect ETIMEDOUT 127.0.0.1:2'), null);
+  // TAP: each failure's location before its error
+  const tap = ['not ok 1 - A1', '  ---', "  location: '/w/test/a.test.js:3:1'", "  error: 'connect ECONNREFUSED ::1:4100'", '  ...', 'not ok 2 - B1', '  ---', "  location: '/w/test/b.test.js:3:1'", "  error: 'connect ECONNREFUSED ::1:4100'", '  ...'].join('\n');
+  assert.equal(envSign(tap)?.sign, 'connect ECONNREFUSED ::1');
+  // vitest: FAIL <file> > <suite> > <case> above each error; in one file it is the code's
+  const vitest = [' FAIL  test/a.test.ts > db > reads', 'Error: connect ECONNREFUSED 127.0.0.1:5432', ' ❯ test/a.test.ts:5:11', '', ' FAIL  test/b.test.ts > db > writes', 'Error: connect ECONNREFUSED 127.0.0.1:5432', ' ❯ test/b.test.ts:7:11'].join('\n');
+  assert.equal(envSign(vitest)?.sign, 'connect ECONNREFUSED 127.0.0.1');
+  assert.equal(envSign(vitest.replace('test/b.test.ts >', 'test/a.test.ts >')), null);
+  // a test NAME that mentions it is no signature
+  assert.equal(envSign(summary(fail('test/a.test.js', 'connect ETIMEDOUT 127.0.0.1 is retried', 'AssertionError: 1 !== 2'), fail('test/b.test.js', 'connect ECONNREFUSED 127.0.0.1 is reported', 'AssertionError: 1 !== 2'))), null);
+  // the card says it in plain words the questions module takes; the matched text goes to the details
+  for (const lang of ['en', 'ru']) {
+    const h = haltQuestion('red', { phase: '5', lang, facts: { now: ['test/a.test.js > A1', 'A1', 'test/b.test.js > B1', 'B1'], env: envSign(many) } });
+    const q = laneQuestion({ ...h, phase: '5', id: 'ask-1', lang, planIds: ['05-01'] });
+    assert.equal(q.context, h.context);
+    assert.match(h.context, lang === 'en' ? /It looks like a fault of this machine, not of the code \(connections to this machine itself failed in several test files at once\)/ : /Похоже на сбой на этом компьютере, а не на ошибку в коде \(подключения к самому этому компьютеру не удались сразу в нескольких файлах тестов\)/);
+    assert.ok(h.details.includes('environment signature: connect ETIMEDOUT 127.0.0.1'), h.details.join(' | '));
+  }
+});
+
+// #27 (a supervisor autostart started at logon ran bash -c through WSL's launcher; every test run failed as a whole and
+// the card read like a code problem)
+test('#27: WSL\'s launcher error, or turbo\'s refusal of a machine whose only bash is that launcher, is a fault of this machine on the card', () => {
+  const run = (...lines) => [...lines, '[turbo-test] (root): failed (exit code 1)', '[turbo-test] frontend: failed (exit code 1)'].join('\n');
+  const wsl = run('<3>WSL (5018 - Relay) ERROR: CreateProcessCommon:881: execvpe(/bin/bash) failed: No such file or directory');
+  const en = "bash here is WSL's launcher, not Git Bash: install Git for Windows, or start turbo from Git Bash";
+  assert.deepEqual(envSign(wsl), { en, ru: 'bash здесь — загрузчик WSL, а не Git Bash: установите Git for Windows или запустите turbo из Git Bash', sign: 'WSL (5018 - Relay) ERROR: CreateProcessCommon:881: execvpe' });
+  // another pid, relay and function of another WSL build; a project's own script that calls bash prints the same
+  assert.equal(envSign('WSL (12) ERROR: CreateProcessEntryCommon:502: execvpe /bin/sh failed 2')?.en, en);
+  assert.equal(envSign(run(`[turbo-test] cannot run npm test: ${wslOnly('C:\\Windows\\System32\\bash.exe')}`))?.en, en);
+  // a test NAME that mentions it, and WSL named in a plain assertion, are no signature
+  assert.equal(envSign('✔ WSL (1 - Relay) ERROR: execvpe is reported (2ms)\nAssertionError: expected WSL to be absent'), null);
+  for (const lang of ['en', 'ru']) {
+    const h = haltQuestion('red', { phase: '5', lang, facts: { now: [], whole: true, line: 'WSL (5018 - Relay) ERROR', env: envSign(wsl) } });
+    assert.match(h.context, lang === 'en' ? /^The test run failed as a whole, not on single tests\. It looks like a fault of this machine, not of the code \(bash here is WSL's launcher, not Git Bash: install Git for Windows, or start turbo from Git Bash\)/ : /Похоже на сбой на этом компьютере, а не на ошибку в коде \(bash здесь — загрузчик WSL, а не Git Bash: установите Git for Windows или запустите turbo из Git Bash\)/);
+    assert.ok(h.details.includes('environment signature: WSL (5018 - Relay) ERROR: CreateProcessCommon:881: execvpe'), h.details.join(' | '));
+  }
 });
 
 test('v0.9.2: a halt card asked without facts states none, for every kind: it says where the details are', () => {

@@ -5,7 +5,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { gitIn } from './helpers/slots.mjs';
 import { buildRepo } from './helpers/build.mjs';
-import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingTests, mergeSlice, mergeSubject, redLine, runMergeTests, wholeRed } from '../lib/build-queue.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
+import { distinctTests } from '../lib/build.mjs';
+import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingFiles, failingTests, mergeSlice, mergeSubject, redLine, runMergeTests, testIdFile, wholeRed } from '../lib/build-queue.mjs';
 
 const PLANS = ['33-01', '33-02', '33-03', '33-04'].map((id) => ({ id, files: [`src/${id}.js`] }));
 const TEST_OF = (name) => `import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { ${name} } from '../src/${name}.js';\ntest('${name}', () => assert.equal(${name}, 1));\n`;
@@ -276,4 +278,60 @@ test('wholeRed: an exit code other than 1, no test named, or a red entry that na
   assert.equal(wholeRed(two('', 2), 1), 'backend: exit code 2');
   assert.equal(wholeRed(['[turbo-test] frontend: failed (its directory frontend is missing)'].join('\n') + `\n${named}`, 1), 'frontend: its directory is missing');
   assert.equal(wholeRed([' FAIL  src/a.test.ts > a', '[turbo-test] frontend: failed (exit code 1)', '✖ b (1ms)', '[turbo-test] backend: failed (exit code 1)'].join('\n'), 1), null);
+});
+
+// v0.11.7 (the rerun alone before a fixer): node names a failing test's file relative to the directory its entry ran
+// in, or absolute
+test('failingFiles: the project-relative test files of the fresh red tests, each entry read in its directory; null when one names no file', () => {
+  const root = path.resolve('flake-root');
+  const summary = (file, name) => ['✖ failing tests:', '', `test at ${file}:4:3`, `✖ ${name} (1ms)`, '  Error: x'];
+  const one = summary('test\\a.test.js', 'works').join('\n');
+  assert.deepEqual(failingFiles(one, failingTests(one, { roots: [root] }), { root }), ['test/a.test.js']);
+  const two = [
+    '[turbo-test] backend: full: no full green run yet', ...summary('test\\x.test.js', 'P3 revoke'), ...summary('test/old.test.js', 'red before'), '[turbo-test] backend: failed (exit code 1)',
+    ...summary(path.join(root, 'agent', 'test', 'y.test.js'), 'RD1 dial'), '[turbo-test] agent: failed (exit code 1)',
+  ].join('\n');
+  const fresh = failingTests(two, { roots: [root] }).filter((x) => !x.includes('red before'));
+  assert.deepEqual(failingFiles(two, fresh, { root }), ['agent/test/y.test.js', 'backend/test/x.test.js']);
+  assert.deepEqual(failingFiles(two, ['P3 revoke'], { root }), ['backend/test/x.test.js'], 'the bare name finds its file');
+  assert.equal(failingFiles('not ok 1 - tap name\n', ['tap name'], { root }), null, 'a TAP failure without its location');
+  assert.equal(failingFiles(`${one}\n● Suite › it works`, ['works', 'Suite › it works'], { root }), null, 'one of them names no file');
+  assert.equal(failingFiles(one, [], { root }), null);
+  // a test whose own name holds ' > ' is found by its whole name
+  const nested = summary('test/n.test.js', 'hub > reconnects').join('\n');
+  assert.deepEqual(failingFiles(nested, failingTests(nested, { roots: [root] }), { root }), ['test/n.test.js']);
+});
+
+// review of 0.11.7: node's spec output closes a suite whose test failed with ✖ <suite> too, a bare id with no file; the
+// rerun alone then found no file at all, and the red count was one too high per suite. Real output of nested suites.
+test('a suite whose tests failed is no failing test of its own; one that failed itself (a hook) is, with its file', () => {
+  const dir = tmpDir('spec');
+  const spec = {
+    'a.test.mjs': "describe('outer suite', () => {\n  describe('inner suite', () => {\n    test('deep case', () => assert.equal(1, 2));\n    test('deep ok', () => {});\n  });\n  test('outer case', () => assert.equal(1, 3));\n});\ntest('top ok', () => {});\n",
+    'b.test.mjs': "describe('b suite', () => {\n  test('b case', () => assert.equal(1, 2));\n});\n",
+    'c.test.mjs': "describe('hook suite', () => {\n  before(() => { throw new Error('the hook broke'); });\n  test('h case', () => {});\n});\n",
+  };
+  fs.mkdirSync(path.join(dir, 'test'));
+  for (const [f, body] of Object.entries(spec)) fs.writeFileSync(path.join(dir, 'test', f), `import { before, describe, test } from 'node:test';\nimport assert from 'node:assert/strict';\n${body}`);
+  // a nested node --test that inherits NODE_TEST_CONTEXT skips every file
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const run = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...Object.keys(spec).map((f) => `test/${f}`)], { cwd: dir, env, encoding: 'utf8', windowsHide: true });
+  const out = `${run.stdout}${run.stderr}`;
+  assert.equal(run.status, 1, out);
+  assert.match(out, /^\s*▶ inner suite$/m, 'node\'s spec output with its suite headers');
+  const ids = failingTests(out, { roots: [dir] });
+  for (const s of ['outer suite', 'inner suite', 'b suite']) assert.ok(!ids.includes(s), `${s}: ${ids.join(' | ')}`);
+  assert.ok(ids.includes('test/c.test.mjs > hook suite'), ids.join(' | '));
+  assert.deepEqual(failingFiles(out, ids, { root: dir }), ['test/a.test.mjs', 'test/b.test.mjs', 'test/c.test.mjs']);
+  const counted = distinctTests(ids);
+  assert.deepEqual(counted.filter((x) => !x.startsWith('test/c.test.mjs')), ['test/a.test.mjs > deep case', 'test/a.test.mjs > outer case', 'test/b.test.mjs > b case']);
+  assert.ok(counted.includes('test/c.test.mjs > hook suite'), counted.join(' | '));
+});
+
+test('testIdFile: the file of a <file> > <name> id; a name that holds \' > \' itself is no file', () => {
+  assert.deepEqual(testIdFile('test/a.test.js > a'), { file: 'test/a.test.js', name: 'a' });
+  assert.deepEqual(testIdFile('a.test.js > hub > reconnects'), { file: 'a.test.js', name: 'hub > reconnects' });
+  assert.deepEqual(testIdFile('C:\\w\\t.test.js > a'), { file: 'C:\\w\\t.test.js', name: 'a' });
+  for (const id of ['a', 'hub > reconnects', 'v1.2 > upgrade', 'the hub > a.js', '> a']) assert.equal(testIdFile(id), null, id);
 });

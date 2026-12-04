@@ -392,6 +392,15 @@ test('a long option is cut on its button with … and its number, and listed in 
   assert.equal(paneLines(render(view())).filter((l) => /^│ {3}\d\./.test(l)).length, 0);
 });
 
+// #17: a sign-off card lists every row its Accept signs, each whole: its context is not cut at the 400 of other cards
+test('a sign-off card shows its whole context; other cards stay cut at 400 with …', () => {
+  const context = `To sign: 2. [only you can do it] ${'word '.repeat(100)}end of row two; 3. [a live check] the last row`;
+  const q = { id: 'ask-1', phase: '32', question: 'Phase 32: please check these items yourself and accept them.', context, options: [{ label: 'Accept' }, { label: 'Not now' }], state: 'open' };
+  const shownContext = (x) => spanText(textNode(render(view({ questions: [x] })), 'To sign'));
+  assert.equal(shownContext({ ...q, sign: [2, 3] }), context);
+  assert.ok(shownContext(q).endsWith('…'));
+});
+
 test('the Other… field is drawn open, with what was typed, for the question it belongs to', () => {
   const typing = { inputFor: 'q1', draft: 'go on', draftFor: 'q1' };
   const field = controls(render(view(), { field: typing })).at(-1);
@@ -1363,7 +1372,7 @@ test('review I3: a lane that finished and is being merged is calm: its own words
 });
 
 test('v0.9.2: a lane merged into the main branch whose close is still owed says so, never «being merged»', () => {
-  // obs-chat phase 37: merged, GSD refused phase.complete, the lane record stayed `ready` (closeOwed from the merge record)
+  // a live run, phase 37: merged, GSD refused phase.complete, the lane record stayed `ready` (closeOwed from the merge record)
   const v = lanes3({ questions: [] }, { agents: [agent()] }, { status: 'ready', closeOwed: true, step: null, quiet: true, agents: [] });
   const l = lines(v);
   assert.ok(l.includes('Phase 33 · lane 2 merged into the main branch — the phase still has to be closed · 2 of 4 plans done · 24m'), l.join('\n'));

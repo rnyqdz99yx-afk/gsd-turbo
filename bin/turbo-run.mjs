@@ -6,11 +6,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { claudeHome, findProjectRoot, gsdCoreDir, runDir, logsDir, locksDir, dirKey, isSlot, stateRoot } from '../lib/paths.mjs';
 import { cwdInside, laneSessionIds, ownSessionId } from '../lib/transcripts.mjs';
-import { DEFAULTS, loadConfig, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, pushSettings, leanSettings, prepSettings, laneEffort, buildSettings } from '../lib/config.mjs';
-import { effortApply, effortOffHint, leanApply, leanBoundary, runLeanCommand } from '../lib/lean.mjs';
+import { DEFAULTS, loadConfig, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, pushSettings, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight } from '../lib/config.mjs';
+import { LEAN_USAGE, effortApply, effortOffHint, leanApply, leanBoundary, runLeanCommand } from '../lib/lean.mjs';
 import { acquireGate, gateDeclaredBy, releaseGate } from '../lib/gate-locks.mjs';
 import { InitAborted, initProject } from '../lib/project-init.mjs';
-import { closedLineFor, runAdoptCommand } from '../lib/cli-adopt.mjs';
+import { ADOPT_USAGE, closedLineFor, runAdoptCommand } from '../lib/cli-adopt.mjs';
 import { readJson, writeJsonAtomic, ensureDir } from '../lib/fsx.mjs';
 import { createGit } from '../lib/push.mjs';
 import { createGh } from '../lib/ci.mjs';
@@ -25,7 +25,7 @@ import { runDaemon, resumableLane, resumableLanes, sweepLeftoverTmp } from '../l
 import { comparePhase, inRange, isFinished, rangeLabel } from '../lib/scheduler.mjs';
 import { msg } from '../lib/messages.mjs';
 import { notify } from '../lib/notify.mjs';
-import { PHASE_COMMANDS, VALUE_FLAGS as PHASE_VALUE_FLAGS, runPhaseCommand } from '../lib/cli-phase.mjs';
+import { PHASE_COMMANDS, PHASE_USAGE, VALUE_FLAGS as PHASE_VALUE_FLAGS, runPhaseCommand } from '../lib/cli-phase.mjs';
 import { ownerRequestFiles } from '../lib/uat.mjs';
 import { nextStep, readProgress } from '../lib/phase-progress.mjs';
 import { indexRepairHint } from '../lib/git-repair.mjs';
@@ -37,7 +37,7 @@ import { createLaneProbe } from '../lib/wake.mjs';
 import { ANSWERS_IGNORE_REL, answersRel, deliveryState, readQuestions } from '../lib/questions.mjs';
 import { commitAnswerPaths } from '../lib/answers.mjs';
 import { attendFile, attendGates, attendedPhases, sweepLateLanes, clearResumeRequest, handBack, openPlans, releaseStops, requestResume, resumeRequests, writeAttend } from '../lib/attend.mjs';
-import { runLanesCommand } from '../lib/cli-lanes.mjs';
+import { LANES_USAGE, runLanesCommand } from '../lib/cli-lanes.mjs';
 import { listSlots, maxLanes, prepareSlot, releasePhaseDone, releaseSlot, setupSlots, slotForPhase, slotPath, slotPaths, slotsDir } from '../lib/slots.mjs';
 import { clearInstallFailures, failedInstallFor, installState, launchInstall, stopInstalls } from '../lib/slot-install.mjs';
 import { runInstallHost } from '../lib/install-host.mjs';
@@ -46,22 +46,22 @@ import { laneForPhase, laneLabel, lanesSummary, setupLines, supervisorLanes } fr
 import { loadLanePlugins } from '../lib/lane-plugins.mjs';
 import { findStrays, strayWatch } from '../lib/strays.mjs';
 import { IntegrateRefused, readyRecord } from '../lib/integrate.mjs';
-import { jobLaneStatus, runAnnotateCommand } from '../lib/cli-jobs.mjs';
+import { ANNOTATE_USAGE, JOB_USAGE, jobLaneStatus, runAnnotateCommand } from '../lib/cli-jobs.mjs';
 import { runAwayCommand } from '../lib/away.mjs';
 import { autoAnswers, readAway } from '../lib/away-state.mjs';
-import { beatBeforeBoot, clearOwnerStop, logonSkip, readOwnerStop, runAutostart, writeOwnerStop } from '../lib/autostart.mjs';
-import { runWorktreesCommand } from '../lib/worktrees.mjs';
+import { USAGE as AUTOSTART_USAGE, beatBeforeBoot, clearOwnerStop, logonSkip, readOwnerStop, runAutostart, writeOwnerStop } from '../lib/autostart.mjs';
+import { WORKTREES_USAGE, runWorktreesCommand } from '../lib/worktrees.mjs';
 import { watchSupervisor } from '../lib/watchdog.mjs';
 import { readSupervisor } from '../lib/sup-state.mjs';
 import { recoverSupervisor } from '../lib/sup-recover.mjs';
-import { WHATIF_VALUE_FLAGS, runExecWhatif } from '../lib/exec-whatif.mjs';
+import { WHATIF_USAGE, WHATIF_VALUE_FLAGS, runExecWhatif } from '../lib/exec-whatif.mjs';
 import { gitRunner } from '../lib/staleness.mjs';
-import { runCostCommand, spawnCostLog } from '../lib/cost.mjs';
+import { COST_USAGE, runCostCommand, spawnCostLog } from '../lib/cost.mjs';
 import { buildLaneDeps, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
 import { loadBuildState } from '../lib/build-queue.mjs';
 import { buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
-import { recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
-import { registerSupervisor, runUpdateCommand, updateNotice } from '../lib/update.mjs';
+import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
+import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from '../lib/update.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief> [args]';
@@ -72,6 +72,41 @@ const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 're
 // No path separators: a phase id only ever names p<id>.json inside the run directory.
 const PHASE_ID = /^[A-Za-z0-9._-]+$/;
 const START_USAGE = 'usage: turbo-run start [--from <phase>] [--to <phase>] | start --only <phase> | start --all';
+const INIT_USAGE = 'init [--lang en|ru] [--autonomy standard|max]';
+const LANE_STATUS_USAGE = `lane-status <phase> <${LANE_STATUSES.join('|')}> [--reason <text>] [--base <sha>]`;
+const RESUME_USAGE = 'resume <phase> [--start]';
+const ATTEND_USAGE = 'attend <phase> [--done]';
+const INSTALL_HOST_USAGE = 'install-host <k> --project <root>';
+const LOCK_USAGE = 'usage: turbo-run lock <gate> <phase> [--wait-seconds <s>] | turbo-run unlock <gate> <phase>';
+const CONTEXT_USAGE = 'usage: turbo-run context [<phase>] [--json]';
+const TEST_ONLY_USAGE = 'test-changed [--only <test file>]...';
+const TEST_MERGE_USAGE = 'test-changed [--merge <sha>]';
+// What --help and -h print (main): the command's usage line; a command with none (doctor, status, view, stop, daemon,
+// notify, away, back, brief) gets USAGE. build's is BUILD_USAGE of lib/build.mjs, loaded only for build.
+const COMMAND_USAGE = {
+  init: INIT_USAGE,
+  start: START_USAGE,
+  'lane-status': `${LANE_STATUS_USAGE} | ${JOB_USAGE}`,
+  annotate: ANNOTATE_USAGE,
+  resume: RESUME_USAGE,
+  attend: ATTEND_USAGE,
+  lock: LOCK_USAGE,
+  unlock: LOCK_USAGE,
+  lanes: LANES_USAGE,
+  context: CONTEXT_USAGE,
+  'test-changed': `${TEST_ONLY_USAGE} | ${TEST_MERGE_USAGE}`,
+  autostart: AUTOSTART_USAGE,
+  worktrees: WORKTREES_USAGE,
+  adopt: ADOPT_USAGE,
+  'exec-whatif': WHATIF_USAGE,
+  lean: LEAN_USAGE,
+  cost: COST_USAGE,
+  report: REPORT_USAGE,
+  update: UPDATE_USAGE,
+  'install-host': INSTALL_HOST_USAGE,
+  ...PHASE_USAGE,
+};
+const usageLine = (u) => (u.startsWith('usage: ') ? u : `usage: turbo-run ${u}`);
 const CONFIG_ERROR = /^invalid turbo config /;
 const HEARTBEAT_MIN_MS = 10 * 60 * 1000;
 const KILL_WAIT_MS = 5000;
@@ -106,6 +141,17 @@ function projectArg(args) {
     if (ARG_VALUE_FLAGS.has(args[i])) i++;
   }
   return p ? path.resolve(p) : findProjectRoot(process.cwd());
+}
+// --help or -h asked for: an argument of its own before any --, never the value of a flag that takes one. The command's
+// own value flags (cli-phase's for its commands, bin's for the rest), so a flag that takes a value in one command and
+// none in another (update --check, cost --log, attend --done) never hides a --help after it.
+function helpAsked(cmd, args) {
+  const values = PHASE_COMMANDS.has(cmd) ? PHASE_VALUE_FLAGS : VALUE_FLAGS;
+  for (let i = 0; i < args.length && args[i] !== '--'; i++) {
+    if (args[i] === '--help' || args[i] === '-h') return true;
+    if (values.has(args[i])) i++;
+  }
+  return false;
 }
 // The range flags of start (and of the daemon it spawns): undefined without any (start keeps the
 // stored range), null for --all, else { from, to } of normalized ids, a missing end null (open).
@@ -163,6 +209,9 @@ function runtimeConfig(config) {
   prepSettings(c);
   laneEffort(c);
   buildSettings(c);
+  // #19, #26: lanes.env and lanes.preflight the same way
+  laneEnv(c);
+  lanePreflight(c);
   return c;
 }
 // stop/resume must work even when the config is broken.
@@ -645,6 +694,13 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
   // doctor takes seconds: another start may have launched a daemon meanwhile
   sup = running();
   if (sup) return already(sup);
+  // #26: lanes.preflight, the services the tests need, before any lane (a plan-only run starts no test: none). Failing,
+  // nothing is started; at logon, where nobody reads this output, you are notified too
+  if (!planOnly && lanePreflight(config)) {
+    const [{ preflight }, { startPreflight }] = await Promise.all([import('../lib/test-changed.mjs'), import('../lib/lane-env.mjs')]);
+    const words = await startPreflight({ root, config, logon, out, run: preflight, tell: (why) => notify(config, msg(config.lang, 'preflightFailed', { why })) });
+    if (words) die(words);
+  }
   // a supervisor.json a crash damaged: kept aside, the lanes rebuilt before the daemon reads them
   recoverDamaged(root, config, { mode: r.mode === 'full' ? 'full' : 'safe', range: requested ?? null });
   const kept = requested === undefined ? keptRange(readJson(supPath(root), null)) : null;
@@ -1229,6 +1285,13 @@ function briefAtStart(root) {
 
 async function main() {
   const [cmd, ...args] = process.argv.slice(2);
+  // --help and -h print the usage and nothing else happens: no project looked up, no file written, nothing started
+  // (seen live 2026-12-04: start --help started the supervisor and a whole run)
+  if (cmd === '--help' || cmd === '-h' || helpAsked(cmd, args)) {
+    const u = cmd === 'build' ? (await import('../lib/build.mjs')).BUILD_USAGE : Object.hasOwn(COMMAND_USAGE, cmd ?? '') ? COMMAND_USAGE[cmd] : USAGE;
+    out(usageLine(u));
+    return 0;
+  }
   // attend's --done takes no value (phase-step's does): it never hides a --project after it
   const found = projectArg(cmd === 'attend' ? args.filter((a) => a !== '--done') : args);
   const root = found && OWNER_COMMANDS.has(cmd) ? stateRoot(found) : found;
@@ -1258,7 +1321,7 @@ async function main() {
       if (!root) die('no .planning directory found');
       const lang = flag(args, '--lang', 'en');
       const autonomy = flag(args, '--autonomy', 'standard');
-      if (!['en', 'ru'].includes(lang) || !['standard', 'max'].includes(autonomy)) die('init [--lang en|ru] [--autonomy standard|max]');
+      if (!['en', 'ru'].includes(lang) || !['standard', 'max'].includes(autonomy)) die(INIT_USAGE);
       // lib/project-init.mjs: the same lines and changes; where it stops, the message and exit 1
       try {
         // Stage 6 §5.1: lean mode's keys (no commit: init commits nothing) and GSD's agent effort
@@ -1284,7 +1347,6 @@ async function main() {
     case 'status': {
       if (!root) die('no .planning directory found');
       if (args.includes('--watch')) {
-        quietOnClosedPipe(process.stdout);
         // the live view without the mod: view's text form, redrawn every view.refresh_seconds until Ctrl+C, in the
         // pane's colours on a terminal (useColor)
         const color = useColor({ isTTY: process.stdout.isTTY });
@@ -1530,7 +1592,7 @@ async function main() {
       if (args.includes('--job') || pos[0] === 'annotate') return jobLaneStatus(args, { root, out, err: (l) => process.stderr.write(`${l}
 `) });
       const [phase, status] = pos;
-      if (!phase || !PHASE_ID.test(phase) || !LANE_STATUSES.includes(status)) die(`lane-status <phase> <${LANE_STATUSES.join('|')}> [--reason <text>] [--base <sha>]`);
+      if (!phase || !PHASE_ID.test(phase) || !LANE_STATUSES.includes(status)) die(LANE_STATUS_USAGE);
       const id = normalizePhaseId(phase);
       // Stage 4 §7.1 p.4: ready carries what the supervisor's merge checks (lib/integrate.mjs readyRecord)
       let fields = {};
@@ -1576,13 +1638,13 @@ async function main() {
     case 'resume': {
       refuseInLane('resume');
       const [phase] = pos;
-      if (!root || !phase || !PHASE_ID.test(phase)) die('resume <phase> [--start]');
+      if (!root || !phase || !PHASE_ID.test(phase)) die(RESUME_USAGE);
       return resumePhase(root, normalizePhaseId(phase), args.includes('--start'));
     }
     case 'attend': {
       // spec §8 (S4): attend <phase> takes the lane over for the owner's session; --done hands it back (resume --start)
       const [phase] = pos;
-      if (!root || !phase || !PHASE_ID.test(phase)) die('attend <phase> [--done]');
+      if (!root || !phase || !PHASE_ID.test(phase)) die(ATTEND_USAGE);
       if (process.env.TURBO_LANE) die("refused: attend is the owner's: a lane never runs it");
       const id = normalizePhaseId(phase);
       if (!args.includes('--done')) return attend(root, id);
@@ -1622,7 +1684,7 @@ async function main() {
     case 'install-host': {
       // v0.10.2: the supervisor's detached child that installs slot <k>'s dependencies (lib/install-host.mjs)
       const [k] = pos;
-      if (!root || !/^[1-9]\d*$/.test(k ?? '')) die('install-host <k> --project <root>');
+      if (!root || !/^[1-9]\d*$/.test(k ?? '')) die(INSTALL_HOST_USAGE);
       if (process.env.TURBO_LANE) die("refused: install-host is the supervisor's: a lane never runs it");
       return runInstallHost(root, Number(k));
     }
@@ -1630,7 +1692,6 @@ async function main() {
     case 'unlock': {
       // spec §5 (Stage 4 L1, D13): one-off locks on shared resources; a lane runs them from its slot, and the lock
       // files live in the control root (locksDir)
-      const LOCK_USAGE = 'usage: turbo-run lock <gate> <phase> [--wait-seconds <s>] | turbo-run unlock <gate> <phase>';
       if (!root) die('no .planning directory found');
       const [gate, phase] = pos;
       if (!gate || !phase || !PHASE_ID.test(phase)) die(LOCK_USAGE, 2);
@@ -1667,7 +1728,7 @@ async function main() {
       // a lane decides on this (paused-context at or above its stop percentage): anything it cannot measure
       // is an answer, `unknown`, with exit 0
       const [phase] = pos;
-      if (phase !== undefined && !PHASE_ID.test(phase)) die('usage: turbo-run context [<phase>] [--json]');
+      if (phase !== undefined && !PHASE_ID.test(phase)) die(CONTEXT_USAGE);
       let r;
       if (!root) r = { unknown: 'no .planning directory found' };
       else {
@@ -1682,8 +1743,15 @@ async function main() {
     case 'test-changed': {
       const { runTestChanged } = await import('../lib/test-changed.mjs');
       const m = args.indexOf('--merge');
-      if (m >= 0 && (!args[m + 1] || args[m + 1].startsWith('--'))) die('usage: turbo-run test-changed [--merge <sha>]', 2);
-      return runTestChanged({ root: root || process.cwd(), merge: m >= 0 ? args[m + 1] : null });
+      // v0.11.7: --only <test file>, once per file (the build path's flake rerun)
+      const only = [];
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] !== '--only') continue;
+        if (!args[i + 1] || args[i + 1].startsWith('--') || m >= 0) die(`usage: turbo-run ${TEST_ONLY_USAGE}`, 2);
+        only.push(args[i + 1]);
+      }
+      if (m >= 0 && (!args[m + 1] || args[m + 1].startsWith('--'))) die(`usage: turbo-run ${TEST_MERGE_USAGE}`, 2);
+      return runTestChanged({ root: root || process.cwd(), merge: m >= 0 ? args[m + 1] : null, only: only.length ? only : null });
     }
     default:
       die(USAGE);
@@ -1699,4 +1767,7 @@ function crashed(e) {
   die(`${e?.stack || String(e)}${line ? `\n${line}` : ''}`);
 }
 process.on('uncaughtException', crashed);
+// #24: a reader that stops early (status | head, grep -m, a pager quit) closes the pipe; every command then ends
+// quietly with exit 0, as most CLIs do, never with an EPIPE stack
+quietOnClosedPipe(process.stdout);
 main().then((code) => { process.exitCode = code ?? 0; }, crashed);

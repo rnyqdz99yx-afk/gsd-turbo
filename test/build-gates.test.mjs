@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildRig, claudeHome, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { adoptRound, openBuild, resultWith, runStep, setStep, whoAnswered } from '../lib/build.mjs';
+import { adoptRound, openBuild, resultWith, runStep, setStep, whoAnswered, withOverrides } from '../lib/build.mjs';
 import { needsSecurity, readPhaseInfo } from '../lib/phase-signals.mjs';
-import { readQuestions } from '../lib/questions.mjs';
+import { liveAnswer, readAnswers, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { runDir } from '../lib/paths.mjs';
+import { readLaneStatus } from '../lib/run-status.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -19,14 +21,15 @@ const finding = (code, title, file = 'src/a.js:3') => `### ${code}: ${title}\n\n
 const reviewOf = (...items) => ({ path: REVIEW, text: `---\nstatus: issues_found\n---\n\n# Code Review\n\n## Findings\n\n${items.join('\n')}` });
 const verification = (status) => ({ path: `${REL}/05-VERIFICATION.md`, text: `---\nphase: 05-demo\nstatus: ${status}\n---\n\n# Verification\n` });
 
-// A build project whose base is recorded, with src/a.js and a planning note committed after it.
-async function gatesRig(t, { script = {}, setup = null } = {}) {
-  const r = await buildRig({ script });
+// A build project whose base is recorded, with src/a.js (or the file `code` names) and a planning note committed after
+// it.
+async function gatesRig(t, { script = {}, setup = null, code = 'src/a.js', deps = {} } = {}) {
+  const r = await buildRig({ script, deps });
   if (setup) setup(r);
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
   t.after(() => ctx.release());
   ctx.state.base = r.git('rev-parse', 'HEAD');
-  r.write('src/a.js', 'module.exports = (n) => `Hello, ${n}`;\n');
+  r.write(code, 'module.exports = (n) => `Hello, ${n}`;\n');
   r.write('.planning/notes.md', 'notes\n');
   r.commit('feat: a');
   ctx.save();
@@ -75,6 +78,61 @@ test('review: a clean review ends the step', async (t) => {
   assert.equal(ctx.state.steps.review.why, 'no code changed in this phase');
 });
 
+// #16: an adopted phase whose plans plain GSD executed (and main took in) before this build: its code lies before the
+// build's base, so a diff from the base is empty; the commits of those plans name it
+async function executedBeforeRig(t, { script = {}, subjects = ['feat(05-01): greet', 'test(05-01): greet'], slug = 'demo', code = 'src/a.js' } = {}) {
+  const r = await buildRig({ project: { slug }, script });
+  const rel = `.planning/phases/05-${slug}`;
+  r.write(`${rel}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: [code, 'test/a.test.js'] }));
+  r.commit('docs(05): plan');
+  r.write(code,'module.exports = (n) => `Hello, ${n}`;\n');
+  const first = r.commit(subjects[0]);
+  r.write('test/a.test.js', 'require("node:test");\n');
+  r.commit(subjects[1]);
+  r.write('src/c.js', 'module.exports = 3;\n');
+  r.commit('feat(05-011): not this plan');
+  r.write(`${rel}/05-01-SUMMARY.md`, summaryText({ phaseSlug: `05-${slug}`, plan: '05-01' }));
+  r.commit('docs(05-01): complete plan');
+  r.write('src/other.js', 'module.exports = 6;\n');
+  r.commit('feat(06-01): another phase, later');
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => ctx.release());
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  adoptRound(ctx, { round: 0 });
+  return { ...r, ctx, first };
+}
+
+test('review: plans executed before this build (an adopted phase) have their own commits\' code reviewed, from before the first of them (#16)', async (t) => {
+  const r = await executedBeforeRig(t, { script: { reviews: [clean] } });
+  assert.equal(await runStep(r.ctx, 'review'), 'done');
+  const [call] = byAgent(r, 'gsd-code-reviewer');
+  assert.ok(call.stdin.includes(`diff_base: ${r.git('rev-parse', `${r.first}^`)}`), call.stdin);
+  assert.ok(call.stdin.includes('files:\n  - src/a.js\n  - test/a.test.js\n</config>'), call.stdin);
+  assert.equal(r.git('log', '-1', '--format=%s'), 'docs(phase-5): code review');
+
+  // no commit names the plan: the skip says the review did not happen, not that nothing changed
+  const none = await executedBeforeRig(t, { subjects: ['greet', 'tests'] });
+  assert.equal(await runStep(none.ctx, 'review'), 'skipped');
+  assert.match(none.ctx.state.steps.review.why, /^no code review: plan 05-01 ran before this build and no commit of it was found \(GSD's subject <type>\(05-01\): …\)$/);
+});
+
+// review of 0.11.7: git quotes a path that is not ASCII unless core.quotePath is off; the SUMMARY check of an adopted
+// phase then missed, and quoted names reached the reviewer
+test('review: a phase directory and code files named outside ASCII reach the reviewer as they are (#16)', async (t) => {
+  const slug = 'démo';
+  const code = 'src/grüß.js';
+  const r = await executedBeforeRig(t, { slug, code, script: { reviews: [{ path: `.planning/phases/05-${slug}/05-REVIEW.md`, text: clean.text }] } });
+  assert.equal(await runStep(r.ctx, 'review'), 'done', r.ctx.state.steps.review.why);
+  const [call] = byAgent(r, 'gsd-code-reviewer');
+  assert.ok(call.stdin.includes(`diff_base: ${r.git('rev-parse', `${r.first}^`)}`), call.stdin);
+  assert.ok(call.stdin.includes(`files:\n  - ${code}\n  - test/a.test.js\n</config>`), call.stdin);
+  // the round's own code, a diff from the build's base
+  const g = await gatesRig(t, { code, script: { reviews: [clean] } });
+  assert.equal(await runStep(g.ctx, 'review'), 'done');
+  const [own] = byAgent(g, 'gsd-code-reviewer');
+  assert.ok(own.stdin.includes(`files:\n  - ${code}\n</config>`), own.stdin);
+});
+
 test('review: one fixer pass, then a review of the fix diff only', async (t) => {
   const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hello, ${n ?? "you"}`;\n' }, message: 'fix(05): CR-01 null check', result: 'CR-01 — fixed abc1234\nWR-01 — not fixed: needs a design choice' };
   const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null'), finding('WR-01', 'no trim', 'src/a.js'), finding('IN-01', 'naming')), clean], fixes: [fix] } });
@@ -90,6 +148,29 @@ test('review: one fixer pass, then a review of the fix diff only', async (t) => 
   assert.ok(second.stdin.includes('1. WR-01 (warning, the fixer did not fix it): no trim'), second.stdin);
   assert.equal(r.ctx.state.steps.review.rounds, 1);
   assert.ok(fs.readdirSync(path.join(runDir(r.root), 'build-p5')).some((n) => /^tests-retest-\d+\.log$/.test(n)), 'a plain test-changed ran after the fixer');
+});
+
+// v0.11.7 (the merge path's run alone, for the retest after the fixes too): a test red in its first run only, the
+// phase base green
+test('v0.11.7: a retest after the review fixes red only on tests that pass when run again alone counts green: no card', async (t) => {
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const flaky = `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('a', () => {\n  if (!fs.existsSync(${JSON.stringify(flag)})) {\n    fs.writeFileSync(${JSON.stringify(flag)}, '');\n    assert.fail('timed out under load');\n  }\n});\n`;
+  const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hello, ${n ?? "you"}`;\n' }, message: 'fix(05): CR-01 null check', result: 'CR-01 — fixed abc1234' };
+  const r = await gatesRig(t, {
+    script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [fix] },
+    deps: { baseTests: async () => ({ green: true, code: 0, log: null, tests: [], whole: null, leftover: null }) },
+    setup: (x) => {
+      x.write('test/a.test.js', flaky);
+      x.commit('test: a');
+    },
+  });
+  assert.equal(await runStep(r.ctx, 'review'), 'done');
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  assert.equal(fixers(r).length, 1);
+  const [f] = r.ctx.state.flakes;
+  assert.deepEqual([f.after, f.run, f.step, f.tests], [null, 'retest', 'review', ['test/a.test.js > a']]);
+  assert.match(f.log, /tests-retest-\d+\.log$/);
+  assert.ok(r.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone (test/a.test.js > a): that red was not the code's, the retest counts green")), r.lines.join('\n'));
 });
 
 test('review: a second round only for a new critical', async (t) => {
@@ -113,6 +194,78 @@ test('review: an old critical still open goes to the owner, never a second round
   assert.match(seen[0].question, /the code review still finds a serious problem/);
   assert.equal(seen[0].held, true);
   assert.equal(r.ctx.state.steps.review.accepted, 'ask-1');
+});
+
+// #28: a fix of the review turned a test red; the owner's Try again on the red card ran the review fixer again with the
+// review's findings, fixed already, so it had nothing to aim at and the same red came back. The fixer after the red card
+// gets the red run: its log as the findings and its failing test named. The security step's retest is the same.
+const specOf = (expect) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('a', () => assert.equal(require('../src/a.js')(), ${expect}));\n`;
+const greenBase = { baseTests: async () => ({ green: true, code: 0, tests: [], whole: null, log: null }) };
+const breaks = (code) => ({ files: { 'src/a.js': 'module.exports = () => 2;\n', 'test/a.test.js': specOf(1) }, message: `fix(05): ${code} null check`, result: `${code} — not fixed: the check covers one path only` });
+const mends = { files: { 'test/a.test.js': specOf(2) }, message: 'fix(05): the test expects the new value', result: 'a — fixed def5678' };
+
+test('review: Try again after a red retest gives the fixer that red run, not the review findings again (#28)', async (t) => {
+  const r = await gatesRig(t, { deps: greenBase, script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [breaks('CR-01'), mends] } });
+  const seen = answerCard(t, r.root, 'Try again');
+  assert.equal(await runStep(r.ctx, 'review'), 'done', r.lines.join('\n'));
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].question, /the tests stay red after one fix/);
+  const [first, second, ...more] = fixers(r);
+  assert.equal(more.length, 0);
+  assert.ok(first.stdin.includes('05-REVIEW.md is a GSD code review.'), first.stdin);
+  assert.match(second.stdin, /tests-retest-\d+\.log is the output of tests that failed/);
+  assert.equal(second.stdin.includes('is a GSD code review'), false, second.stdin);
+  assert.match(second.stdin, /The retest after the review fixes is red in this test: test[\\/]a\.test\.js > a\./);
+  // the red pass leaves the review fixer's own report: the re-review still names the finding it left open
+  const rereview = byAgent(r, 'gsd-code-reviewer')[1];
+  assert.ok(rereview.stdin.includes('1. CR-01 (critical, the fixer did not fix it): greet crashes on null'), rereview.stdin);
+  assert.equal(r.ctx.state.steps.review.red, undefined);
+});
+
+test('security: Try again after a red retest gives the fixer that red run, not the audit again (#28)', async (t) => {
+  const OPEN = '## OPEN_THREATS\n\n**threats_open:** 1\n\n### Open (blocking)\n\n| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| T-5-01 | Spoofing | high | session check |\n';
+  const r = await gatesRig(t, { deps: greenBase, script: { audits: [OPEN, '## SECURED\n\n**threats_open:** 0\n'], fixes: [breaks('T-5-01'), mends] } });
+  answerCard(t, r.root, 'Try again');
+  assert.equal(await runStep(r.ctx, 'security'), 'done', r.lines.join('\n'));
+  const [first, second] = fixers(r);
+  assert.match(first.stdin, /05-SECURITY\.md is a GSD security audit\. Fix exactly these: T-5-01;/);
+  assert.match(second.stdin, /tests-retest-\d+\.log is the output of tests that failed/);
+  assert.match(second.stdin, /The retest after the security fixes is red in this test: test[\\/]a\.test\.js > a\./);
+  assert.equal(byAgent(r, 'gsd-security-auditor').length, 2);
+});
+
+// #29: the build stopped while the red card of the review's retest was open; the resumed build ran the retest again by
+// itself, found another red, and applied the answer given to the first card to it without asking. A resume now waits for
+// the open card: its answer is for the red it names, and a red found after it asks a card of its own.
+test('review: a resume while the red card is open waits for it; its answer is for the red it names, a later red asks anew (#29)', async (t) => {
+  // a built phase has its SUMMARY (no lean window: every retest runs, none is skipped)
+  const built = (x) => {
+    x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+    x.commit('docs: summary');
+  };
+  const r = await gatesRig(t, { setup: built, deps: { ...greenBase, checkpoint: (n) => { if (n === 'owner:ask-1') throw new Error('crash'); } }, script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [breaks('CR-01'), mends] } });
+  await assert.rejects(runStep(r.ctx, 'review'), /crash/);
+  r.ctx.release();
+  assert.deepEqual([r.ctx.state.steps.review.halt, r.ctx.state.steps.review.question], ['red', 'ask-1']);
+  // meanwhile another test turned red, and the owner answers the card asked for the first red
+  r.write('test/b.test.js', "const test = require('node:test');\nconst assert = require('node:assert');\ntest('b', () => assert.equal(1, 2));\n");
+  r.commit('test: b');
+  answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option: 1, by: 'agent', laneRunning: true });
+  const ctx = await openBuild(r.root, '5', { resume: true, deps: { ...r.deps, checkpoint: () => {} } });
+  t.after(() => ctx.release());
+  const from = r.lines.length;
+  const seen = answerCard(t, r.root, 'Stop here');
+  assert.equal(await runStep(ctx, 'review'), 'stopped', r.lines.join('\n'));
+  const after = r.lines.slice(from);
+  const answered = after.findIndex((l) => /ask-1 \(halt: red\) answered by the owner's assistant, not by the owner: try again/.test(l));
+  const retested = after.findIndex((l) => /tests red after the review fixes/.test(l));
+  assert.ok(answered >= 0 && retested > answered, `no retest before the answer was taken:\n${after.join('\n')}`);
+  // the answer went to the red it was given for: the fixer after it got that red alone
+  const second = fixers(r)[1];
+  assert.match(second.stdin, /The retest after the review fixes is red in this test: test[\\/]a\.test\.js > a\./);
+  // the red found after it asked a card of its own
+  assert.equal(seen[0].id, 'ask-2');
+  assert.match(seen[0].details[0], /^red now \(1\): test[\\/]b\.test\.js > b$/);
 });
 
 test('verify: passed ends; gaps start a gap round through the slicer, at most gap_rounds', async (t) => {
@@ -229,9 +382,10 @@ test('the slices card never recommends Try again when no problem is in what the 
 });
 
 test('security: by the phase\'s signal; the auditor\'s verdict becomes SECURITY.md', async (t) => {
-  const neutral = await gatesRig(t);
+  // #23: only a phase whose files are all documentation, tests, styles or assets skips it
+  const neutral = await gatesRig(t, { code: 'docs/a.md' });
   assert.equal(await runStep(neutral.ctx, 'security'), 'skipped');
-  assert.equal(neutral.ctx.state.steps.security.why, needsSecurity(readPhaseInfo(neutral.root, '5')).why);
+  assert.equal(neutral.ctx.state.steps.security.why, needsSecurity(readPhaseInfo(neutral.root, '5'), { files: ['docs/a.md'] }).why);
 
   const auth = (x) => {
     x.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/auth/session.js'] }));
@@ -268,18 +422,27 @@ test('security: by the phase\'s signal; the auditor\'s verdict becomes SECURITY.
   assert.match(seenD[0].question, /security check/);
 });
 
+// #23: a phase serving private data that no word of its goal or criteria named skipped the audit
+test('security: with no signal the audit still runs for a phase that changed code, and the log says why (#23)', async (t) => {
+  const r = await gatesRig(t, { script: { audits: ['## SECURED\n\n**threats_open:** 0\n'] } });
+  assert.equal(await runStep(r.ctx, 'security'), 'done');
+  const [audit] = byAgent(r, 'gsd-security-auditor');
+  assert.ok(audit.stdin.includes('- src/a.js'), audit.stdin);
+  assert.ok(r.lines.some((l) => l.includes('security: no auth, private data or cross-user signal, but code file "src/a.js": the audit runs unless every planned or changed file is documentation, a test, a style or an asset')), r.lines.join('\n'));
+});
+
 test('security: while GSD\'s own workflow.security_enforcement is on the audit runs whatever the signals (B5 demo: GSD\'s verify-work needs SECURITY.md)', async (t) => {
   const enforce = (value) => (x) => {
     x.write('.planning/config.json', `${JSON.stringify({ workflow: { security_enforcement: value } })}\n`);
     x.commit('chore: GSD security switch');
   };
-  const on = await gatesRig(t, { script: { audits: ['## SECURED\n\n**threats_open:** 0\n'] }, setup: enforce(true) });
-  assert.equal(needsSecurity(readPhaseInfo(on.root, '5')).yes, false);
+  const on = await gatesRig(t, { script: { audits: ['## SECURED\n\n**threats_open:** 0\n'] }, setup: enforce(true), code: 'docs/a.md' });
+  assert.equal(needsSecurity(readPhaseInfo(on.root, '5'), { files: ['docs/a.md'] }).yes, false);
   assert.equal(await runStep(on.ctx, 'security'), 'done');
   assert.equal(byAgent(on, 'gsd-security-auditor').length, 1);
   assert.match(fs.readFileSync(path.join(on.phaseDir, '05-SECURITY.md'), 'utf8'), /^threats_open: 0$/m);
 
-  const off = await gatesRig(t, { setup: enforce(false) });
+  const off = await gatesRig(t, { setup: enforce(false), code: 'docs/a.md' });
   assert.equal(await runStep(off.ctx, 'security'), 'skipped');
   assert.equal(byAgent(off, 'gsd-security-auditor').length, 0);
 });
@@ -389,7 +552,7 @@ test('a Go on from the owner\'s assistant is on record as such: the card names t
   assert.match(log, /ask-1 \(halt: verify\) answered by the owner's assistant, not by the owner: go on/);
   assert.equal(await runStep(ctx, 'uat'), 'skipped');
   assert.equal(ctx.state.steps.uat.why, `verification gaps accepted by the owner's assistant, not by the owner (2 goal(s) stay open in ${REL}/05-VERIFICATION.md): nothing to check by hand`);
-  // v0.9.2: the accepted open goals reach the owner's request file (obs-chat phase 35, 2026-11-11 23:09Z: the skip
+  // v0.9.2: the accepted open goals reach the owner's request file (a live run, phase 35, 2026-11-11 23:09Z: the skip
   // left no checklist for the live half at all; the open truths lived only in VERIFICATION.md and the build state)
   const own = fs.readFileSync(path.join(r.root, '.planning', 'turbo', 'run', 'p5-owner.md'), 'utf8');
   assert.match(own, /^# Phase 5: goals accepted as open/m);
@@ -403,4 +566,141 @@ test('a Go on from the owner\'s assistant is on record as such: the card names t
   assert.equal(whoAnswered(null), 'on its card');
   // the owner's alone stay the owner's: an assistant's answer parks no phase
   assert.throws(() => answerQuestion({ root: r.root, phase: '5', id: 'nope', option: 1, by: 'robot', laneRunning: true }), /unknown channel robot/);
+});
+
+// v0.11.7 (live run 2026-12-04): the verifier called its one failed truth intentional and printed GSD's override; gap
+// round 1's slicer asked the owner, who chose «accept as is» in Telegram, and nothing wrote the override: the next
+// verification listed the same gap (overrides_applied: 0) and a card recommended one more round
+const GAP_TRUTH = "The greeting speaks the visitor's language";
+const gapReport = { path: `${REL}/05-VERIFICATION.md`, text: `---\nphase: 05-demo\nstatus: gaps_found\nscore: 1/2 must-haves verified\ngaps:\n  - truth: "${GAP_TRUTH}"\n    status: failed\n    reason: "English only"\n---\n\n# Verification\n\n**This looks intentional.**\n` };
+const ACCEPT_ASK = 'One gap is a choice.\n## OWNER QUESTION\nQuestion: The check says the greeting is in English only, as decided. Accept that as it is?\nContext: The greeting is English only on purpose; nothing else is missing.\nGaps: 1\nOptions:\n1. Accept as is — your consent is written into the check in your name, no new work (recommended) (accepts)\n2. Rework — add the other languages';
+async function acceptRig(t) {
+  const r = await gatesRig(t, {
+    script: { verifications: [gapReport, gapReport], results: ['report written', ACCEPT_ASK, 'no slices: the owner accepts the gap'] },
+    setup: (x) => {
+      x.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js'], reqs: ['DEMO-01', 'DEMO-02'] }));
+      x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+      x.commit('docs: plan and summary');
+    },
+  });
+  adoptRound(r.ctx, { round: 0 });
+  for (const s of ['slice', 'build', 'review']) setStep(r.ctx.state, s, { state: 'done' });
+  // rounds left after the first: an accepted gap must not start one more by itself
+  r.ctx.config.gap_rounds = 2;
+  r.ctx.save();
+  return r;
+}
+const slicers = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the slicer'));
+
+test('verify: the owner\'s accept on a gap round\'s card is written into the report as GSD\'s override and committed; the gap then asks no round more (v0.11.7)', async (t) => {
+  const r = await acceptRig(t);
+  const { ctx } = r;
+  const refused = [];
+  every(t, () => {
+    const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+    if (!q) return false;
+    const k = q.options.findIndex((o) => o.label === 'Accept as is') + 1;
+    // an agent's answer accepts no deviation: refused before anything is recorded
+    try {
+      answerQuestion({ root: r.root, phase: '5', id: q.id, option: k, by: 'agent', laneRunning: true });
+    } catch (err) {
+      refused.push(err.message);
+    }
+    answerQuestion({ root: r.root, phase: '5', id: q.id, option: k, by: 'telegram', laneRunning: true });
+    return true;
+  });
+  assert.equal(await runStep(ctx, 'verify'), 'gap');
+  assert.match(refused[0] ?? '', /accepting these gaps as they are is the owner's own decision/);
+  const slicer = slicers(r)[0].stdin;
+  assert.ok(slicer.includes('ask with "Gaps: <its numbers in the report\'s gaps list>" after Context and "(accepts)" ending the accepting option.'), slicer);
+  const at = liveAnswer(readAnswers(r.root, '5'), 'ask-1').at;
+  const report = fs.readFileSync(path.join(r.root, ...gapReport.path.split('/')), 'utf8');
+  assert.ok(report.includes(`reason: "English only"\noverrides:\n  - must_have: "${GAP_TRUTH}"\n    reason: "The greeting is English only on purpose; nothing else is missing."\n    accepted_by: "owner (telegram, ask-1)"\n    accepted_at: "${at}"\n---\n`), report);
+  assert.equal(r.git('status', '--porcelain', '--', gapReport.path), '', 'the override is committed');
+  assert.equal(r.git('log', '-1', '--format=%s'), 'docs(phase-5): the owner accepts 1 verification gap as it is (ask-1)');
+  assert.deepEqual(ctx.state.gapOverrides, [{ truth: GAP_TRUTH, card: 'ask-1', by: 'telegram', at }]);
+  assert.ok(r.lines.some((l) => l.endsWith(`build: ask-1: the owner accepts 1 verification gap as it is (by telegram): written into ${gapReport.path} as GSD's override`)), r.lines.join('\n'));
+
+  // the verifier still lists the gap (it did not honour the override): no round more by itself, and the card
+  // recommends Go on, never another round that would ask the owner the same
+  for (const s of ['build', 'review']) setStep(ctx.state, s, { state: 'done' });
+  const seen = answerCard(t, r.root, 'Go on');
+  assert.equal(await runStep(ctx, 'verify'), 'done');
+  assert.equal(slicers(r).length, 1, 'no second gap round');
+  assert.deepEqual(seen[0].options.map((o) => [o.label, o.recommended]), [['Go on', true], ['Try again', false], ['Stop here', false]]);
+  assert.match(seen[0].question, /still lists only gaps you already accepted as they are/);
+  assert.match(seen[0].context, /You already accepted them as they are/);
+  assert.equal(ctx.state.steps.verify.accepted, seen[0].id);
+});
+
+// review of 0.11.7 (reproduced on the fake build): the owner accepted the gap on the slicer's card, the verifier still
+// listed it, the verify card recommended Go on and the assistant answered so (--by agent), as recommended; the close then
+// took that Go on for an unsigned one and asked the owner the same again (gap round 2's slicer, or with gap_rounds 1 the
+// unsigned card). Gaps the owner's overrides cover are signed: the close completes the phase.
+for (const rounds of [2, 1]) {
+  test(`close: gaps the owner accepted on a gap round's card are signed after the assistant's Go on at the verify card; no round, no card (gap_rounds ${rounds}, review of 0.11.7)`, async (t) => {
+    const r = await gatesRig(t, {
+      script: { verifications: [gapReport, gapReport, gapReport], results: ['report written', ACCEPT_ASK, 'no slices: the owner accepts the gap', 'report written', ACCEPT_ASK, 'no slices again'] },
+      setup: (x) => {
+        x.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js'], reqs: ['DEMO-01', 'DEMO-02'] }));
+        x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+        x.commit('docs: plan and summary');
+      },
+    });
+    const { ctx } = r;
+    adoptRound(ctx, { round: 0 });
+    for (const s of ['slice', 'build', 'review']) setStep(ctx.state, s, { state: 'done' });
+    ctx.config.gap_rounds = rounds;
+    ctx.save();
+    // every card answered so the run ends: Accept as is by the owner (Telegram), the verify card's Go on by the
+    // assistant, any other card Stop here
+    const seen = [];
+    every(t, () => {
+      const q = readQuestions(r.root, '5').find((x) => x.state === 'open' && !seen.some((y) => y.id === x.id));
+      if (!q) return false;
+      const k = (label) => q.options.findIndex((o) => o.label === label) + 1;
+      if (k('Accept as is')) answerQuestion({ root: r.root, phase: '5', id: q.id, option: k('Accept as is'), by: 'telegram', laneRunning: true });
+      else if (/still lists only gaps you already accepted/.test(q.question)) answerQuestion({ root: r.root, phase: '5', id: q.id, option: k('Go on'), by: 'agent', laneRunning: true });
+      else answerQuestion({ root: r.root, phase: '5', id: q.id, option: q.options.length, by: 'pane', laneRunning: true });
+      seen.push(q);
+      return false;
+    });
+    assert.equal(await runStep(ctx, 'verify'), 'gap');
+    for (const s of ['build', 'review']) setStep(ctx.state, s, { state: 'done' });
+    assert.equal(await runStep(ctx, 'verify'), 'done');
+    assert.equal(ctx.state.steps.verify.acceptedBy, 'agent');
+    for (const s of ['security', 'uat', 'tests']) setStep(ctx.state, s, { state: 'done' });
+    ctx.save();
+    assert.equal(await runStep(ctx, 'close'), 'done');
+    assert.equal(slicers(r).length, 1, 'no second gap round');
+    assert.equal(ctx.state.gapRounds, 1);
+    assert.deepEqual(seen.map((q) => q.id), ['ask-1', 'ask-2'], 'no card more');
+    assert.equal(r.lines.some((l) => /signs nothing/.test(l)), false, r.lines.join('\n'));
+    assert.equal(readLaneStatus(r.root, '5').status, 'done');
+  });
+}
+
+test('verify: an accept on a gap round\'s card that is not the owner\'s own writes nothing into the report (v0.11.7)', async (t) => {
+  const r = await acceptRig(t);
+  every(t, () => {
+    const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+    if (!q) return false;
+    answerQuestion({ root: r.root, phase: '5', id: q.id, option: q.options.findIndex((o) => o.label === 'Accept as is') + 1, by: 'auto', laneRunning: true });
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'verify'), 'gap');
+  assert.equal(fs.readFileSync(path.join(r.root, ...gapReport.path.split('/')), 'utf8'), gapReport.text);
+  assert.equal(r.ctx.state.gapOverrides, undefined);
+  assert.ok(r.lines.some((l) => l.endsWith('build: ask-1 accepts verification gaps by turbo itself: that accepts nothing, only the owner\'s own answer does')), r.lines.join('\n'));
+});
+
+test('withOverrides: GSD\'s overrides under the report\'s own key or a new one; one per must_have; line ends kept (v0.11.7)', () => {
+  const e = (must_have) => ({ must_have, reason: 'on "purpose"', accepted_by: 'owner (pane, ask-2)', accepted_at: '2026-12-04T10:00:00.000Z' });
+  const lines = (m, ind = '  ') => [`${ind}- must_have: "${m}"`, `${ind}  reason: "on \\"purpose\\""`, `${ind}  accepted_by: "owner (pane, ask-2)"`, `${ind}  accepted_at: "2026-12-04T10:00:00.000Z"`];
+  const own = ['---', 'status: gaps_found', 'overrides:', '- must_have: \'Old one\'', '  reason: r', '', 'gaps:', '  - truth: x', '---', '# V'].join('\n');
+  assert.equal(withOverrides(own, [e('old  ONE'), e('New one')]), ['---', 'status: gaps_found', 'overrides:', '- must_have: \'Old one\'', '  reason: r', ...lines('New one', ''), '', 'gaps:', '  - truth: x', '---', '# V'].join('\n'));
+  assert.equal(withOverrides('---\r\noverrides: []\r\nstatus: x\r\n---\r\n', [e('a')]), ['---', 'overrides:', ...lines('a'), 'status: x', '---', ''].join('\r\n'));
+  assert.equal(withOverrides('---\nstatus: x\n---\n', [e('a'), e('a')]), ['---', 'status: x', 'overrides:', ...lines('a'), '---', ''].join('\n'));
+  assert.equal(withOverrides('---\noverrides: [{ must_have: a }]\n---\n', [e('b')]), null);
+  assert.equal(withOverrides('# no frontmatter\n', [e('b')]), null);
 });

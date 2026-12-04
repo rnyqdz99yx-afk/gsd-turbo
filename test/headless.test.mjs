@@ -211,6 +211,9 @@ test('an OWNER QUESTION may name the files it asks for (Files, never on the card
   assert.deepEqual(q.files, ['backend/test/a.test.js', 'backend/test/fixtures/b.json']);
   assert.deepEqual(q.options, [{ label: 'Allow', description: 'update both', recommended: true, grants: true }, { label: 'No', description: 'leave them red', recommended: false }]);
   assert.equal(parseOwnerQuestion('## OWNER QUESTION\nQuestion: Q?\nOptions:\n1. A\n2. B').files, undefined);
+  // v0.11.10: what a fixer writes after a path is no part of it; a path with a space stays whole
+  const said = parseOwnerQuestion('## OWNER QUESTION\nQuestion: Q?\nFiles: `test/a.test.js` (the fixed pause); "test/b c.test.js" — its twin, test/d.test.js because it waits.\nOptions:\n1. A (grants)\n2. B');
+  assert.deepEqual(said.files, ['test/a.test.js', 'test/b c.test.js', 'test/d.test.js']);
 });
 
 // v0.11.7 (live run 2026-12-04: the owner accepted a verification gap on a gap round's card and nothing wrote it down)

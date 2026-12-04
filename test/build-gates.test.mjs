@@ -203,6 +203,8 @@ test('review: the fixer\'s card answered by the assistant reaches the fixer and 
       assert.ok(second.stdin.includes('ask-1 was answered by the owner.'), second.stdin);
       for (const s of [resumed.stdin, second.stdin]) assert.ok(!s.includes(ASSISTANT_SAID), s);
     }
+    // (review of 0.11.8) the answer to that card alone, never an acceptance of the findings
+    assert.ok(second.stdin.includes("It is the answer to that card only, not an acceptance of the review's findings or of anything else."), second.stdin);
   }
 });
 

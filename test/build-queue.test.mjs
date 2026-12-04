@@ -75,7 +75,7 @@ test('newBuildState and the state file', () => {
   assert.deepEqual(one, {
     state: 'waiting', plan: '.planning/phases/33-demo/33-01-PLAN.md', summary: '.planning/phases/33-demo/33-01-SUMMARY.md', base: null, sessions: [], pid: null,
     worktree: null, branch: null, links: [], merge: null, tests: null, question: null, ownerQuestion: null, reason: null, retries: 0, rebuilds: 0, salvage: [],
-    leftover: null, at: { waiting: now.toISOString() },
+    leftover: null, built: null, at: { waiting: now.toISOString() },
   });
   assert.equal(newBuildState({ phase: '33', graph, head, maxBuilders: 2, round: 1 }).maxBuilders, 2);
 
@@ -148,6 +148,25 @@ test('setSlice follows the table', () => {
   setSlice(s, '33-01', 'blocked', { reason: 'conflict' }, now);
   setSlice(s, '33-01', 'waiting', {}, now);
   assert.deepEqual([s.slices['33-01'].retries, s.slices['33-01'].rebuilds], [1, 1]);
+  // #34 (v0.11.9): the built mark (the builder finished, the slice waits for its merge) stays through a field update
+  // and goes with a new session and with every move, the reconcile's too
+  setSlice(s, '33-01', 'dispatched', {}, now);
+  setSlice(s, '33-01', 'running', { built: now.toISOString() }, now);
+  setSlice(s, '33-01', 'running', { pid: null }, now);
+  assert.equal(s.slices['33-01'].built, now.toISOString());
+  setSlice(s, '33-01', 'running', { pid: 7, session: { id: 'sess-2', role: 'builder' } }, now);
+  assert.equal(s.slices['33-01'].built, null);
+  for (const to of allowed.running) {
+    const x = stateOf(['33-01'], []);
+    for (const step of route.running) setSlice(x, '33-01', step, {}, now);
+    setSlice(x, '33-01', 'running', { built: now.toISOString() }, now);
+    assert.equal(setSlice(x, '33-01', to, {}, now).built, null, to);
+  }
+  // a record an older turbo wrote, with no mark, gets none
+  const old = stateOf(['33-01'], []);
+  delete old.slices['33-01'].built;
+  for (const step of route.merged) setSlice(old, '33-01', step, {}, now);
+  assert.equal('built' in old.slices['33-01'], false);
 });
 
 test('nextReady: a diamond, the longest remaining chain first, seats', () => {

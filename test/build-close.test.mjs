@@ -6,9 +6,9 @@ import { createHash } from 'node:crypto';
 import { buildRig, claudeHome, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { laneProject } from './helpers/lane-merge.mjs';
-import { fakeGsdCore } from './helpers/fake-gsd.mjs';
+import { fakeGsdCore, setStrictComplete } from './helpers/fake-gsd.mjs';
 import { ISOLATED } from './helpers/slots.mjs';
-import { BUILD_STEPS, openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
+import { BUILD_STEPS, haltQuestion, openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
 import { readQuestions, askOwner } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
@@ -589,21 +589,26 @@ test('close in a slot: a stale report the verifier writes human_needed again is 
 const gapReport = (gaps, words) => ['---', 'phase: 05-demo', `verified: ${words}`, 'status: gaps_found', `score: ${words}`, 'gaps:',
   ...gaps.flatMap((g) => [`  - truth: "${g}"`, '    status: failed', `    reason: "${words}"`]), '---', '', `# Verification (${words})`, ''].join('\n');
 const sha = (text) => createHash('sha256').update(text).digest('hex');
+// a gap round's plan and a code check that passes it (the slice check is not what these tests are about)
+const GAP_PLAN = { [`${REL}/05-02-PLAN.md`]: compactPlan({ id: '05-02', files: ['src/c.js'], extra: ['gap_closure: true'] }) };
+const lintOk = () => ({ ok: true, problems: [] });
 // A slot whose report the owner accepted at the verify card; the close finds it stale and the verifier writes `now`.
-// accepted: the report the Go on was given on; record: the verify step's record (an older turbo's has no acceptedGaps)
+// accepted: the report the Go on was given on; record: the verify step's record (an older turbo's has no acceptedGaps).
+// v0.11.9: gsd-tools reads the status of the report on disk, and the verifier run once more after the owner's acceptance
+// is written into the report applies it (passed)
 async function acceptedClose(t, { accepted, now, record }) {
   const holder = {};
   let reads = 0;
   const gsd = (args) => {
     if (args[0] === 'init') return { phase_name: 'Demo Feature', padded_phase: '05' };
-    if (args[0] === 'verification') return { status: reads++ === 0 ? 'stale' : 'gaps_found' };
+    if (args[0] === 'verification') return { status: reads++ === 0 ? 'stale' : statusIn(holder.p.slot) };
     if (args[0] === 'commit' && holder.p.inSlot('status', '--porcelain')) {
       holder.p.commitSlot(String(args[1]));
       return '{"committed":true}';
     }
     return '{"committed":false,"reason":"nothing_to_commit"}';
   };
-  const a = await slotRig(t, { gsd, script: { verifications: [{ path: `${REL}/05-VERIFICATION.md`, text: now }] } });
+  const a = await slotRig(t, { gsd, script: { verifications: [now, verification('passed')].map((text) => ({ path: `${REL}/05-VERIFICATION.md`, text })), plans: GAP_PLAN }, deps: { lint: lintOk } });
   holder.p = a.p;
   a.p.writeSlot(`${REL}/05-VERIFICATION.md`, accepted);
   a.p.commitSlot('docs(phase-5): verification');
@@ -621,7 +626,9 @@ test('close: the verifier run again writes the accepted gaps in new words: cover
     const out = await runStep(a.ctx, 'close').catch((err) => err.message);
     return out === 'done' ? readLaneStatus(a.p.root, '5').status : out;
   };
-  const NOT = 'verification gaps_found after taking in the main branch';
+  // #33: a report the Go on does not cover holds a gap nobody accepted: the close's gap round (gap_rounds 1, none used),
+  // where it failed the lane before
+  const NOT = 'gap';
   // the same gap, the prose and the score written anew
   assert.equal(await closes({ accepted: one, now: gapReport(['the release is live on the server'], 'second run'), record: { acceptedOn: sha(one), acceptedGaps: failed('the release is live on the server') } }), 'ready');
   // fewer gaps than were accepted
@@ -638,6 +645,185 @@ test('close: the verifier run again writes the accepted gaps in new words: cover
   assert.equal(await closes({ accepted: one, now: gapReport(['the release is live on the server', 'the keys are rotated'], 'second run'), record: { acceptedOn: sha(one) } }), NOT);
   // a digest no committed report has: as before, the bytes alone
   assert.equal(await closes({ accepted: one, now: gapReport(['the release is live on the server'], 'second run'), record: { acceptedOn: sha('another report') } }), NOT);
+});
+
+// #33 (reported on 0.11.5): the build path in a slot, gap_rounds 1 and no gap round used. Verify passed, UAT and the tests
+// were green; the close took in the main branch, the report went stale, and the verifier run again found a goal not met
+// (gaps_found). The close failed the lane, and every resume took in main, ran the full suite and failed on the same
+// report: no door. A gap nobody accepted opens the verify step's own: a gap round while gap_rounds allows, else its card.
+const reportIn = (dir) => path.join(dir, ...`${REL}/05-VERIFICATION.md`.split('/'));
+// the status line of the report on disk, as gsd-tools reads it (missing without one)
+const statusIn = (dir) => /^status: (\S+)$/m.exec(fs.readFileSync(reportIn(dir), 'utf8'))?.[1] ?? 'missing';
+const NEW_GAP = gapReport(['the keys are rotated'], 'after the merge');
+// A slot whose verify step passed with no Go on; the close finds the report stale (gsd-tools' first status read), and
+// the verifier writes `reports` in turn. deps: build deps over the rig's. holder.stale: more status reads that say stale
+// (a relaunch whose merge made the report stale again).
+async function staleClose(t, { reports, rounds = 0, deps = {} }) {
+  const holder = { stale: 1 };
+  const gsd = (args) => {
+    if (args[0] === 'init') return { phase_name: 'Demo Feature', padded_phase: '05' };
+    if (args[0] === 'verification') return { status: holder.stale-- > 0 ? 'stale' : statusIn(holder.p.slot) };
+    if (args[0] === 'commit' && holder.p.inSlot('status', '--porcelain')) {
+      holder.p.commitSlot(String(args[1]));
+      return '{"committed":true}';
+    }
+    return '{"committed":false,"reason":"nothing_to_commit"}';
+  };
+  const a = await slotRig(t, { gsd, script: { verifications: reports.map((text) => ({ path: `${REL}/05-VERIFICATION.md`, text })), plans: GAP_PLAN }, deps: { lint: lintOk, ...deps } });
+  holder.p = a.p;
+  for (const s of BUILD_STEPS.slice(0, -1)) setStep(a.ctx.state, s, { state: 'done' });
+  setStep(a.ctx.state, 'verify', { status: 'passed' });
+  a.ctx.state.step = 'close';
+  a.ctx.state.gapRounds = rounds;
+  a.ctx.save();
+  return { ...a, holder };
+}
+const sessionsOf =(f, agent) => f.calls().filter((c) => c.argv[c.argv.indexOf('--agent') + 1] === agent).length;
+const slicersOf = (f) => f.calls().filter((c) => c.stdin.startsWith('You are the slicer'));
+const fullRuns = (turbo) => turbo.calls.filter((c) => c.args[0] === 'test-changed').length;
+
+test('close in a slot: the verifier run again after taking in the main branch finds a new gap: the close starts a gap round, the lane never fails; a relaunch goes on with that round (#33)', async (t) => {
+  const a = await staleClose(t, { reports: [NEW_GAP] });
+  assert.equal(await runStep(a.ctx, 'close'), 'gap');
+  assert.equal(a.ctx.state.gapRounds, 1);
+  assert.equal(a.ctx.state.step, 'build');
+  assert.equal(a.ctx.state.steps.close, undefined, 'the next close runs afresh, not the gap round again');
+  const [slicer] = slicersOf(a.r.f);
+  assert.ok(slicer.stdin.includes(`${REL}/05-VERIFICATION.md`));
+  assert.ok(a.p.inSlot('log', '--format=%s').split(/\r?\n/).includes('docs(phase-5): gap slices (round 1)'));
+  assert.ok(!['ready', 'failed'].includes(readLaneStatus(a.p.root, '5')?.status));
+  assert.deepEqual(readQuestions(a.p.slot, '5'), []);
+
+  // the run ends inside that round (here the code check of its plans throws once): the relaunch goes on with it, with no
+  // second round, no second full run and no second verifier pass
+  let lints = 0;
+  const b = await staleClose(t, { reports: [NEW_GAP], deps: { lint: () => { if (!lints++) throw new Error('the run ended here'); return lintOk(); } } });
+  await assert.rejects(runStep(b.ctx, 'close'), /the run ended here/);
+  assert.deepEqual([b.ctx.state.gapRounds, b.ctx.state.steps.close.phase, b.ctx.state.steps.close.findingsPath], [1, 'slice', `${REL}/05-VERIFICATION.md`]);
+  b.ctx.release();
+  const again = await openBuild(b.p.slot, '5', { resume: true, deps: b.ctx.deps });
+  t.after(() => again.release());
+  assert.equal(await runStep(again, 'close'), 'gap');
+  assert.equal(again.state.gapRounds, 1, 'the same round');
+  assert.deepEqual([slicersOf(b.r.f).length, fullRuns(b.turbo), sessionsOf(b.r.f, 'gsd-verifier')], [1, 1, 1]);
+  assert.ok(b.p.inSlot('log', '--format=%s').split(/\r?\n/).includes('docs(phase-5): gap slices (round 1)'));
+});
+
+test('close in a slot past gap_rounds: a new gap after taking in the main branch asks the verify card once; Try again is a gap round, only the owner\'s own Go on goes on, Stop here stops (#33)', async (t) => {
+  // the second report: the verifier's pass after the owner's acceptance, when the release writes it into the report
+  const run = async (option, by) => {
+    const a = await staleClose(t, { reports: [NEW_GAP, verification('passed')], rounds: 1 });
+    const seen = answerBy(t, a.p.slot, option, by);
+    const out = await runStep(a.ctx, 'close');
+    assert.equal(readQuestions(a.p.slot, '5').length, 1, `one card (${option} ${by})`);
+    return { a, out, q: seen[0], lane: readLaneStatus(a.p.root, '5') };
+  };
+  const retry = await run(1, 'pane');
+  assert.equal(retry.out, 'gap');
+  assert.equal(retry.a.ctx.state.gapRounds, 2);
+  assert.equal(retry.q.question, 'Phase 5: the check against the phase goals still finds gaps after the extra rounds. What should the build do?');
+  assert.deepEqual(retry.q.options.map((o) => o.label), ['Try again', 'Go on', 'Stop here']);
+  assert.ok(retry.q.details.includes('failed: the keys are rotated'), retry.q.details.join(' | '));
+
+  const own = await run(2, 'pane');
+  assert.equal(own.out, 'done');
+  assert.equal(own.lane.status, 'ready');
+  assert.deepEqual([own.a.ctx.state.steps.verify.accepted, own.a.ctx.state.steps.verify.acceptedBy], [own.q.id, 'pane']);
+
+  // the assistant's Go on signs nothing, as at the close's own card (#12)
+  const agent = await run(2, 'agent');
+  assert.equal(agent.out, 'stopped');
+  assert.equal(agent.lane.status, 'failed');
+  assert.equal(agent.lane.reason, 'phase 5 build stopped at step close: GSD refuses to complete the phase while its verification lists goals not met, and only the owner\'s own Go on accepts them (this one came by the owner\'s assistant, not by the owner)');
+  assert.equal(agent.a.ctx.state.steps.verify.accepted, undefined);
+
+  const stop = await run(3, 'pane');
+  assert.equal(stop.out, 'stopped');
+  assert.equal(stop.lane.reason, 'phase 5 build stopped at step close: the check against the phase goals still finds gaps after the extra rounds');
+});
+
+test('close in a slot: a report the verifier run again leaves with no status still fails the close, with no round and no card (#33)', async (t) => {
+  const a = await staleClose(t, { reports: ['---\nphase: 05-demo\n---\n\n# Verification\n'] });
+  await assert.rejects(runStep(a.ctx, 'close'), /verification missing after taking in the main branch/);
+  assert.deepEqual([a.ctx.state.gapRounds, slicersOf(a.r.f).length, readQuestions(a.p.slot, '5').length], [0, 0, 0]);
+});
+
+// #33, at the end of the UAT step: the report the UAT left stale, run again, finds a goal not met. Its body quotes a test
+// list in a UAT file's shape: the gap round from the report re-tests UAT rows only, never in the report.
+const UAT_GAP = `${gapReport(['the keys are rotated'], 'after UAT')}\n## Tests\n\n### 1. the keys are rotated\nresult: issue\n`;
+async function staleUat(t, { rounds = 0, rows = [[1, 'the greeting shows', 'pass']] } = {}) {
+  const h = {};
+  let reads = 0;
+  // gsd-tools as the rig runs it, but the report reads stale once the UAT is done (the step's second status read)
+  const gsd = (args, { json = true } = {}) => {
+    if (args[0] === 'verification' && ++reads === 2) return { status: 'stale' };
+    const core = gsdCoreDir(h.root);
+    return json ? runGsdJson(core, args, { cwd: h.root }) : gsdText(core, h.root, args);
+  };
+  const r = await closeRig(t, {
+    deps: { gsd, lint: lintOk },
+    script: { verifications: [{ path: `${REL}/05-VERIFICATION.md`, text: UAT_GAP }], plans: GAP_PLAN },
+    setup: (x) => {
+      h.root = x.root;
+      x.write(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
+      x.write(`${REL}/05-UAT.md`, uatFile(rows));
+      x.commit('docs: v and uat');
+    },
+    turbo: { 'uat plan': json({ items: [] }), 'uat owner-request': json({ needsOwner: false, sign: [] }) },
+  });
+  r.ctx.state.gapRounds = rounds;
+  r.ctx.save();
+  return r;
+}
+
+test('uat: the report the UAT made stale, run again, finds a new gap: a gap round from the report, which no re-test rewrites (#33)', async (t) => {
+  const r = await staleUat(t);
+  assert.equal(await runStep(r.ctx, 'uat'), 'gap');
+  assert.equal(r.ctx.state.gapRounds, 1);
+  assert.ok(slicersOf(r.f)[0].stdin.includes(`${REL}/05-VERIFICATION.md`));
+  assert.equal(fs.readFileSync(reportIn(r.root), 'utf8'), UAT_GAP, 'the report as the verifier wrote it');
+  assert.ok(!r.git('log', '--format=%s').split(/\r?\n/).some((s) => s.startsWith('test(phase-5): UAT issues back to pending')));
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+});
+
+test('uat past gap_rounds: a new gap in the report run again after UAT asks the verify card once; a relaunch while it waits answers that card, never the UAT issues\' card (#33)', async (t) => {
+  for (const [option, by, out] of [[1, 'pane', 'gap'], [2, 'pane', 'done'], [2, 'agent', 'stopped']]) {
+    const r = await staleUat(t, { rounds: 1 });
+    const seen = answerBy(t, r.root, option, by);
+    assert.equal(await runStep(r.ctx, 'uat'), out, `${option} ${by}`);
+    assert.equal(readQuestions(r.root, '5').length, 1, `${option} ${by}`);
+    assert.match(seen[0].question, /still finds gaps after the extra rounds/);
+    if (out === 'gap') assert.equal(r.ctx.state.gapRounds, 2);
+    if (out === 'done') assert.deepEqual([r.ctx.state.steps.verify.accepted, r.ctx.state.steps.verify.acceptedBy], [seen[0].id, 'pane']);
+    if (out === 'stopped') assert.match(readLaneStatus(r.root, '5').reason, /^phase 5 build stopped at step uat: GSD refuses to complete the phase while its verification lists goals not met/);
+  }
+
+  // a UAT issue the owner let go on its card (Go on), then the report's card; the run ends while that one waits
+  const r = await staleUat(t, { rounds: 1, rows: [[1, 'the greeting shows', 'issue']] });
+  let cards = 0;
+  r.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:') && ++cards === 2) writeOwnerStop(r.ctx.control);
+  };
+  const issues = answerBy(t, r.root, 2, 'pane');
+  assert.equal(await runStep(r.ctx, 'uat'), 'paused');
+  const [first, second] = readQuestions(r.root, '5');
+  assert.deepEqual([issues[0].id, first.id, second.state], [first.id, first.id, 'open']);
+  assert.match(first.context, /Checks by hand that found a problem: 1\./);
+  r.ctx.release();
+  const again = await openBuild(r.root, '5', { resume: true, deps: { ...r.ctx.deps, checkpoint: () => {} } });
+  t.after(() => again.release());
+  answerBy(t, r.root, 1, 'pane');
+  assert.equal(await runStep(again, 'uat'), 'gap');
+  assert.equal(readQuestions(r.root, '5').length, 2, 'no card asked again');
+  assert.equal(again.state.gapRounds, 2);
+  assert.ok(slicersOf(r.f)[0].stdin.includes(`${REL}/05-VERIFICATION.md`), 'the round of the report\'s card');
+  assert.equal(r.turbo.args().filter((a) => a.join(' ') === 'uat plan 5').length, 1, 'the relaunch went to the waiting card');
+  // review of 0.11.9: the UAT issue the owner let go on predates the round's changes: it goes back to pending for the next
+  // UAT step's re-test (as after a round started from the UAT file), never the same issues' card again on an old result
+  const row = parseUat(fs.readFileSync(path.join(r.root, ...`${REL}/05-UAT.md`.split('/')), 'utf8')).tests.find((x) => x.number === 1);
+  assert.deepEqual([row.result, /^"gap round \d+: was an issue/.test(row.fields.retest ?? '')], ['pending', true], JSON.stringify(row.fields));
+  assert.ok(r.git('log', '--format=%s').split(/\r?\n/).some((s) => /^test\(phase-5\): UAT issues back to pending for the re-test after gap round \d+$/.test(s)));
+  assert.equal(fs.readFileSync(reportIn(r.root), 'utf8'), UAT_GAP, 'the report as the verifier wrote it');
 });
 
 // #12: the verifier found one goal not met and one item for the owner's own eyes; the owner's assistant answered Go on
@@ -692,12 +878,17 @@ test('uat skip and the owner\'s request file: gaps the owner accepted as they ar
   assert.equal(mixed.file, `# Phase 5: goals accepted as open\n\nThe verification gaps were accepted by the owner's assistant, not by the owner: 1 goal(s) stay open in ${REL}/05-VERIFICATION.md. They wait for a step outside the code (a deploy, a check on the running system); tick them off yourself when done:\n- [ ] ${SECOND}\n\n1 goal(s) in ${REL}/05-VERIFICATION.md were accepted as they are by the owner on a gap round's card (ask-1) and written there as GSD's overrides; GSD's report still lists them until a verification run applies the overrides:\n- ${GAP}\n`);
 });
 
-// The close of a slot whose verify step was accepted (record) and whose report lists the gap; gsd-tools says gaps_found.
-async function unsignedClose(t, { by, rounds = 0, script = {} }) {
-  const holder = {};
+// The close of a slot whose verify step was accepted (record) and whose report lists the gap; gsd-tools reads the status
+// of the report on disk (gaps_found). reports: what the verifier writes when it runs again (v0.11.9: after the owner's
+// own acceptance), in turn.
+// holder.stale: status reads that say stale (a relaunch whose merge made the report stale); holder.before(args): called
+// first on every gsd-tools call (a run that ends at a chosen call throws there).
+async function unsignedClose(t, { by, rounds = 0, script = {}, reports = [] }) {
+  const holder = { stale: 0 };
   const gsd = (args) => {
+    holder.before?.(args);
     if (args[0] === 'init') return { phase_name: 'Demo Feature', padded_phase: '05' };
-    if (args[0] === 'verification') return { status: 'gaps_found' };
+    if (args[0] === 'verification') return { status: holder.stale-- > 0 ? 'stale' : statusIn(holder.p.slot) };
     if (args[0] === 'commit' && holder.p.inSlot('status', '--porcelain')) {
       holder.p.commitSlot(String(args[1]));
       return '{"committed":true}';
@@ -705,7 +896,7 @@ async function unsignedClose(t, { by, rounds = 0, script = {} }) {
     return '{"committed":false,"reason":"nothing_to_commit"}';
   };
   // (the gap round's plans: the slice check is not what this test is about)
-  const a = await slotRig(t, { gsd, script, deps: { lint: () => ({ ok: true, problems: [] }) } });
+  const a = await slotRig(t, { gsd, script: { ...script, verifications: reports.map((text) => ({ path: `${REL}/05-VERIFICATION.md`, text })) }, deps: { lint: lintOk } });
   holder.p = a.p;
   a.p.writeSlot(`${REL}/05-VERIFICATION.md`, gapsAndHuman);
   a.p.commitSlot('docs(phase-5): verification');
@@ -714,9 +905,21 @@ async function unsignedClose(t, { by, rounds = 0, script = {} }) {
   a.ctx.state.step = 'close';
   a.ctx.state.gapRounds = rounds;
   a.ctx.save();
-  return a;
+  return { ...a, holder };
 }
-const answerBy = (t, root, option, by, seen = []) => {
+// The run ends (throws) at the first status read after the verifier's report was committed: after the verifier ran
+// again, before its result was recorded.
+const endAfterVerifier = (holder) => {
+  let armed = false;
+  holder.before = (args) => {
+    if (args[0] === 'commit' && args[1] === 'docs(phase-5): verification') armed = true;
+    else if (armed && args[0] === 'verification') {
+      holder.before = null;
+      throw new Error('the run ended here');
+    }
+  };
+};
+const answerBy =(t, root, option, by, seen = []) => {
   every(t, () => {
     const q = readQuestions(root, '5').find((x) => x.state === 'open');
     if (!q) return false;
@@ -755,12 +958,15 @@ test('close: past gap_rounds the owner gets a card that GSD will refuse; only th
   assert.equal(st.status, 'failed');
   assert.match(st.reason, /^phase 5 build stopped at step close: GSD refuses to complete the phase while its verification lists goals not met, and only the owner's own Go on accepts them \(this one came by the owner's assistant, not by the owner\)$/);
 
-  // the owner's own Go on: their acceptance, as at the verify card; the lane is ready
-  const b = await unsignedClose(t, { by: 'agent', rounds: 1 });
+  // the owner's own Go on: their acceptance, as at the verify card; v0.11.9: written into the report as GSD's override,
+  // and the verifier run once more applies it (passed): the lane is ready
+  const b = await unsignedClose(t, { by: 'agent', rounds: 1, reports: [verification('passed')] });
   answerBy(t, b.p.slot, 2, 'pane');
   assert.equal(await runStep(b.ctx, 'close'), 'done');
   assert.equal(readLaneStatus(b.p.root, '5').status, 'ready');
   assert.equal(b.ctx.state.steps.verify.acceptedBy, 'pane');
+  assert.ok(b.p.inSlot('log', '--format=%s').split(/\r?\n/).includes('docs(phase-5): the owner accepts 1 verification gap as it is (ask-1)'));
+  assert.equal(sessionsOf(b.r.f, 'gsd-verifier'), 1);
 
   // Try again: one more gap round
   const c = await unsignedClose(t, { by: 'agent', rounds: 1, script: { plans: { [`${REL}/05-02-PLAN.md`]: compactPlan({ id: '05-02', files: ['src/c.js'], extra: ['gap_closure: true'] }) } } });
@@ -768,12 +974,14 @@ test('close: past gap_rounds the owner gets a card that GSD will refuse; only th
   assert.equal(await runStep(c.ctx, 'close'), 'gap');
   assert.equal(c.ctx.state.gapRounds, 2);
 
-  // the owner's Go on at the verify card, and one an older turbo recorded without its channel: ready, as before
+  // the owner's Go on at the verify card (v0.11.9: once the verifier run again applies it), and one an older turbo
+  // recorded without its channel (as before: no override, no verifier run): ready, with no card
   for (const by of ['session', null]) {
-    const d = await unsignedClose(t, { by, rounds: 1 });
+    const d = await unsignedClose(t, { by, rounds: 1, reports: [verification('passed')] });
     assert.equal(await runStep(d.ctx, 'close'), 'done', String(by));
     assert.equal(readLaneStatus(d.p.root, '5').status, 'ready', String(by));
     assert.deepEqual(readQuestions(d.p.slot, '5'), [], String(by));
+    assert.equal(sessionsOf(d.r.f, 'gsd-verifier'), by ? 1 : 0, String(by));
   }
 });
 
@@ -824,6 +1032,293 @@ test('close in a checkout: gaps the owner\'s assistant accepted never reach phas
   assert.doesNotMatch(asked[0].context, /Не выполнено:/);
   assert.ok(asked[0].details.includes('failed: docs/notes/parity.md is written'), asked[0].details.join(' | '));
   assert.match(fs.readFileSync(path.join(logsDir(ru.root), 'supervisor.log'), 'utf8'), /the halt card's explanation was refused \(.*\); asked with less of it/);
+});
+
+// v0.11.9 (0.11.8's known limitation): the owner's own Go on to gaps GSD's report still lists did not complete the
+// phase, since GSD's phase.complete reads the report's status alone. In a checkout it refused and the relaunched build
+// halted for no progress; in a slot the lane was merged and the completion refused after the merge. The acceptance is now
+// written into the report as GSD's overrides and the verifier runs once more, which applies them.
+const ACCEPTS = 'docs(phase-5): the owner accepts 1 verification gap as it is (ask-1)';
+const UNHONOURED = 'GSD\'s verification still has not passed after your acceptance of its open goals, and GSD would refuse to complete this phase';
+// A checkout whose verify step the owner accepted (the pane) on `report`; GSD's phase.complete as strict as GSD's.
+// reports: what the verifier writes when it runs again; stale: gsd-tools calls the report stale at the close's first look.
+// die: the run ends once the verifier ran again, at the commit of its report ('commit': the report left uncommitted) or at
+// the status read after it ('read')
+async function ownCheckout(t, { reports, report = gapsAndHuman, stale = false, die = null }) {
+  const h = {};
+  const called = [];
+  let reads = 0;
+  let armed = false;
+  const gsd = (args, { json = true } = {}) => {
+    called.push(args.join(' '));
+    if (die && args[0] === 'commit' && args[1] === 'docs(phase-5): verification') {
+      if (die === 'commit') {
+        die = null;
+        throw new Error('the run ended here');
+      }
+      armed = true;
+    } else if (armed && args[0] === 'verification') {
+      armed = false;
+      die = null;
+      throw new Error('the run ended here');
+    }
+    if (stale && args[0] === 'verification' && !reads++) return { status: 'stale' };
+    const core = gsdCoreDir(h.root);
+    return json ? runGsdJson(core, args, { cwd: h.root }) : gsdText(core, h.root, args);
+  };
+  const r = await closeRig(t, {
+    deps: { gsd },
+    script: { verifications: reports.map((text) => ({ path: `${REL}/05-VERIFICATION.md`, text })) },
+    setup: (x) => {
+      h.root = x.root;
+      setStrictComplete(gsdCoreDir(x.root));
+      x.write(`${REL}/05-VERIFICATION.md`, report);
+      x.commit('docs: v');
+    },
+  });
+  setStep(r.ctx.state, 'verify', acceptedBy('pane', report));
+  r.ctx.state.gapRounds = 1;
+  r.ctx.save();
+  return { r, completes: () => called.filter((c) => c.startsWith('query phase.complete')).length };
+}
+const ticked = (root) => /^- \[x\] \*\*Phase 5/m.test(fs.readFileSync(path.join(root, '.planning', 'ROADMAP.md'), 'utf8'));
+
+test('close in a checkout: the owner\'s own Go on is written into the report as GSD\'s override and the verifier runs once more; passed completes the phase, else one card with no Go on and never phase.complete (v0.11.9)', async (t) => {
+  for (const stale of [false, true]) {
+    const ok = await ownCheckout(t, { reports: [verification('passed')], stale });
+    assert.equal(await runStep(ok.r.ctx, 'close'), 'done', `stale ${stale}`);
+    assert.ok(ticked(ok.r.root));
+    assert.equal(readLaneStatus(ok.r.root, '5').status, 'done');
+    const sha = ok.r.git('log', '-1', '--format=%H', '--fixed-strings', `--grep=${ACCEPTS}`).trim();
+    assert.ok(sha, ok.r.git('log', '--format=%s'));
+    assert.match(ok.r.git('show', `${sha}:${REL}/05-VERIFICATION.md`), new RegExp(`\\noverrides:\\n  - must_have: "${GAP}"\\n    reason: "accepted as it is by the owner's Go on at ask-1"\\n    accepted_by: "owner \\(pane, ask-1\\)"\\n    accepted_at: "[^"]+"\\n---\\n`));
+    assert.deepEqual([sessionsOf(ok.r.f, 'gsd-verifier'), ok.completes(), readQuestions(ok.r.root, '5').length], [1, 1, 0], `stale ${stale}`);
+  }
+
+  // the verifier does not apply it: one card, Try again or Stop here; Stop here leaves the phase uncompleted
+  const no = await ownCheckout(t, { reports: [gapsAndHuman] });
+  const seen = answerNext(t, no.r.root, '5', 2);
+  assert.equal(await runStep(no.r.ctx, 'close'), 'stopped');
+  const [q] = seen;
+  assert.equal(q.question, `Phase 5: ${UNHONOURED}. What should the build do?`);
+  assert.deepEqual(q.options.map((o) => o.label), ['Try again', 'Stop here']);
+  assert.equal(q.context, 'Your acceptance was written into its report as GSD\'s overrides and the check ran once more, but it has still not passed. Goals not met: 1. Extra rounds of work so far: 1. Try again runs one more round of work on them; Stop here leaves the phase waiting for you.');
+  assert.ok(q.details.includes(`failed: ${GAP}`), q.details.join(' | '));
+  assert.deepEqual([no.completes(), ticked(no.r.root)], [0, false]);
+  assert.equal(readLaneStatus(no.r.root, '5').reason, `phase 5 build stopped at step close: ${UNHONOURED}`);
+  // the same card in the owner's language passes the questions module's check
+  const ru = haltQuestion('verify', { phase: '5', lang: 'ru', facts: { variant: 'unhonoured', written: true, gaps: [{ status: 'failed', truth: GAP }], rounds: 1 } });
+  assert.deepEqual(ru.options.map((o) => o.label), ['Ещё раз', 'Остановить']);
+  assert.doesNotThrow(() => askOwner(no.r.root, '5', ru, { lang: 'ru', keepRunning: true }));
+  // review of 0.11.9: asked without its explanation (askHalt's last resort) it still offers no Go on
+  assert.deepEqual(haltQuestion('verify', { phase: '5', lang: 'en', facts: null, goOn: false }).options.map((o) => o.label), ['Try again', 'Stop here']);
+
+  // a report whose gaps cannot be read (no gaps list): nothing to write, no verifier run, the card at once
+  const bare = await ownCheckout(t, { reports: [], report: verification('gaps_found') });
+  const asked = answerNext(t, bare.r.root, '5', 2);
+  assert.equal(await runStep(bare.r.ctx, 'close'), 'stopped');
+  assert.match(asked[0].context, /^Your acceptance could not be applied to its report as it is now\. /);
+  assert.deepEqual([sessionsOf(bare.r.f, 'gsd-verifier'), bare.completes()], [0, 0]);
+  assert.ok(!bare.r.git('log', '--format=%s').includes('the owner accepts'));
+});
+
+test('close in a checkout: a re-verification after the owner\'s acceptance that lists a goal the acceptance does not cover asks the one card, and a relaunch or a resume asks it again, never phase.complete (v0.11.9)', async (t) => {
+  const twoGaps = gapsAndHuman.replace('    status: failed\n', '    status: failed\n  - truth: "the keys are rotated"\n    status: failed\n');
+  const more = await ownCheckout(t, { reports: [twoGaps] });
+  more.r.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) writeOwnerStop(more.r.ctx.control);
+  };
+  assert.equal(await runStep(more.r.ctx, 'close'), 'paused');
+  assert.match(readQuestions(more.r.root, '5')[0].question, /still has not passed after your acceptance/);
+  more.r.ctx.release();
+  const again = await openBuild(more.r.root, '5', { resume: true, deps: { ...more.r.ctx.deps, checkpoint: () => {} } });
+  t.after(() => again.release());
+  answerNext(t, more.r.root, '5', 2);
+  assert.equal(await runStep(again, 'close'), 'stopped');
+  assert.deepEqual([readQuestions(more.r.root, '5').length, more.completes(), sessionsOf(more.r.f, 'gsd-verifier')], [1, 0, 1], 'the same card; nothing completed or verified again');
+  // a resume after Stop here asks it afresh
+  answerNext(t, more.r.root, '5', 2);
+  assert.equal(await runStep(again, 'close'), 'stopped');
+  assert.deepEqual([readQuestions(more.r.root, '5').length, more.completes(), ticked(more.r.root)], [2, 0, false]);
+});
+
+test('close in a slot: the owner\'s acceptance the verifier run again does not apply asks one card and never reports ready; a relaunch while it waits writes nothing again and runs no verifier; Try again is a gap round (v0.11.9)', async (t) => {
+  const a = await unsignedClose(t, { by: 'pane', rounds: 1, reports: [gapsAndHuman] });
+  a.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) writeOwnerStop(a.ctx.control);
+  };
+  assert.equal(await runStep(a.ctx, 'close'), 'paused');
+  const [q] = readQuestions(a.p.slot, '5');
+  assert.equal(q.question, `Phase 5: ${UNHONOURED}. What should the build do?`);
+  assert.deepEqual(q.options.map((o) => o.label), ['Try again', 'Stop here']);
+  const accepts = () => a.p.inSlot('log', '--format=%s').split(/\r?\n/).filter((s) => s === ACCEPTS).length;
+  assert.deepEqual([accepts(), sessionsOf(a.r.f, 'gsd-verifier')], [1, 1]);
+  assert.notEqual(readLaneStatus(a.p.root, '5')?.status, 'ready');
+  a.ctx.release();
+  const again = await openBuild(a.p.slot, '5', { resume: true, deps: { ...a.ctx.deps, checkpoint: () => {} } });
+  t.after(() => again.release());
+  answerBy(t, a.p.slot, 2, 'pane');
+  assert.equal(await runStep(again, 'close'), 'stopped');
+  assert.deepEqual([readQuestions(a.p.slot, '5').length, accepts(), sessionsOf(a.r.f, 'gsd-verifier')], [1, 1, 1], 'the same card; nothing written or verified again');
+  assert.deepEqual([readLaneStatus(a.p.root, '5').status, readLaneStatus(a.p.root, '5').reason], ['failed', `phase 5 build stopped at step close: ${UNHONOURED}`]);
+
+  const b = await unsignedClose(t, { by: 'pane', rounds: 1, reports: [gapsAndHuman], script: { plans: GAP_PLAN } });
+  answerBy(t, b.p.slot, 1, 'pane');
+  assert.equal(await runStep(b.ctx, 'close'), 'gap');
+  assert.equal(b.ctx.state.gapRounds, 2);
+  assert.ok(slicersOf(b.r.f)[0].stdin.includes(`${REL}/05-VERIFICATION.md`));
+});
+
+// The first open card that is none of `skip`, answered (option, by the pane).
+const answerOther = (t, root, option, skip, seen = []) => {
+  every(t, () => {
+    const q = readQuestions(root, '5').find((x) => x.state === 'open' && !skip.includes(x.id));
+    if (!q) return false;
+    seen.push(q);
+    answerQuestion({ root, phase: '5', id: q.id, option, by: 'pane', laneRunning: true });
+    return true;
+  });
+  return seen;
+};
+const TWO_GAPS = gapsAndHuman.replace('    status: failed\n', '    status: failed\n  - truth: "the keys are rotated"\n    status: failed\n');
+
+// review of 0.11.9: a card on the verification is bound to the report it was asked on. A relaunch while it waits takes in
+// the main branch again; when that made the report stale, the verifier writes another, maybe with a goal the card never
+// showed. The owner's Go on to the old card was recorded against the new report and accepted that goal unseen.
+test('close in a slot: a relaunch that finds another report withdraws the waiting card and asks again on it; a Go on is never recorded against a goal the card did not show (review of 0.11.9)', async (t) => {
+  const MORE = gapReport(['the keys are rotated', 'the logs are kept'], 'after the second merge');
+  const a = await staleClose(t, { reports: [NEW_GAP, MORE, verification('passed')], rounds: 1 });
+  a.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) writeOwnerStop(a.ctx.control);
+  };
+  assert.equal(await runStep(a.ctx, 'close'), 'paused');
+  const [first] = readQuestions(a.p.slot, '5');
+  assert.ok(!first.details.includes('failed: the logs are kept'), first.details.join(' | '));
+  a.ctx.release();
+  a.holder.stale = 1;
+  const again = await openBuild(a.p.slot, '5', { resume: true, deps: { ...a.ctx.deps, checkpoint: () => {} } });
+  t.after(() => again.release());
+  const seen = answerOther(t, a.p.slot, 2, [first.id]);
+  assert.equal(await runStep(again, 'close'), 'done');
+  assert.ok(seen[0].details.includes('failed: the logs are kept'), seen[0].details.join(' | '));
+  assert.ok(!readQuestions(a.p.slot, '5').some((q) => q.id === first.id), 'the first card is withdrawn');
+  assert.deepEqual([again.state.steps.verify.accepted, again.state.steps.verify.acceptedGaps.map((g) => g.truth)], [seen[0].id, ['the keys are rotated', 'the logs are kept']]);
+  assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
+  assert.match(fs.readFileSync(path.join(logsDir(a.p.slot), 'supervisor.log'), 'utf8'), new RegExp(`card ${first.id} was asked on another verification report: withdrawn`));
+});
+
+// review of 0.11.9: a card on the report asked before 0.11.9 has no digest of its report. It was answered as it was, so
+// a relaunch that took in main and found a report with a new goal recorded the Go on to the old card against that goal.
+// Such a card is asked again once, on the report as it is now.
+const oldCard = (a) => {
+  const q = askOwner(a.p.slot, '5', haltQuestion('verify', { phase: '5', lang: 'en', facts: { gaps: [{ status: 'failed', truth: GAP }], rounds: 1, variant: 'unsigned', by: 'agent' } }), { lang: 'en', keepRunning: true }).question;
+  setStep(a.ctx.state, 'close', { state: 'owner', question: q.id, halt: 'verify' });
+  a.ctx.state.step = 'close';
+  a.ctx.save();
+  return q;
+};
+test('close in a slot: a card on the report asked before 0.11.9 is asked again once on the report as it is now: a new goal is on the new card and the old one is withdrawn; an unchanged report asks it once, not at every relaunch (review of 0.11.9)', async (t) => {
+  const a = await unsignedClose(t, { by: 'agent', rounds: 1, reports: [TWO_GAPS] });
+  const old = oldCard(a);
+  a.holder.stale = 1;
+  const seen = answerOther(t, a.p.slot, 3, [old.id]);
+  assert.equal(await runStep(a.ctx, 'close'), 'stopped');
+  assert.ok(seen[0].details.includes('failed: the keys are rotated'), seen[0].details.join(' | '));
+  assert.ok(!readQuestions(a.p.slot, '5').some((q) => q.id === old.id), 'the old card is withdrawn');
+  assert.equal(a.ctx.state.steps.verify.acceptedBy, 'agent', 'nothing was accepted');
+
+  const b = await unsignedClose(t, { by: 'agent', rounds: 1 });
+  const before = oldCard(b);
+  b.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) writeOwnerStop(b.ctx.control);
+  };
+  assert.equal(await runStep(b.ctx, 'close'), 'paused');
+  const open = readQuestions(b.p.slot, '5').filter((q) => q.state === 'open');
+  assert.deepEqual([open.length, open[0].id !== before.id, readQuestions(b.p.slot, '5').some((q) => q.id === before.id)], [1, true, false]);
+  b.ctx.release();
+  const again = await openBuild(b.p.slot, '5', { resume: true, deps: { ...b.ctx.deps, checkpoint: () => {} } });
+  t.after(() => again.release());
+  answerOther(t, b.p.slot, 3, [before.id]);
+  assert.equal(await runStep(again, 'close'), 'stopped');
+  assert.deepEqual(readQuestions(b.p.slot, '5').map((q) => q.id), [open[0].id], 'asked again once, not at the next relaunch');
+});
+
+// review of 0.11.9: the re-check after the owner's acceptance read human_needed that GSD's predicate does not pass. The
+// card without Go on was asked; Stop here, or a relaunch while it waited, then took in main, ran the full suite and
+// failed with «verification human_needed after taking in the main branch» before reaching that card, every resume again.
+test('close in a slot: a re-check after the owner\'s acceptance that reads human_needed keeps its card as the door across Stop here and a resume; a relaunch that finds another report asks it again on that one (review of 0.11.9)', async (t) => {
+  const AGAIN = verification('human_needed').replace('# Verification', '# Verification (after the second merge)');
+  const a = await unsignedClose(t, { by: 'pane', rounds: 1, reports: [verification('human_needed'), AGAIN] });
+  answerBy(t, a.p.slot, 2, 'pane');
+  assert.equal(await runStep(a.ctx, 'close'), 'stopped');
+  const [first] = readQuestions(a.p.slot, '5');
+  assert.equal(first.question, `Phase 5: ${UNHONOURED}. What should the build do?`);
+  assert.deepEqual(first.options.map((o) => o.label), ['Try again', 'Stop here']);
+  // the resume after Stop here: the same card again, no failed lane and no second verifier pass
+  a.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) writeOwnerStop(a.ctx.control);
+  };
+  assert.equal(await runStep(a.ctx, 'close'), 'paused');
+  const second = readQuestions(a.p.slot, '5').find((q) => q.state === 'open');
+  assert.equal(second.question, first.question);
+  assert.equal(sessionsOf(a.r.f, 'gsd-verifier'), 1);
+  // a relaunch whose merge made the report stale: the verifier writes another one, the waiting card goes, and the card
+  // is asked on that one
+  a.ctx.release();
+  a.holder.stale = 1;
+  const again = await openBuild(a.p.slot, '5', { resume: true, deps: { ...a.ctx.deps, checkpoint: () => {} } });
+  t.after(() => again.release());
+  const seen = answerOther(t, a.p.slot, 2, [second.id]);
+  assert.equal(await runStep(again, 'close'), 'stopped');
+  assert.equal(seen[0].question, first.question);
+  assert.ok(!readQuestions(a.p.slot, '5').some((q) => q.id === second.id), 'the card asked on the earlier report is withdrawn');
+  assert.equal(sessionsOf(a.r.f, 'gsd-verifier'), 2);
+  assert.deepEqual([readLaneStatus(a.p.root, '5').status, readLaneStatus(a.p.root, '5').reason], ['failed', `phase 5 build stopped at step close: ${UNHONOURED}`]);
+});
+
+// review of 0.11.9: the run ended after the verifier ran again on the owner's acceptance and before its result was
+// recorded (a reboot, a supervisor restart). The relaunch read a report the acceptance did not cover, or human_needed,
+// as nothing to honour: a checkout called phase.complete, which GSD refused, at every relaunch, with no card.
+test('close: a run that ends after the verifier ran again on the owner\'s acceptance, before its result was recorded, comes back to the card on the report it left, never phase.complete or ready (review of 0.11.9)', async (t) => {
+  for (const [left, die] of [[TWO_GAPS, 'commit'], [verification('human_needed'), 'read']]) {
+    const c = await ownCheckout(t, { reports: [left], die });
+    await assert.rejects(runStep(c.r.ctx, 'close'), /the run ended here/);
+    c.r.ctx.release();
+    const again = await openBuild(c.r.root, '5', { resume: true, deps: c.r.ctx.deps });
+    t.after(() => again.release());
+    const seen = answerNext(t, c.r.root, '5', 2);
+    assert.equal(await runStep(again, 'close'), 'stopped', die);
+    assert.equal(seen[0].question, `Phase 5: ${UNHONOURED}. What should the build do?`, die);
+    assert.deepEqual([c.completes(), ticked(c.r.root), sessionsOf(c.r.f, 'gsd-verifier')], [0, false, 1], die);
+    assert.equal(fs.readFileSync(reportIn(c.r.root), 'utf8'), left, die);
+    assert.equal(c.r.git('status', '--porcelain', '--', `${REL}/05-VERIFICATION.md`), '', `the report the verifier left is committed (${die})`);
+  }
+  // the run ended while the overrides were being written, and the report now holds a goal the owner never accepted (a
+  // slot's relaunch took in main and the verifier wrote another report): nothing is written for it, no verifier runs
+  // again, and the card is asked on that report
+  const w = await ownCheckout(t, { reports: [], report: TWO_GAPS });
+  setStep(w.r.ctx.state, 'verify', { ...acceptedBy('pane', gapsAndHuman), honouring: 'writing' });
+  w.r.ctx.save();
+  const asked = answerNext(t, w.r.root, '5', 2);
+  assert.equal(await runStep(w.r.ctx, 'close'), 'stopped');
+  assert.equal(asked[0].question, `Phase 5: ${UNHONOURED}. What should the build do?`);
+  // (the card never claims the acceptance was written into this report)
+  assert.match(asked[0].context, /^Your acceptance could not be applied to its report as it is now\. /);
+  assert.ok(!w.r.git('log', '--format=%s').includes('the owner accepts'), w.r.git('log', '--format=%s'));
+  assert.equal(fs.readFileSync(reportIn(w.r.root), 'utf8'), TWO_GAPS);
+  assert.deepEqual([sessionsOf(w.r.f, 'gsd-verifier'), w.completes()], [0, 0]);
+  // a slot, the run ended at the same place: the relaunch takes in main, runs the full suite and comes to the card
+  const s = await unsignedClose(t, { by: 'pane', rounds: 1, reports: [verification('human_needed')] });
+  endAfterVerifier(s.holder);
+  await assert.rejects(runStep(s.ctx, 'close'), /the run ended here/);
+  s.ctx.release();
+  const back = await openBuild(s.p.slot, '5', { resume: true, deps: s.ctx.deps });
+  t.after(() => back.release());
+  const seen = answerBy(t, s.p.slot, 2, 'pane');
+  assert.equal(await runStep(back, 'close'), 'stopped');
+  assert.equal(seen[0].question, `Phase 5: ${UNHONOURED}. What should the build do?`);
+  assert.equal(sessionsOf(s.r.f, 'gsd-verifier'), 1);
+  assert.notEqual(readLaneStatus(s.p.root, '5')?.status, 'ready');
 });
 
 // v0.8.1 (live runs 2026-11-12/13): the lane's own STATE.md writes pushed the file over the project's size test; the

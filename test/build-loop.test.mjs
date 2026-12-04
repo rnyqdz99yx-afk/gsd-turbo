@@ -476,6 +476,36 @@ test('a pause or a stop while the tests are red ends with merges still queued', 
   assert.equal(await runStep(s.ctx, 'build'), 'stopped');
 });
 
+test('#34 (v0.11.9): a slice whose merge the red tests hold is marked built in the state file until its merge', async (t) => {
+  // 05-01 merges a red test that takes two seconds; 05-02's builder is let go at that merge, so it mostly ends while
+  // the test runs: its end is taken (the mark) before the fixer starts, never after the fix round
+  const slow = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('a', async () => {\n  await new Promise((ok) => setTimeout(ok, 2000));\n  assert.equal(require('../src/a.js')(), 2);\n});\n";
+  const go = path.join(tmpDir('go'), 'merged');
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'] }) },
+    slices: { '05-01': { files: { 'src/a.js': 'module.exports = () => 1;\n', 'test/a.test.js': slow } }, '05-02': { files: files('b'), waitFor: go } },
+    script: { fixes: [{ files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: 'fix(05): the red test', result: 'fixed' }] },
+  });
+  r.ctx.deps.checkpoint = (n) => {
+    if (n === 'merged:05-01') fs.writeFileSync(go, '');
+  };
+  const onDisk = () => loadBuildState(r.ctx.runDir, '5');
+  let held = null;
+  const run = r.ctx.deps.runSession;
+  r.ctx.deps.runSession = (o) => {
+    if (o.role === 'fixer' && !held) held = { red: onDisk().red, slice: onDisk().slices['05-02'] };
+    return run(o);
+  };
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(fs.existsSync(`${go}.capped`), false, '05-02 was let go at the merge of 05-01');
+  assert.equal(held?.red?.after, '05-01', 'the fixer ran for the red after 05-01');
+  const s = held.slice;
+  assert.deepEqual([s.state, s.pid], ['running', null], JSON.stringify(s));
+  assert.ok(Date.parse(s.built) >= Date.parse(s.sessions.at(-1).at), JSON.stringify(s));
+  const after = onDisk().slices['05-02'];
+  assert.deepEqual([after.state, after.tests, after.built], ['merged', 'green', null]);
+});
+
 test('a slice built again gets the answer it took before in its prompt', async (t) => {
   const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a') } } });
   const q = askOwner(r.root, '5', { question: 'Which greeting should the bot use?', context: '', options: [{ label: 'Formal', description: 'Hello, Ann' }, { label: 'Casual', description: 'Hi, Ann' }], recommended: 1 }, { keepRunning: true }).question;

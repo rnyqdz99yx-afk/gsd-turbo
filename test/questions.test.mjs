@@ -579,6 +579,23 @@ test('review 1 (MAJOR 1): dropLaneQuestions removes the lane questions not yet d
   assert.deepEqual(dropLaneQuestions(root, '32'), []);
 });
 
+// review of 0.11.9: a lane card withdrawn unanswered (dropLaneQuestions: the build's card on another report, a step's card
+// of another session, a phase's restart) freed its id and the next card got it, so a late answer to the old card (a
+// messenger button, turbo-run answer) landed on the new one. An id is handed out once in a phase.
+test('askOwner never hands out an id twice in a phase: a card withdrawn unanswered keeps its id, and an answer to it is refused (review of 0.11.9)', () => {
+  const root = tmpDir('askonce');
+  writePhase(root, '32-auth', { '32-09-PLAN.md': DECISION_PLAN });
+  const first = askOwner(root, '32', { action: 'Plug the phone in.' }, { lang: 'en', keepRunning: true }).question;
+  assert.equal(first.id, 'ask-1');
+  assert.deepEqual(dropLaneQuestions(root, '32', { ids: [first.id] }), ['ask-1']);
+  const next = askOwner(root, '32', { action: 'Plug the tablet in.' }, { lang: 'en', keepRunning: true }).question;
+  assert.equal(next.id, 'ask-2');
+  assert.throws(() => answerQuestion({ root, phase: '32', id: 'ask-1', option: 1, by: 'pane', laneRunning: true }), /no question ask-1/);
+  assert.equal(readQuestions(root, '32').find((q) => q.id === 'ask-2').state, 'open');
+  // the questions file reads as before: the same list, nothing added to it
+  assert.deepEqual(JSON.parse(fs.readFileSync(questionsFile(root, '32'), 'utf8')).map((q) => q.id), ['ask-2']);
+});
+
 test('review 2: «and/or», «on/off», «yes/no», «read/write», CI/CD, dates and URLs are plain; real paths are refused', () => {
   const base = { phase: '32', id: 'ask-1', question: RU_Q, options: RU_OPTS, recommended: 1, lang: 'ru' };
   for (const t of ['и and/or', 'режим on/off', 'ответ yes/no', 'права read/write', 'CI/CD', '13/10/2026', 'страница https://example.com/login', 'адрес http://localhost:3000/a/b.js']) {

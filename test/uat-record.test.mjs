@@ -380,6 +380,7 @@ test('#31: a fix-or-accept decision about review findings, the label in the name
     `### 1. ${REAL_NAME}\nexpected: ${REAL_EXPECTED}`,
     '### 1. Owner decision on the open review warnings (WR-01, WR-02)\nexpected: Either a fix or an explicit acceptance: WR-01 (a retry loop that never ends), WR-02 (a stale cache entry)',
     FIX_ROW,
+    '### 1. Owner decision on the open review warnings WR-01, WR-02 and WR-03\nexpected: fix them or accept them',
   ];
   for (const row of rows) {
     assert.equal(planOf(fixRowUat(row)).class, 'D', `no retest line: ${row}`);
@@ -394,6 +395,12 @@ test('#31: a fix-or-accept decision about review findings, the label in the name
     '### 1. Решение владельца по тарифу\nexpected: Либо фикс, либо явное принятие предупреждений ревью WR-01',
     '### 1. Owner decision on the release date\nexpected: fix it or accept it',
     `### 1. ${REAL_NAME}\nexpected: ${REAL_EXPECTED}, и подписать акт`,
+    // review of 0.11.8: an approval in a clause with no rule hit, or beside the choice itself
+    '### 1. Owner decision on review warnings WR-01\nexpected: Fix or accept them; confirm the pricing with the owner',
+    '### 1. Owner decision on review warnings WR-01\nexpected: Fix them or accept them. Approve the new refund policy wording before the release.',
+    '### 1. Owner decision on review warnings WR-01\nexpected: Fix WR-01 or accept it, plus approval of the new pricing tiers',
+    '### 1. Решение владельца по предупреждениям ревью WR-01\nexpected: Исправить или принять, плюс утвердить новый тариф',
+    '### 1. Решение владельца по предупреждениям ревью WR-01\nexpected: Исправить или принять; согласовать с юристом текст оферты',
   ]) {
     const back = retested(row);
     assert.match(back, /\nretest: "gap round 1: /, row);

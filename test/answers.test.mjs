@@ -10,6 +10,9 @@ import { askOwner, answersRel, classifyQuestions, readAnswers, readQuestions, re
 import {
   AnswerRefused, QuestionChanged, TEXT_MAX, answerQuestion, applyStandingRule, deliveries, deliveryMessage, deployReady, describeAnswer, laneDeliveryMessage, preAnswerText, secretRule,
 } from '../lib/answers.mjs';
+import { haltQuestion } from '../lib/build.mjs';
+import { relaxCard } from '../lib/annotate.mjs';
+import { readParked } from '../lib/park.mjs';
 
 const NOW = new Date('2026-01-01T10:00:00.000Z');
 function project({ git = false } = {}) {
@@ -35,7 +38,7 @@ test('the first answer wins: the record goes to the answers file and the questio
   assert.deepEqual([q.state, q.answer.label, q.answer.by], ['answered', 'Clerk', 'telegram']);
   const again = ask(root, { id: '32-09-t2', option: 2, by: 'session' });
   assert.equal(again.status, 'already');
-  assert.equal(describeAnswer(again.record), `Clerk, telegram, ${NOW.toISOString()}`);
+  assert.equal(describeAnswer(again.record), `Clerk (condition: the checkpoint offers the options the plan lists), telegram, ${NOW.toISOString()}`);
   assert.equal(readAnswers(root, '32').length, 1);
 });
 
@@ -330,4 +333,87 @@ test('pre-answers the owner\'s assistant gave are not headed as the owner\'s; th
   const own = pre('pane');
   assert.match(own, /^Owner pre-answers for plan 33-11 \(data from the owner for these checkpoints only/);
   assert.doesNotMatch(own, /owner ruling/);
+});
+
+// review 2 of 0.11.10: a condition given with an option (turbo-run answer --option <k> --text <condition>) was recorded
+// on every card, and on a card whose answer is acted on by its option alone it went nowhere: «accept, but not row 2» on
+// a sign-off card signed both rows in the owner's name. It is refused there, by the owner and by the assistant alike,
+// and nothing is recorded; it is taken only where whoever acts on the answer gets it.
+const COND = 'but not row 2, the camera is broken';
+const nothingRecorded = (root, phase, id) => {
+  assert.deepEqual(readAnswers(root, phase).filter((a) => a.id === id), [], id);
+  assert.equal(readQuestions(root, phase).find((q) => q.id === id).state, 'open', id);
+};
+
+test('review 2 of 0.11.10: an option with a condition is refused on every card acted on by its option alone, from the owner and the assistant; nothing is recorded', () => {
+  const root = project();
+  const held = (input, phase = '32') => askOwner(root, phase, input, { lang: 'en', now: NOW, keepRunning: true }).question;
+  const by = (who, id, option, phase = '32') => () => answerQuestion({ root, phase, id, option, by: who, condition: COND, now: NOW, laneRunning: true });
+  // turbo's own halt cards: the build reads the option alone (haltChoice)
+  for (const kind of ['red', 'scope']) {
+    const halt = held(haltQuestion(kind, { phase: '32', lang: 'en' }));
+    for (const who of ['session', 'agent']) {
+      for (const k of halt.options.keys()) refused(by(who, halt.id, k + 1), new RegExp(`^question ${halt.id} is acted on by its option alone \\(one of turbo's own cards, or a card asked before turbo delivered conditions\\), so a condition given with it would be lost; nothing was recorded\\. Answer with option ${k + 1} alone`));
+    }
+    nothingRecorded(root, '32', halt.id);
+  }
+  // the lane markup card (lib/annotate.mjs reads option 1 or 2 alone)
+  const markup = askOwner(root, 'annotate', { ...relaxCard([{ phase: '5', drop: ['4'], kind: 'prose' }]), recommended: 1, autoOk: true }, { lang: 'en', now: NOW }).question;
+  for (const who of ['session', 'agent']) refused(by(who, markup.id, 1, 'annotate'), /is acted on by its option alone/);
+  nothingRecorded(root, 'annotate', markup.id);
+  // a sign-off card: every option acts on all of its rows as the card shows them (uat sign, defer, fix)
+  const sign = held({ question: 'Do these items pass?', sign: [1, 2], signText: ['the page loads', 'the camera works'], signDefer: true, signFix: true });
+  refused(by('session', sign.id, 1), new RegExp(`^question ${sign.id} is a sign-off card: each of its options acts on all of its rows as the card shows them \\(Accept signs every one of them in the owner's name\\), and nothing reads a condition given with an option, so it would be lost; nothing was recorded\\. Answer with option 1 alone, or, when it does not hold for every row, choose another option: 2 \\(«Not now»\\), 3 \\(«Defer»\\), 4 \\(«Fix»\\)$`));
+  for (const k of [2, 3, 4]) {
+    refused(by('session', sign.id, k), /is a sign-off card/);
+    refused(by('agent', sign.id, k), /is a sign-off card/);
+  }
+  // (the assistant's Accept is refused first as the owner's own signature)
+  refused(by('agent', sign.id, 1), /accepting these items is the owner's own signature/);
+  nothingRecorded(root, '32', sign.id);
+  // an option that accepts verification gaps: written into the report in the owner's name as they are (acceptGaps)
+  const gaps = held({ question: 'One goal is not met. Accept it as it is?', options: [{ label: 'Fix it', description: 'One more round of fixes.' }, { label: 'Accept it', description: 'The goal stays open.', accepts: true }], recommended: 1, askedBy: 'session' });
+  refused(by('session', gaps.id, 2), new RegExp(`^question ${gaps.id}: option 2 \\(«Accept it»\\) accepts the verification gaps as they are, written into the verification report in the owner's name, and nothing reads a condition given with it, so it would be lost; nothing was recorded\\. Answer with option 2 alone, or, when the gaps are not acceptable as they are, choose another option: 1 \\(«Fix it»\\)$`));
+  refused(by('agent', gaps.id, 2), /accepting these gaps as they are is the owner's own decision/);
+  nothingRecorded(root, '32', gaps.id);
+  // a checkpoint's preference to be asked at the stop (nothing is delivered now) and its park option (no answer at all)
+  refused(by('session', '32-10-t3', 2), /^question 32-10-t3: option 2 \(«Stop and show me»\) only asks for the question again when the phase reaches it, and keeps no condition, so it would be lost; nothing was recorded\. Choose option 2 alone and give the condition when the question comes back, or answer now with another option: 1 \(«Accept if the checks pass»\)$/);
+  refused(by('agent', '32-10-t3', 2), /only asks for the question again/);
+  refused(by('session', '32-11-t2', 1), /^question 32-11-t2: option 1 \(«I will do it when the phase asks»\) only asks for the question again when the phase reaches it, and keeps no condition, so it would be lost; nothing was recorded\. Choose option 1 alone and give the condition when the question comes back$/);
+  stopQuestion(root, '32', '32-11-t2', { agentId: AG });
+  const park = readQuestions(root, '32').find((q) => q.id === '32-11-t2').options.findIndex((o) => o.park) + 1;
+  refused(by('session', '32-11-t2', park), new RegExp(`^question 32-11-t2: option ${park} \\(«[^»]+»\\) parks the phase and records no answer, so a condition given with it would be lost; nothing was recorded\\. Park with option ${park} alone \\(the question stays open for your answer\\), or answer with another option`));
+  for (const id of ['32-10-t3', '32-11-t2']) nothingRecorded(root, '32', id);
+  assert.deepEqual(readParked(root), {}, 'nothing parked');
+});
+
+test('review 2 of 0.11.10: an option with a condition is taken where whoever acts on the answer gets it: a checkpoint (ahead and at the stop), a session\'s own question', () => {
+  const root = project();
+  // a checkpoint answered ahead: the executor's pre-answer (the card's own condition joined)
+  assert.equal(ask(root, { id: '32-09-t2', option: 1, by: 'agent', condition: 'keep the old sign-in working' }).status, 'recorded');
+  assert.match(preAnswerText(root, '32', '32-09'), /the answer by the owner's assistant, not by the owner is: clerk \(Clerk\)\. It holds only if the checkpoint offers the options the plan lists; and keep the old sign-in working; when that is not so/);
+  // a checkpoint at its stop: the waiting agent's message
+  stopQuestion(root, '32', '32-10-t3', { agentId: AG });
+  assert.equal(ask(root, { id: '32-10-t3', option: 1, by: 'session', condition: 'the backup ran first' }).status, 'recorded');
+  assert.match(deliveries(root, '32').find((d) => d.id === '32-10-t3').message, /: approved\. It holds only if the backup ran first; if that is not so, return the checkpoint again/);
+  // a question a session asked itself (turbo-run ask, a build session's OWNER QUESTION): the session that asked it
+  for (const [who, whose] of [['session', "the owner's"], ['agent', "the assistant's"]]) {
+    const q = askOwner(root, '32', { question: 'The fix needs a shared helper. May I change it?', options: [{ label: 'Yes', description: 'Change the helper.' }, { label: 'No', description: 'Leave it red.' }], recommended: 1, askedBy: 'session' }, { lang: 'en', now: NOW }).question;
+    assert.equal(q.askedBy, 'session');
+    assert.equal(ask(root, { id: q.id, option: 1, by: who, condition: 'keep its name' }).status, 'recorded', who);
+    assert.match(deliveries(root, '32').find((d) => d.id === q.id).message, new RegExp(`: option 1, Yes — Change the helper\\. With it, ${whose} condition: keep its name\\.`), who);
+  }
+});
+
+test('review 2 of 0.11.10: the line an answer is confirmed with shows its condition, before the channel and the time', () => {
+  const root = project();
+  const q = askOwner(root, '32', { question: 'Go on?', options: [{ label: 'Yes', description: 'Go on.' }, { label: 'No', description: 'Wait.' }], recommended: 1, askedBy: 'session' }, { lang: 'en', now: NOW }).question;
+  const r = ask(root, { id: q.id, option: 1, by: 'session', condition: 'after the backup\nran' });
+  assert.equal(describeAnswer(r.record), `Yes (condition: after the backup ran), session, ${NOW.toISOString()}`);
+  assert.equal(describeAnswer(ask(root, { id: q.id, option: 2, by: 'pane' }).record), `Yes (condition: after the backup ran), session, ${NOW.toISOString()}`, 'the repeat names it too');
+  // a checkpoint answered ahead carries the card's own condition, which the line names as well
+  assert.equal(describeAnswer(ask(root, { id: '32-09-t2', option: 1, by: 'telegram' }).record), `Clerk (condition: the checkpoint offers the options the plan lists), telegram, ${NOW.toISOString()}`);
+  // no condition: the line as before
+  const other = askOwner(root, '32', { question: 'Go on now?', options: [{ label: 'Yes', description: 'Go on.' }, { label: 'No', description: 'Wait.' }], recommended: 1, askedBy: 'session' }, { lang: 'en', now: NOW }).question;
+  assert.equal(describeAnswer(ask(root, { id: other.id, option: 2, by: 'pane' }).record), `No, pane, ${NOW.toISOString()}`);
 });

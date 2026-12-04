@@ -12,6 +12,7 @@ import { answerQuestion } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 import { preflightWords } from '../lib/lane-env.mjs';
 import { writeOwnerStop } from '../lib/autostart.mjs';
+import { resolveBash } from '../lib/which.mjs';
 
 // #26: a test run lanes.preflight stopped (the services the tests need are down) is a fault of this machine on the
 // build path: no fixer, and the card names the machine, never red tests.
@@ -23,22 +24,40 @@ const WHY = { step: 'check', code: 1, seconds: 1, once: false };
 const LINE = `[turbo-test] ${preflightWords('en', WHY, { log: '/w/app/.planning/turbo/logs/preflight.log' })}`;
 
 // Answers the next open cards of phase 5 with these options in turn (1: Try again, 2: Stop here) and keeps them;
-// before(i) runs before the i-th answer.
+// before(i) runs before the i-th answer. Review 2 of 0.11.10 (a child hung 43 minutes on a loaded machine: a readiness
+// check that outran its budget asked a card more, and the build waits for an owner by design): a card past the list is
+// closed with its last option, Stop here, and kept out of seen, so the step returns and the test fails on what it checks.
 function answerNext(t, root, options, seen = [], before = () => {}) {
   const list = [options].flat();
+  const extra = [];
   const timer = setInterval(() => {
     try {
-      const q = readQuestions(root, '5').find((x) => x.state === 'open' && !seen.some((y) => y.id === x.id));
+      const q = readQuestions(root, '5').find((x) => x.state === 'open' && ![...seen, ...extra].some((y) => y.id === x.id));
       if (!q) return;
-      before(seen.length);
-      seen.push(q);
-      answerQuestion({ root, phase: '5', id: q.id, option: list[seen.length - 1], by: 'pane', laneRunning: true });
-      if (seen.length === list.length) clearInterval(timer);
+      if (seen.length < list.length) {
+        before(seen.length);
+        answerQuestion({ root, phase: '5', id: q.id, option: list[seen.length], by: 'pane', laneRunning: true });
+        seen.push(q);
+      } else {
+        answerQuestion({ root, phase: '5', id: q.id, option: q.options.length, by: 'pane', laneRunning: true });
+        extra.push(q);
+      }
     } catch { /* again */ }
   }, 15);
   t.after(() => clearInterval(timer));
   return seen;
 }
+// Review 2 of 0.11.10: a time limit for every test of this file; the readiness check's budget is 10 s, not 1 s (no test
+// here is about the budget, and a loaded machine starts bash slower than 1 s), and a failed check waits that budget out
+// (a try every 3 s), so a test that meets the check a few times takes up to a minute.
+const LIMIT = { timeout: 5 * 60 * 1000 };
+const BUDGET = 10;
+// After each test the owner's stop ends a build still waiting (a time limit fails the test but leaves the build's wait
+// running, and the file's process with it), then the runner is freed.
+const end = (ctx) => {
+  writeOwnerStop(ctx.control);
+  ctx.release();
+};
 const MACHINE_STOP = 'phase 5 build stopped at step %s: this machine is not ready for the tests: the services they need are not running, so the test run says nothing about the code';
 const MACHINE_Q = {
   en: 'Phase 5: this machine is not ready for the tests: the services they need are not running, so the test run says nothing about the code. What should the build do?',
@@ -51,7 +70,7 @@ const MACHINE_CONTEXT = {
 const fixers = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
 
 // (review of 0.11.7: true whether the preflight stopped the run before any test or after a red run)
-test('the machine card: the services are down, the run says nothing about the code; plain words in both languages', () => {
+test('the machine card: the services are down, the run says nothing about the code; plain words in both languages', LIMIT, () => {
   const env = envSign(`[turbo-test] full: no previous full green run\n${LINE}\n`);
   assert.equal(env.en, 'the services the tests need were not running, so the tests could not pass');
   for (const lang of ['en', 'ru']) {
@@ -66,13 +85,13 @@ test('the machine card: the services are down, the run says nothing about the co
 
 // review of 0.11.7: the tests ran and named red tests, then the readiness check failed (exit 75): the card said «no test
 // could run» beside «Red tests now: 2» and their list. The machine card lists no red test, in either language.
-test('a full run red while the services went down (exit 75 after named red tests): the machine card lists no red test, in both languages', async (t) => {
+test('a full run red while the services went down (exit 75 after named red tests): the machine card lists no red test, in both languages', LIMIT, async (t) => {
   for (const lang of ['en', 'ru']) {
     const during = `[turbo-test] ${preflightWords(lang, { ...WHY, once: true }, { where: 'during', log: '/w/app/.planning/turbo/logs/preflight.log' })}`;
     const turbo = async () => ({ code: 75, out: `[turbo-test] full: TURBO_FULL=1\n✖ the cache is warm (3ms)\n✖ the queue drains (5ms)\nℹ fail 2\n${during}\n` });
     const r = await buildRig({ project: { config: { lang } }, deps: { turbo } });
     const ctx = await openBuild(r.root, '5', { deps: r.deps });
-    t.after(() => ctx.release());
+    t.after(() => end(ctx));
     ctx.state.base = r.git('rev-parse', 'HEAD');
     ctx.save();
     const seen = answerNext(t, r.root, 2);
@@ -84,7 +103,7 @@ test('a full run red while the services went down (exit 75 after named red tests
   }
 });
 
-test('the full test run stopped by the preflight: no fixer, the card names the machine', async (t) => {
+test('the full test run stopped by the preflight: no fixer, the card names the machine', LIMIT, async (t) => {
   const calls = [];
   const turbo = async (args) => {
     calls.push(args);
@@ -92,7 +111,7 @@ test('the full test run stopped by the preflight: no fixer, the card names the m
   };
   const r = await buildRig({ deps: { turbo } });
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
-  t.after(() => ctx.release());
+  t.after(() => end(ctx));
   ctx.state.base = r.git('rev-parse', 'HEAD');
   ctx.save();
   const seen = answerNext(t, r.root, 2);
@@ -107,11 +126,11 @@ test('the full test run stopped by the preflight: no fixer, the card names the m
 
 // review of 0.11.7: a project's own test output may hold the preflight's line (turbo's own tests do): with an exit code
 // other than PREFLIGHT_FAILED the run is an ordinary red, its fixer and its card as any red's
-test('a red full run (exit 1) whose output quotes the preflight\'s line is an ordinary red: a fixer, the red card', async (t) => {
+test('a red full run (exit 1) whose output quotes the preflight\'s line is an ordinary red: a fixer, the red card', LIMIT, async (t) => {
   const turbo = async () => ({ code: 1, out: `[turbo-test] full: TURBO_FULL=1\n✖ the stop line is printed (2ms)\n${LINE}\nℹ fail 1\n` });
   const r = await buildRig({ deps: { turbo } });
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
-  t.after(() => ctx.release());
+  t.after(() => end(ctx));
   ctx.state.base = r.git('rev-parse', 'HEAD');
   ctx.save();
   const seen = answerNext(t, r.root, 2);
@@ -122,18 +141,29 @@ test('a red full run (exit 1) whose output quotes the preflight\'s line is an or
   assert.equal(readLaneStatus(r.root, '5').reason, 'phase 5 build stopped at step tests: the tests stay red after one fix');
 });
 
-const hasBash = () => { try { execFileSync('bash', ['-c', 'exit 0'], { stdio: 'ignore', windowsHide: true }); return true; } catch { return false; } };
+// review 2 of 0.11.10: the bash the product runs the check with (resolveBash: on Windows Git Bash, never WSL's launcher,
+// whose start can hang), asked once, with a time limit
+const hasBash = (() => {
+  const { bash } = resolveBash();
+  if (!bash) return false;
+  try {
+    execFileSync(bash, ['-c', 'exit 0'], { stdio: 'ignore', windowsHide: true, timeout: 30000 });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 const spec = (name, expect) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('${name}', () => assert.equal(require('../src/${name}.js')(), ${expect}));\n`;
 
-test('a merge whose test run the preflight stops: no fixer, the retest runs the preflight again, then the machine card', { skip: !hasBash() && 'bash not available' }, async (t) => {
+test('a merge whose test run the preflight stops: no fixer, the retest runs the preflight again, then the machine card', { ...LIMIT, skip: !hasBash && 'bash not available' }, async (t) => {
   const r = await buildRig({
-    project: { config: { lanes: { preflight: { check: 'exit 1', timeout_seconds: 1 } } } },
+    project: { config: { lanes: { preflight: { check: 'exit 1', timeout_seconds: BUDGET } } } },
     script: { slices: { '05-01': { files: { 'src/a.js': 'module.exports = () => 1;\n', 'test/a.test.js': spec('a', 1) } } } },
   });
   r.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js', 'test/a.test.js'] }));
   r.commit('docs: plans');
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
-  t.after(() => ctx.release());
+  t.after(() => end(ctx));
   ctx.state.base = r.git('rev-parse', 'HEAD');
   adoptRound(ctx, { round: 0 });
   const seen = answerNext(t, r.root, 2);
@@ -152,7 +182,7 @@ test('a merge whose test run the preflight stops: no fixer, the retest runs the 
 async function oneSlice(t, check, { red = false, config = {}, deps = {} } = {}) {
   const r = await buildRig({
     deps,
-    project: { config: { lanes: { preflight: { check, timeout_seconds: 1 } }, ...config } },
+    project: { config: { lanes: { preflight: { check, timeout_seconds: BUDGET } }, ...config } },
     script: {
       slices: { '05-01': { files: { 'src/a.js': 'module.exports = () => 1;\n', 'test/a.test.js': spec('a', red ? 2 : 1) } } },
       fixes: [{ files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: 'fix(05): the red test', result: 'fixed' }],
@@ -161,13 +191,13 @@ async function oneSlice(t, check, { red = false, config = {}, deps = {} } = {}) 
   r.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js', 'test/a.test.js'] }));
   r.commit('docs: plans');
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
-  t.after(() => ctx.release());
+  t.after(() => end(ctx));
   ctx.state.base = r.git('rev-parse', 'HEAD');
   adoptRound(ctx, { round: 0 });
   return { r, ctx };
 }
 
-test('Try again at the machine card once the services run: a real red then is worked on as any red (one fixer)', { skip: !hasBash() && 'bash not available' }, async (t) => {
+test('Try again at the machine card once the services run: a real red then is worked on as any red (one fixer)', { ...LIMIT, skip: !hasBash && 'bash not available' }, async (t) => {
   const flag = path.join(tmpDir('services'), 'up').replace(/\\/g, '/');
   const { r, ctx } = await oneSlice(t, `test -f "${flag}"`, { red: true });
   const seen = answerNext(t, r.root, [1], [], () => fs.writeFileSync(flag, 'up'));
@@ -178,7 +208,7 @@ test('Try again at the machine card once the services run: a real red then is wo
   assert.ok(r.lines.some((l) => /the tests ran again after the machine stop and are red/.test(l)), r.lines.join('\n'));
 });
 
-test('the retest after the review fixes stopped by the preflight: Try again tests again, never the fixer again', { skip: !hasBash() && 'bash not available' }, async (t) => {
+test('the retest after the review fixes stopped by the preflight: Try again tests again, never the fixer again', { ...LIMIT, skip: !hasBash && 'bash not available' }, async (t) => {
   // lean off: inside a lean phase's window a full retest is a skip (lib/test-changed.mjs applyLean)
   const { r, ctx } = await oneSlice(t, 'exit 1', { config: { lean: { enabled: false } } });
   setStep(ctx.state, 'review', { phase: 'retest', since: r.git('rev-parse', 'HEAD'), findings: [], fixerResult: '' });
@@ -194,7 +224,7 @@ test('the retest after the review fixes stopped by the preflight: Try again test
 // review of 0.11.7: the phase base's run stopped by the preflight twice (both red as a whole, no test named) read as «the
 // same red twice» and was kept unknown for the whole phase: no red test was ever excused as a base red again. Such a
 // base is a fault of the machine, taken again at the next red run.
-test('a phase base the preflight stops twice keeps no list and is taken again at the next red run', async (t) => {
+test('a phase base the preflight stops twice keeps no list and is taken again at the next red run', LIMIT, async (t) => {
   const stopLog = path.join(tmpDir('base-stop'), 'tests-base.log');
   fs.writeFileSync(stopLog, `[turbo-test] full: TURBO_FULL=1\n${LINE}\n`);
   let calls = 0;
@@ -207,7 +237,7 @@ test('a phase base the preflight stops twice keeps no list and is taken again at
   r.write('test/old.test.js', "const test = require('node:test');\nconst assert = require('node:assert');\ntest('old is red', () => assert.equal(1, 2));\n");
   r.commit('test: a red test');
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
-  t.after(() => ctx.release());
+  t.after(() => end(ctx));
   ctx.state.base = r.git('rev-parse', 'HEAD');
   setStep(ctx.state, 'review', { phase: 'retest', since: r.git('rev-parse', 'HEAD'), findings: [], fixerResult: '' });
   ctx.save();
@@ -223,10 +253,10 @@ test('a phase base the preflight stops twice keeps no list and is taken again at
 
 // review of 0.11.7: a build that goes on after a stop while the machine card of the retest after the review fixes was
 // open takes that card's answer first; its Stop here named the red tests («stay red after one fix») in the lane status
-test('Stop here on the machine card a resumed build waits for: the lane status names the machine', async (t) => {
+test('Stop here on the machine card a resumed build waits for: the lane status names the machine', LIMIT, async (t) => {
   const r = await buildRig({});
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
-  t.after(() => ctx.release());
+  t.after(() => end(ctx));
   ctx.state.base = r.git('rev-parse', 'HEAD');
   const card = askOwner(r.root, '5', haltQuestion('red', { phase: '5', lang: 'en', facts: { variant: 'machine', whole: false, now: [], line: LINE, step: 'review' } }), { lang: 'en', keepRunning: true }).question;
   setStep(ctx.state, 'review', { state: 'owner', halt: 'red', question: card.id, machineStop: true, phase: 'retest', since: r.git('rev-parse', 'HEAD'), findings: [], fixerResult: '' });
@@ -239,7 +269,7 @@ test('Stop here on the machine card a resumed build waits for: the lane status n
 
 // review of 0.11.7: the retest ran and named its red test, and the services went down during it (the readiness check
 // after the red run failed, exit 75): the machine card, with no red test on it
-test('the retest after the review fixes red while the services went down: the machine card lists no red test', { skip: !hasBash() && 'bash not available' }, async (t) => {
+test('the retest after the review fixes red while the services went down: the machine card lists no red test', { ...LIMIT, skip: !hasBash && 'bash not available' }, async (t) => {
   const flag = path.join(tmpDir('services'), 'up').replace(/\\/g, '/');
   const { r, ctx } = await oneSlice(t, `test -f "${flag}"`, { config: { lean: { enabled: false } } });
   r.write('test/down.test.js', `const test = require('node:test');\nconst fs = require('node:fs');\ntest('the service answers', () => {\n  fs.rmSync(${JSON.stringify(flag)}, { force: true });\n  throw new Error('the service went away');\n});\n`);
@@ -262,7 +292,8 @@ test('the retest after the review fixes red while the services went down: the ma
 // review of 0.11.7: the services went down between a red run and the run of its red tests alone (passAlone), which the
 // preflight stopped: «could not run again alone», then a fixer or the red card, on a machine that broke. That run alone
 // stands for the red now: no fixer, the machine card, whose Try again tests again.
-// A readiness check that passes its first k runs, then fails (a failing check before a run is tried twice in 1 s).
+// A readiness check that passes its first k runs, then fails (a failing check before a run is tried again every 3 s
+// until its budget is out).
 const passesFirst = (k) => {
   const count = path.join(tmpDir('checks'), 'count').replace(/\\/g, '/');
   return `n=$(cat "${count}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "${count}"; test $n -le ${k}`;
@@ -270,7 +301,7 @@ const passesFirst = (k) => {
 const greenBase = { baseTests: async () => ({ green: true, code: 0, tests: [], whole: null, log: null }) };
 const OLD_RED = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('old is red', () => assert.equal(1, 2));\n";
 
-test('the retest after the review fixes whose run alone the preflight stops: no fixer, the machine card', { skip: !hasBash() && 'bash not available' }, async (t) => {
+test('the retest after the review fixes whose run alone the preflight stops: no fixer, the machine card', { ...LIMIT, skip: !hasBash && 'bash not available' }, async (t) => {
   // the retest: the check before it and after its red pass; its red test's run alone: the check fails
   const { r, ctx } = await oneSlice(t, passesFirst(2), { config: { lean: { enabled: false } }, deps: greenBase });
   r.write('test/old.test.js', OLD_RED);
@@ -285,13 +316,13 @@ test('the retest after the review fixes whose run alone the preflight stops: no 
   assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'review'));
 });
 
-test('the full run whose red test\'s run alone the preflight stops: no fixer, the machine card', { skip: !hasBash() && 'bash not available' }, async (t) => {
+test('the full run whose red test\'s run alone the preflight stops: no fixer, the machine card', { ...LIMIT, skip: !hasBash && 'bash not available' }, async (t) => {
   const turbo = async () => ({ code: 1, out: '[turbo-test] full: TURBO_FULL=1\n✖ old is red (1ms)\nℹ fail 1\n\n✖ failing tests:\n\ntest at test/old.test.js:3:1\n✖ old is red (1ms)\n' });
-  const r = await buildRig({ project: { config: { lanes: { preflight: { check: 'exit 1', timeout_seconds: 1 } } } }, deps: { turbo } });
+  const r = await buildRig({ project: { config: { lanes: { preflight: { check: 'exit 1', timeout_seconds: BUDGET } } } }, deps: { turbo } });
   r.write('test/old.test.js', OLD_RED);
   r.commit('test: a red test');
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
-  t.after(() => ctx.release());
+  t.after(() => end(ctx));
   ctx.state.base = r.git('rev-parse', 'HEAD');
   ctx.save();
   const seen = answerNext(t, r.root, 2);
@@ -303,7 +334,7 @@ test('the full run whose red test\'s run alone the preflight stops: no fixer, th
   assert.equal(readLaneStatus(r.root, '5').reason, MACHINE_STOP.replace('%s', 'tests'));
 });
 
-test('a merge\'s red whose run alone the preflight stops: no fixer, the tests again, then the machine card', { skip: !hasBash() && 'bash not available' }, async (t) => {
+test('a merge\'s red whose run alone the preflight stops: no fixer, the tests again, then the machine card', { ...LIMIT, skip: !hasBash && 'bash not available' }, async (t) => {
   // the merge's run: the check before it and after its red pass; the run alone and every run after: the check fails
   const { r, ctx } = await oneSlice(t, passesFirst(2), { red: true, deps: greenBase });
   const seen = answerNext(t, r.root, 2);
@@ -318,7 +349,7 @@ test('a merge\'s red whose run alone the preflight stops: no fixer, the tests ag
 // review of 0.11.7: the preflight stopped a merge red's run alone, the tests then ran and were red: that red's record
 // carried no run-alone mark, so the run alone came again, the preflight stopped it again, the tests ran red again, and so
 // on, with no fixer and no card. The red after such a machine stop has had its run alone: the next round is its fixer.
-test('a merge\'s red whose run alone the preflight stops, then red again when the tests run: no second run alone, the fixer', { skip: !hasBash() && 'bash not available' }, async (t) => {
+test('a merge\'s red whose run alone the preflight stops, then red again when the tests run: no second run alone, the fixer', { ...LIMIT, skip: !hasBash && 'bash not available' }, async (t) => {
   // the readiness check fails only while the newest log of the build's test runs is a run alone's
   const check = 'case "$(ls -t .planning/turbo/run/build-p5 2>/dev/null | head -n 1)" in tests-rerun-*) exit 1;; esac';
   const { r, ctx } = await oneSlice(t, check, { red: true, deps: greenBase });

@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { tmpDir } from './helpers/tmp.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { PHASE_COMMANDS, PHASE_USAGE } from '../lib/cli-phase.mjs';
 import { JOB_USAGE } from '../lib/cli-jobs.mjs';
 import { LANE_STATUSES } from '../lib/run-status.mjs';
@@ -85,6 +85,70 @@ test('a flag that takes no value in its own command never hides --help after it;
 test('--help with no command, or with one that has no usage line of its own, prints the general usage', () => {
   const s = setup();
   for (const args of [['--help'], ['-h'], ['status', '--help'], ['stop', '-h'], ['doctor', '--help']]) assert.match(help(s, args), GENERAL, args.join(' '));
+});
+
+// v0.11.10 (live run 2026-12-04: a controller probed four commands for their usage in one shell line; on an older turbo
+// stop --help stopped a live run's supervisor and start --help started a new one): every command of the CLI, from its
+// own general usage line and the phase commands, answers --help with a usage line in a git project with turbo's
+// directories and changes nothing: no file (the .git directory included), no commit, ref, index or worktree change, no
+// supervisor state or lock (a process a command started would have to write them).
+function gitProject() {
+  const root = tmpGitRepo();
+  const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8', windowsHide: true }).trim();
+  fs.mkdirSync(path.join(root, '.planning'));
+  fs.writeFileSync(path.join(root, '.planning', 'ROADMAP.md'), '# Roadmap\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'docs: roadmap');
+  // turbo's directories, so a command that ran would find where it writes (the owner-stop mark, supervisor.json)
+  fs.mkdirSync(path.join(root, '.planning', 'turbo', 'run'), { recursive: true });
+  const home = tmpDir('help-home');
+  const env = { ...process.env, [PATH_KEY]: path.dirname(process.execPath), CLAUDE_CONFIG_DIR: home, HOME: home, USERPROFILE: home, TURBO_LANE: '', TURBO_BUILD_LANE: '' };
+  const state = () => ['rev-parse HEAD', 'for-each-ref', 'status --porcelain --untracked-files=all', 'worktree list --porcelain', 'stash list'].map((c) => git(...c.split(' ')));
+  return { root, home, env, state };
+}
+const COMMANDS = () => {
+  const general = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8', windowsHide: true, timeout: 30000 }).stdout;
+  const listed = /<([a-z|-]+)>/.exec(general)[1].split('|');
+  return [...new Set([...listed, ...PHASE_COMMANDS, 'daemon', 'build', 'install-host'])].sort();
+};
+
+test('every command answers --help with a usage line and changes nothing in a git project: stop and start included', () => {
+  const s = gitProject();
+  const before = [tree(s.root), tree(s.home), s.state()];
+  const commands = COMMANDS();
+  for (const c of ['start', 'stop', 'resume', 'attend', 'answer', 'park', 'note', 'build', 'update', 'lock']) assert.ok(commands.includes(c), c);
+  const runs = [...commands.map((c) => [c, '--help']), ['start', '-h'], ['stop', '-h'], ['stop', '--project', s.root, '--help'], ['start', '--from', '3', '--to', '4', '-h']];
+  for (const args of runs) {
+    const r = spawnSync(process.execPath, [CLI, ...args], { cwd: s.root, env: s.env, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    const what = args.join(' ');
+    assert.equal(r.status, 0, `${what}: ${r.stderr}`);
+    assert.equal(r.stderr, '', what);
+    assert.match(r.stdout, /^usage: turbo-run /, what);
+    assert.deepEqual([tree(s.root), tree(s.home), s.state()], before, `${what}: nothing changed`);
+  }
+  assert.deepEqual(fs.readdirSync(path.join(s.root, '.planning', 'turbo', 'run')), [], 'no supervisor state, lock or stop mark');
+});
+
+// v0.11.10: start and stop take no argument and only their own flags; anything else is an error, and nothing is done
+test('an unknown flag or a stray argument on stop or start is an error: exit 1, the usage, nothing done', () => {
+  const s = gitProject();
+  const before = [tree(s.root), tree(s.home), s.state()];
+  const cases = [
+    [['stop', '--force'], /^turbo-run stop: unknown flag --force; nothing was done\nusage: turbo-run stop \[--project <root>\]\n$/],
+    [['stop', '12.3'], /^turbo-run stop: it takes no argument \(got "12\.3"\); nothing was done\nusage: turbo-run stop/],
+    [['stop', '--project', s.root, '--now'], /^turbo-run stop: unknown flag --now; nothing was done/],
+    [['start', '--frm', '3'], /^turbo-run start: unknown flag --frm; nothing was done\nusage: turbo-run start \[--from <phase>\] \[--to <phase>\] \| start --only <phase> \| start --all\n$/],
+    [['start', '3'], /^turbo-run start: it takes no argument \(got "3"\); nothing was done/],
+    [['start', '--from', '3', '--wait'], /^turbo-run start: unknown flag --wait; nothing was done/],
+  ];
+  for (const [args, re] of cases) {
+    const r = spawnSync(process.execPath, [CLI, ...args], { cwd: s.root, env: s.env, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    const what = args.join(' ');
+    assert.equal(r.status, 1, `${what}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, re, what);
+    assert.equal(r.stdout, '', what);
+    assert.deepEqual([tree(s.root), tree(s.home), s.state()], before, `${what}: nothing changed`);
+  }
 });
 
 test('every phase command has its usage line for --help', () => {

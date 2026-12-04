@@ -30,6 +30,35 @@ test('the time limit ends the whole process tree, not only the command', async (
   assert.equal(alive(pid), false, `grandchild ${pid} survived the time limit`);
 });
 
+// review 2 of 0.11.10: on Windows the tree is ended with taskkill, which ran with no time limit of its own: one that
+// hangs on a loaded machine held the command's time limit open for good. It gets the one lib/headless.mjs killTree
+// gives it. Preloaded with --require: taskkill is recorded and played by a kill.
+function taskkillSpy() {
+  const cp = require('node:child_process');
+  const fs = require('node:fs');
+  const sync = cp.execFileSync;
+  cp.execFileSync = function (cmd, args, opts) {
+    fs.appendFileSync(process.env.TREE_SPY_LOG, `${JSON.stringify({ cmd, timeout: opts && opts.timeout !== undefined ? opts.timeout : null })}\n`);
+    if (cmd !== 'taskkill') return sync.apply(this, arguments);
+    try {
+      process.kill(Number(args[args.length - 1]), 'SIGKILL');
+    } catch { /* gone already */ }
+    return '';
+  };
+  require('node:module').syncBuiltinESMExports();
+}
+
+test('the time limit ends the tree with a taskkill that has a time limit of its own (Windows)', { skip: process.platform !== 'win32' && 'taskkill is Windows\' own' }, () => {
+  const dir = tmpDir('tree-spy');
+  const log = path.join(dir, 'calls.jsonl');
+  const preload = path.join(dir, 'spy.cjs');
+  fs.writeFileSync(preload, `(${taskkillSpy})();\n`);
+  const r = spawnSync(process.execPath, ['--require', preload, TREE, '500', process.execPath, '-e', 'setTimeout(() => {}, 60000)'], { encoding: 'utf8', timeout: 30000, windowsHide: true, env: { ...process.env, TREE_SPY_LOG: log } });
+  assert.equal(r.status, 124, r.stderr);
+  const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.cmd === 'taskkill');
+  assert.deepEqual(calls, [{ cmd: 'taskkill', timeout: 15000 }]);
+});
+
 test('within the time limit the command\'s status, stdout and stderr pass through', () => {
   const r = spawnSync(process.execPath, [TREE, '30000', process.execPath, '-e', "process.stdout.write('out'); process.stderr.write('err'); process.exit(3)"], { encoding: 'utf8', windowsHide: true });
   assert.deepEqual([r.status, r.stdout, r.stderr], [3, 'out', 'err']);

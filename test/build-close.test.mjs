@@ -1117,7 +1117,7 @@ test('close in a checkout: the owner\'s own Go on is written into the report as 
   const bare = await ownCheckout(t, { reports: [], report: verification('gaps_found') });
   const asked = answerNext(t, bare.r.root, '5', 2);
   assert.equal(await runStep(bare.r.ctx, 'close'), 'stopped');
-  assert.match(asked[0].context, /^Your acceptance did not reach its report in a form GSD reads\. /);
+  assert.match(asked[0].context, /^Your acceptance could not be applied to its report as it is now\. /);
   assert.deepEqual([sessionsOf(bare.r.f, 'gsd-verifier'), bare.completes()], [0, 0]);
   assert.ok(!bare.r.git('log', '--format=%s').includes('the owner accepts'));
 });
@@ -1207,6 +1207,42 @@ test('close in a slot: a relaunch that finds another report withdraws the waitin
   assert.match(fs.readFileSync(path.join(logsDir(a.p.slot), 'supervisor.log'), 'utf8'), new RegExp(`card ${first.id} was asked on another verification report: withdrawn`));
 });
 
+// review of 0.11.9: a card on the report asked before 0.11.9 has no digest of its report. It was answered as it was, so
+// a relaunch that took in main and found a report with a new goal recorded the Go on to the old card against that goal.
+// Such a card is asked again once, on the report as it is now.
+const oldCard = (a) => {
+  const q = askOwner(a.p.slot, '5', haltQuestion('verify', { phase: '5', lang: 'en', facts: { gaps: [{ status: 'failed', truth: GAP }], rounds: 1, variant: 'unsigned', by: 'agent' } }), { lang: 'en', keepRunning: true }).question;
+  setStep(a.ctx.state, 'close', { state: 'owner', question: q.id, halt: 'verify' });
+  a.ctx.state.step = 'close';
+  a.ctx.save();
+  return q;
+};
+test('close in a slot: a card on the report asked before 0.11.9 is asked again once on the report as it is now: a new goal is on the new card and the old one is withdrawn; an unchanged report asks it once, not at every relaunch (review of 0.11.9)', async (t) => {
+  const a = await unsignedClose(t, { by: 'agent', rounds: 1, reports: [TWO_GAPS] });
+  const old = oldCard(a);
+  a.holder.stale = 1;
+  const seen = answerOther(t, a.p.slot, 3, [old.id]);
+  assert.equal(await runStep(a.ctx, 'close'), 'stopped');
+  assert.ok(seen[0].details.includes('failed: the keys are rotated'), seen[0].details.join(' | '));
+  assert.ok(!readQuestions(a.p.slot, '5').some((q) => q.id === old.id), 'the old card is withdrawn');
+  assert.equal(a.ctx.state.steps.verify.acceptedBy, 'agent', 'nothing was accepted');
+
+  const b = await unsignedClose(t, { by: 'agent', rounds: 1 });
+  const before = oldCard(b);
+  b.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) writeOwnerStop(b.ctx.control);
+  };
+  assert.equal(await runStep(b.ctx, 'close'), 'paused');
+  const open = readQuestions(b.p.slot, '5').filter((q) => q.state === 'open');
+  assert.deepEqual([open.length, open[0].id !== before.id, readQuestions(b.p.slot, '5').some((q) => q.id === before.id)], [1, true, false]);
+  b.ctx.release();
+  const again = await openBuild(b.p.slot, '5', { resume: true, deps: { ...b.ctx.deps, checkpoint: () => {} } });
+  t.after(() => again.release());
+  answerOther(t, b.p.slot, 3, [before.id]);
+  assert.equal(await runStep(again, 'close'), 'stopped');
+  assert.deepEqual(readQuestions(b.p.slot, '5').map((q) => q.id), [open[0].id], 'asked again once, not at the next relaunch');
+});
+
 // review of 0.11.9: the re-check after the owner's acceptance read human_needed that GSD's predicate does not pass. The
 // card without Go on was asked; Stop here, or a relaunch while it waited, then took in main, ran the full suite and
 // failed with «verification human_needed after taking in the main branch» before reaching that card, every resume again.
@@ -1266,6 +1302,8 @@ test('close: a run that ends after the verifier ran again on the owner\'s accept
   const asked = answerNext(t, w.r.root, '5', 2);
   assert.equal(await runStep(w.r.ctx, 'close'), 'stopped');
   assert.equal(asked[0].question, `Phase 5: ${UNHONOURED}. What should the build do?`);
+  // (the card never claims the acceptance was written into this report)
+  assert.match(asked[0].context, /^Your acceptance could not be applied to its report as it is now\. /);
   assert.ok(!w.r.git('log', '--format=%s').includes('the owner accepts'), w.r.git('log', '--format=%s'));
   assert.equal(fs.readFileSync(reportIn(w.r.root), 'utf8'), TWO_GAPS);
   assert.deepEqual([sessionsOf(w.r.f, 'gsd-verifier'), w.completes()], [0, 0]);

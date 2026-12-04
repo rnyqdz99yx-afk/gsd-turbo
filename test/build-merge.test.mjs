@@ -7,7 +7,7 @@ import { gitIn } from './helpers/slots.mjs';
 import { buildRepo } from './helpers/build.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { distinctTests } from '../lib/build.mjs';
-import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingFiles, failingTests, mergeSlice, mergeSubject, redLine, runMergeTests, testIdFile, wholeRed } from '../lib/build-queue.mjs';
+import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingFiles, failingTests, failureSig, failureSigns, mergeSlice, mergeSubject, passingTests, redLine, runMergeTests, testIdFile, wholeRed } from '../lib/build-queue.mjs';
 
 const PLANS = ['33-01', '33-02', '33-03', '33-04'].map((id) => ({ id, files: [`src/${id}.js`] }));
 const TEST_OF = (name) => `import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { ${name} } from '../src/${name}.js';\ntest('${name}', () => assert.equal(${name}, 1));\n`;
@@ -265,6 +265,54 @@ test('failingTests: the file a summary or a TAP location names makes a second id
   assert.deepEqual(failingTests(tap, { roots: ['C:\\proj'] }), process.platform === 'win32' ? ['test/a.test.js > works', 'works'] : ['C:/proj/test/a.test.js > works', 'works']);
   assert.deepEqual(failingTests("not ok 2 - y\n  location: '/w/base-p5/test/y.test.js:1:1'", { roots: ['/w/base-p5'] }), process.platform === 'win32' ? ['/w/base-p5/test/y.test.js > y', 'y'] : ['test/y.test.js > y', 'y']);
   assert.deepEqual(failingTests('ERROR 2026-10-18 12:00 the app logged\nERROR tests/test_z.py\nERROR tests/test_q.py::test_a - boom'), ['tests/test_q.py::test_a', 'tests/test_z.py']);
+});
+
+// v0.11.10: how a failing test fails, the same in node's spec output and in TAP, paths and numbers blanked; a file that
+// fails to load is read from the loader's error printed above its result; the packages that cannot be found are named
+const SPEC_RUN = [
+  '✔ passes here (0.49ms)', '✖ equal fails (0.65ms)', '▶ suite one', '  ✔ inner passes (0.75ms)', '  ✖ inner fails (0.11ms)', '✖ suite one (1.08ms)',
+  'node:internal/modules/cjs/loader:1451', '  throw err;', '', "Error: Cannot find module 'some-pkg/sub'", 'Require stack:', '- C:\\proj\\test\\b.test.cjs', '{', "  code: 'MODULE_NOT_FOUND'", '}',
+  '✖ test\\b.test.cjs (47.7ms)', 'ℹ tests 5', 'ℹ fail 3', '', '✖ failing tests:', '',
+  'test at test\\a.test.mjs:5:1', '✖ equal fails (0.65ms)', '  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:', '  ', '  1 !== 2', '      at TestContext.<anonymous> (file:///C:/proj/test/a.test.mjs:5:36)', '',
+  'test at test\\a.test.mjs:9:3', '✖ inner fails (0.11ms)', '  Error: boom at C:\\x\\y.js line 12 after 30 ms', '',
+  'test at test\\b.test.cjs:1:1', '✖ test\\b.test.cjs (47.7ms)', "  'test failed'",
+].join('\n');
+const TAP_RUN = [
+  'TAP version 13', '# Subtest: passes here', 'ok 1 - passes here', '  ---', '  duration_ms: 0.4983', '  ...',
+  '# Subtest: equal fails', 'not ok 2 - equal fails', '  ---', "  location: 'C:\\\\proj\\\\test\\\\a.test.mjs:5:1'", '  error: |-', '    Expected values to be strictly equal:', '    ', '    1 !== 2', "  code: 'ERR_ASSERTION'", "  name: 'AssertionError'", '  ...',
+  '# Subtest: suite one', '    # Subtest: inner fails', '    not ok 1 - inner fails', '      ---', "      location: 'C:\\\\proj\\\\test\\\\a.test.mjs:9:3'", "      error: 'boom at C:\\\\z\\\\w.js line 7 after 31 ms'", "      code: 'ERR_TEST_FAILURE'", '      ...',
+  "# Error: Cannot find module 'some-pkg'", '# Subtest: test\\\\b.test.cjs', 'not ok 3 - test\\\\b.test.cjs', '  ---', "  location: 'C:\\\\proj\\\\test\\\\b.test.cjs:1:1'", "  error: 'test failed'", '  ...',
+].join('\n');
+test('failureSigns: the error line of each failing test, the same signature in spec and TAP output; the missing packages', () => {
+  const spec = failureSigns(SPEC_RUN, { roots: ['C:\\proj'] });
+  const tap = failureSigns(TAP_RUN, { roots: ['C:\\proj'] });
+  assert.deepEqual(spec['equal fails'], { sig: 'AssertionError: Expected values to be strictly equal:', line: 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:' });
+  assert.equal(spec['test/a.test.mjs > equal fails'].sig, spec['equal fails'].sig);
+  assert.equal(tap['equal fails'].sig, spec['equal fails'].sig, 'TAP: name and the first line of error');
+  // paths and numbers blanked: the same failure in another checkout, another minute
+  assert.equal(spec['inner fails'].sig, 'Error: boom at <path> line # after # ms');
+  assert.equal(tap['inner fails'].sig, spec['inner fails'].sig);
+  // a file that failed to load: only «test failed» under it, the loader's error above it
+  assert.deepEqual(spec['test\\b.test.cjs'], { sig: "Error: Cannot find module 'some-pkg/sub'", line: "Error: Cannot find module 'some-pkg/sub'", pkgs: ['some-pkg'] });
+  assert.deepEqual(spec['test/b.test.cjs > test\\b.test.cjs'].pkgs, ['some-pkg'], 'its file form too');
+  assert.deepEqual(tap['test\\\\b.test.cjs'].pkgs, ['some-pkg']);
+  assert.equal(spec['suite one'], undefined, 'a suite is no failing test of its own');
+  // the limit of a signature (class and first line): two failures under the same assertion header read the same
+  const other = failureSigns(SPEC_RUN.replace('1 !== 2', '3 !== 4'), { roots: ['C:\\proj'] });
+  assert.equal(other['equal fails'].sig, spec['equal fails'].sig);
+  assert.equal(failureSig("Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'x' imported from /w/base-p5/src/a.js"), "Error: Cannot find package 'x' imported from <path>");
+  assert.equal(failureSig('Error: connect ETIMEDOUT 127.0.0.1:54321'), 'Error: connect ETIMEDOUT #');
+  assert.equal(failureSig('Error: job 3f2a9c71 of session 0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0 timed out'), 'Error: job # of session # timed out');
+  // a relative or absolute module path, a node: builtin and a drive path are no package
+  const crash = (what) => failureSigns(`✖ t (1ms)\n✖ failing tests:\n\ntest at a.test.js:1:1\n✖ t (1ms)\n  Error: Cannot find module '${what}'\n`);
+  for (const what of ['../src/a.js', '/abs/a.js', 'node:fs', 'C:/proj/a.js']) assert.equal(crash(what).t.pkgs, undefined, what);
+  assert.deepEqual(crash('@scope/pkg/lib/x.js').t.pkgs, ['@scope/pkg']);
+});
+
+test('passingTests: the passed tests by name, less a name the same run also fails', () => {
+  assert.deepEqual([...passingTests(SPEC_RUN)].sort(), ['inner passes', 'passes here']);
+  assert.deepEqual([...passingTests(TAP_RUN)], ['passes here']);
+  assert.deepEqual([...passingTests('ok 1 - later # SKIP no\nok 2 - real\n✔ twice (1ms)\n✖ twice (1ms)\n')], ['real']);
 });
 
 test('wholeRed: an exit code other than 1, no test named, or a red entry that names none', () => {

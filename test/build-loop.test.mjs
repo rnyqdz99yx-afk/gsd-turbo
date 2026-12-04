@@ -1136,9 +1136,11 @@ test('the owner keeps a fix that went outside the slice: its commits come back a
     slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) }, '05-02': { files: files('b') } },
     script: { fixes: [{ files: { 'src/a.js': 'module.exports = () => 2;\n', 'src/shared.js': 'module.exports = 1;\n' }, message: 'fix(05): the red test', result: 'fixed' }] },
   });
+  let card = null;
   every(t, () => {
     const q = openCard(r.root);
     if (!q) return false;
+    card = q.id;
     answer(r.root, q.id, 2); // Go on: keep that fix
     return true;
   });
@@ -1148,6 +1150,28 @@ test('the owner keeps a fix that went outside the slice: its commits come back a
   assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n');
   assert.equal(r.a.acts().filter((x) => x.role === 'fixer').length, 1, 'no second fixer');
   assert.deepEqual(Object.values(r.ctx.state.slices).map((s) => s.state), ['merged', 'merged']);
+  // v0.11.10: the log names the card and who answered it
+  assert.ok(r.lines.some((l) => new RegExp(`build: the fix of the tests after 05-01 is kept \\(${card} answered by the owner\\): its commits are back from turbo-salvage/fix-05-01-`).test(l)), r.lines.join('\n'));
+});
+
+// v0.11.10 (live run 2026-12-04: «the owner keeps the fix» after an answer given --by agent)
+test('the owner\'s assistant keeps a fix that went outside the slice: the log says the assistant answered, never the owner', async (t) => {
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) } },
+    script: { fixes: [{ files: { 'src/a.js': 'module.exports = () => 2;\n', 'src/shared.js': 'module.exports = 1;\n' }, message: 'fix(05): the red test', result: 'fixed' }] },
+  });
+  let card = null;
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q) return false;
+    card = q.id;
+    answerQuestion({ root: r.root, phase: '5', id: q.id, option: 2, by: 'agent', laneRunning: true }); // Go on
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.ok(r.lines.some((l) => l.includes(`the fix of the tests after 05-01 is kept (${card} answered by the owner's assistant, not by the owner)`)), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => /the owner keeps/.test(l)), r.lines.join('\n'));
 });
 
 // v0.6.1 (review): a slice a restart's reconcile merged while the fixer's window was open is no fixer's commit, and its
@@ -1587,7 +1611,7 @@ test('the owner keeps a fix that went outside the slice after the branch moved: 
   assert.ok(subjects.includes('fix(05): the red test'), 'the kept fix is on the phase branch');
   assert.ok(subjects.includes('docs: the branch moved'));
   assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n');
-  assert.match(read(r, '.planning/turbo/logs/supervisor.log'), /the owner keeps the fix of the tests after 05-01: its commits are back from turbo-salvage\/fix-05-01-/);
+  assert.match(read(r, '.planning/turbo/logs/supervisor.log'), /the fix of the tests after 05-01 is kept \(ask-\d+ answered by the owner\): its commits are back from turbo-salvage\/fix-05-01-/);
   assert.equal(r.a.acts().filter((x) => x.role === 'fixer').length, 1, 'no second fixer');
 });
 

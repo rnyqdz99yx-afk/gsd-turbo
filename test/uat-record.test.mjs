@@ -307,10 +307,12 @@ test('#31: a fix-or-accept row back for its re-test after a gap round is a class
   assert.match(back, /retest: "gap round 1: was an issue: the re-review left WR-01 and WR-02 open"\nsource: turbo-uat\nclass: D\n/);
   const item = planOf(back);
   assert.deepEqual([item.class, item.rule], ['A', 'fix chosen on a fix-or-accept row']);
-  assert.match(item.expected, /^The fix was chosen: check that none of the review findings this row names \(the review warnings it names\) is open in the CURRENT review report of the phase/);
+  assert.match(item.expected, /^The fix was chosen: check that none of the review findings this row names \(the review warnings it names\) is still open\. Identify each finding by what it says \(its title or substance, the file and the behaviour it is about\), not by its id/);
+  assert.match(item.expected, /Check in the CURRENT review report of the phase \(its REVIEW\.md as it is now\) and in the code that it is no longer open\./);
+  assert.match(item.expected, /A row whose findings you cannot identify \(no id and no title, or a review other than the phase's code review\) is proposed as class D\./);
   assert.ok(item.expected.includes('gap round 1: was an issue: the re-review left WR-01 and WR-02 open'), item.expected);
   assert.ok(item.expected.includes('fix them or accept them explicitly'), item.expected);
-  assert.match(item.expected, /quote that report's counts of findings and show each named id absent, or marked fixed; any of them still open is an issue again/);
+  assert.match(item.expected, /quote that report's counts of findings and, per finding, what shows it fixed or gone; an id alone is no evidence\. Any of them still open is an issue again\./);
   const out = applyUatResults(back, [{ test: 1, result: 'pass', class: 'A', checks: ['WR-01 and WR-02 are not in the current review'], harness: 'static', evidence: EV }], { head: HEAD2, phase: '3' });
   const t = parseUat(out).tests.find((x) => x.number === 1);
   assert.deepEqual([t.result, t.fields.source, t.fields.class, t.fields.retest], ['pass', 'turbo-uat', 'A', undefined]);
@@ -388,7 +390,7 @@ test('#31: a fix-or-accept decision about review findings, the label in the name
     assert.deepEqual([item.class, item.rule], ['A', 'fix chosen on a fix-or-accept row'], row);
     assert.equal(parseUat(applyUatResults(retested(row), [{ test: 1, result: 'pass', class: 'A', harness: 'static', evidence: EV }], { head: HEAD2, phase: '3' })).tests[0].result, 'pass', row);
   }
-  assert.match(planOf(retested(rows[0])).expected, /^The fix was chosen: check that none of the review findings this row names \(WR-01, WR-02, WR-03\) is open in the CURRENT review report of the phase/);
+  assert.match(planOf(retested(rows[0])).expected, /^The fix was chosen: check that none of the review findings this row names \(WR-01, WR-02, WR-03\) is still open\. Identify each finding by what it says/);
   for (const row of [
     '### 1. Owner approves the new refund policy wording\nexpected: Fix the 2 review warnings or accept them as they are.',
     '### 1. Решение владельца: утвердить тариф\nexpected: Исправить предупреждения ревью или принять как есть.',

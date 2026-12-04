@@ -403,6 +403,9 @@ test('#31: a fix-or-accept decision about review findings, the label in the name
     '### 1. Owner decision on review warnings WR-01\nexpected: Fix WR-01 or accept it, plus approval of the new pricing tiers',
     '### 1. Решение владельца по предупреждениям ревью WR-01\nexpected: Исправить или принять, плюс утвердить новый тариф',
     '### 1. Решение владельца по предупреждениям ревью WR-01\nexpected: Исправить или принять; согласовать с юристом текст оферты',
+    // v0.11.9: an approval between the fix and the «or accept», inside the choice's own match
+    '### 1. Owner decision on review warnings WR-01\nexpected: Fix WR-01 after the owner approves the budget, or accept it',
+    '### 1. Решение владельца по предупреждениям ревью WR-01\nexpected: Исправить после того как владелец утвердит тариф, или принять',
   ]) {
     const back = retested(row);
     assert.match(back, /\nretest: "gap round 1: /, row);

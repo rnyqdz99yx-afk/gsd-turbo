@@ -307,10 +307,10 @@ test('#31: a fix-or-accept row back for its re-test after a gap round is a class
   assert.match(back, /retest: "gap round 1: was an issue: the re-review left WR-01 and WR-02 open"\nsource: turbo-uat\nclass: D\n/);
   const item = planOf(back);
   assert.deepEqual([item.class, item.rule], ['A', 'fix chosen on a fix-or-accept row']);
-  assert.match(item.expected, /^The fix was chosen: check that what this row and its retest line name is fixed/);
+  assert.match(item.expected, /^The fix was chosen: check that none of the review findings this row names \(the review warnings it names\) is open in the CURRENT review report of the phase/);
   assert.ok(item.expected.includes('gap round 1: was an issue: the re-review left WR-01 and WR-02 open'), item.expected);
   assert.ok(item.expected.includes('fix them or accept them explicitly'), item.expected);
-  assert.match(item.expected, /CURRENT review and verification reports/);
+  assert.match(item.expected, /quote that report's counts of findings and show each named id absent, or marked fixed; any of them still open is an issue again/);
   const out = applyUatResults(back, [{ test: 1, result: 'pass', class: 'A', checks: ['WR-01 and WR-02 are not in the current review'], harness: 'static', evidence: EV }], { head: HEAD2, phase: '3' });
   const t = parseUat(out).tests.find((x) => x.number === 1);
   assert.deepEqual([t.result, t.fields.source, t.fields.class, t.fields.retest], ['pass', 'turbo-uat', 'A', undefined]);
@@ -370,8 +370,40 @@ test('#31: a fix-or-accept row that asks another owner decision in another claus
   }
 });
 
+// #31, the row the issue was filed for: the verifier wrote the owner-decision wording as a noun label in the name and
+// the choice with nouns in the expected line («либо фикс, либо явное принятие»), so the verb patterns of the first round
+// never matched it. The relaxation is for a fix-or-accept decision about the phase's own review findings only.
+const REAL_NAME = 'Решение владельца по открытым предупреждениям повторного ревью (WR-01, WR-02, WR-03)';
+const REAL_EXPECTED = 'Либо фикс, либо явное принятие: WR-01 (сбой первого шага → запасной путь), WR-02 (действие на паузе применяется задним числом), WR-03 (застрявшие записи на паузе)';
+test('#31: a fix-or-accept decision about review findings, the label in the name and the choice in nouns, is the fix check; every other decision row stays D', () => {
+  const rows = [
+    `### 1. ${REAL_NAME}\nexpected: ${REAL_EXPECTED}`,
+    '### 1. Owner decision on the open review warnings (WR-01, WR-02)\nexpected: Either a fix or an explicit acceptance: WR-01 (a retry loop that never ends), WR-02 (a stale cache entry)',
+    FIX_ROW,
+  ];
+  for (const row of rows) {
+    assert.equal(planOf(fixRowUat(row)).class, 'D', `no retest line: ${row}`);
+    const item = planOf(retested(row));
+    assert.deepEqual([item.class, item.rule], ['A', 'fix chosen on a fix-or-accept row'], row);
+    assert.equal(parseUat(applyUatResults(retested(row), [{ test: 1, result: 'pass', class: 'A', harness: 'static', evidence: EV }], { head: HEAD2, phase: '3' })).tests[0].result, 'pass', row);
+  }
+  assert.match(planOf(retested(rows[0])).expected, /^The fix was chosen: check that none of the review findings this row names \(WR-01, WR-02, WR-03\) is open in the CURRENT review report of the phase/);
+  for (const row of [
+    '### 1. Owner approves the new refund policy wording\nexpected: Fix the 2 review warnings or accept them as they are.',
+    '### 1. Решение владельца: утвердить тариф\nexpected: Исправить предупреждения ревью или принять как есть.',
+    '### 1. Решение владельца по тарифу\nexpected: Либо фикс, либо явное принятие предупреждений ревью WR-01',
+    '### 1. Owner decision on the release date\nexpected: fix it or accept it',
+    `### 1. ${REAL_NAME}\nexpected: ${REAL_EXPECTED}, и подписать акт`,
+  ]) {
+    const back = retested(row);
+    assert.match(back, /\nretest: "gap round 1: /, row);
+    assert.equal(planOf(back).class, 'D', row);
+    assert.throws(() => applyUatResults(back, [{ test: 1, result: 'pass', class: 'A', evidence: EV }], { head: HEAD2, phase: '3' }), /class A is below/, row);
+  }
+});
+
 test('#31: the Russian wording of a fix-or-accept row', () => {
-  for (const row of ['### 1. Решение владельца по открытым предупреждениям ревью: исправить их или явно принять\nexpected: открытых предупреждений не осталось', '### 1. Решение владельца по замечаниям: принять их как есть или исправить\nexpected: замечаний не осталось']) {
+  for (const row of ['### 1. Решение владельца по открытым предупреждениям ревью: исправить их или явно принять\nexpected: открытых предупреждений не осталось', '### 1. Решение владельца по замечаниям ревью: принять их как есть или исправить\nexpected: замечаний не осталось']) {
     assert.equal(planOf(fixRowUat(row)).class, 'D', row);
     const back = retested(row);
     assert.deepEqual([planOf(back).class, planOf(back).rule], ['A', 'fix chosen on a fix-or-accept row'], row);

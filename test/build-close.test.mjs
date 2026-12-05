@@ -826,6 +826,29 @@ test('uat past gap_rounds: a new gap in the report run again after UAT asks the 
   assert.equal(fs.readFileSync(reportIn(r.root), 'utf8'), UAT_GAP, 'the report as the verifier wrote it');
 });
 
+// #37: the card stepUat's relaunch answers was asked at the end of the step, with a UAT file on disk: the owner's own Go
+// on ends the step there, and never runs the UAT a second time
+test('uat past gap_rounds: the owner\'s own Go on, given after a relaunch, to the report\'s card asked after UAT ends the step without another UAT (#37)', async (t) => {
+  const r = await staleUat(t, { rounds: 1, rows: [[1, 'the greeting shows', 'issue']] });
+  let cards = 0;
+  r.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:') && ++cards === 2) writeOwnerStop(r.ctx.control);
+  };
+  answerBy(t, r.root, 2, 'pane');
+  assert.equal(await runStep(r.ctx, 'uat'), 'paused');
+  r.ctx.release();
+  // (a card the relaunch asks anew stops it, so a wrong path ends paused, never waits for an answer)
+  const stopAtCard = (n) => {
+    if (n.startsWith('owner:')) writeOwnerStop(r.ctx.control);
+  };
+  const again = await openBuild(r.root, '5', { resume: true, deps: { ...r.ctx.deps, checkpoint: stopAtCard } });
+  t.after(() => again.release());
+  answerBy(t, r.root, 2, 'pane');
+  assert.equal(await runStep(again, 'uat'), 'done');
+  assert.equal(readQuestions(r.root, '5').length, 2, 'no card asked again');
+  assert.equal(r.turbo.args().filter((a) => a.join(' ') === 'uat plan 5').length, 1, 'the UAT ran once, before the relaunch');
+});
+
 // #12: the verifier found one goal not met and one item for the owner's own eyes; the owner's assistant answered Go on
 // at the verify card (--by agent). The UAT step skipped («nothing to check by hand»), the item was never asked, the lane
 // reported ready, and after the merge GSD's phase.complete refused: its verification was not passed.

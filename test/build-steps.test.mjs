@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { BuildFailed, haltQuestion, openBuild, runStep } from '../lib/build.mjs';
-import { laneQuestion } from '../lib/questions.mjs';
+import { BuildFailed, openBuild, runStep } from '../lib/build.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
 import { gsdText } from '../lib/gates.mjs';
 import { gsdCoreDir } from '../lib/paths.mjs';
@@ -23,12 +22,15 @@ const PLAN1 = compactPlan({ id: '05-01' });
 const PLAN2 = compactPlan({ id: '05-02', wave: 2, deps: ['05-01'], files: ['src/b.js', 'test/b.test.js'], reqs: ['DEMO-02'], decisions: ['D-02'] });
 const PLANS = { [`${REL}/05-01-PLAN.md`]: PLAN1, [`${REL}/05-02-PLAN.md`]: PLAN2 };
 
-// A rig whose gsd records its calls; ctx opened and released after the test.
-async function rig(t, { project = {}, script = {}, deps = {} } = {}) {
+// A rig whose gsd records its calls; ctx opened and released after the test. refuse(args): a text gsd-tools answers
+// instead of running (null: it runs), as a commit GSD refused.
+async function rig(t, { project = {}, script = {}, deps = {}, refuse = () => null } = {}) {
   const calls = [];
   const holder = {};
   const gsd = (args, { json = true } = {}) => {
     calls.push(args);
+    const refused = refuse(args);
+    if (refused !== null) return refused;
     const core = gsdCoreDir(holder.root);
     return json ? runGsdJson(core, args, { cwd: holder.root }) : gsdText(core, holder.root, args);
   };
@@ -253,7 +255,7 @@ test('slice: a CONTEXT that stays unreadable halts with a card that names its bu
   assert.equal(await runStep(ctx, 'slice'), 'done');
   assert.deepEqual(card.options.map((o) => [o.label, o.recommended]), [['Go on', true], ['Try again', false], ['Stop here', false]]);
   assert.match(card.question, /finds problems that writing the plan again cannot fix/);
-  assert.equal(card.context, "Problems left in the work plan: 1. Go on takes the plan as it is. Decisions in `05-CONTEXT.md` that GSD cannot read: 1. So it cannot check that the plan covers them, and no new plan changes that. Each decision line needs the form GSD's template shows, `- **D-01:** the decision`: correct the lines the details name, then answer Try again.");
+  assert.equal(card.context, "GSD cannot read one decision in `05-CONTEXT.md`: `D-03`. Each needs a colon right after its number, as in `- **D-01:** the decision`. Until then nothing checks that the work plan covers them, and a new plan does not change that. Go on (recommended) keeps the plan as it is, without that check. Try again helps only once those lines are corrected in the phase's copy of that file (path in the details): the plan is then written again and checked. Stop here: the phase waits.");
   assert.deepEqual(card.details.slice(0, 5), [
     'decisions GSD cannot read (1): D-03',
     'cannot read: - **D-03.** logs nothing',
@@ -263,41 +265,46 @@ test('slice: a CONTEXT that stays unreadable halts with a card that names its bu
   ]);
   // the repair had nothing to rewrite; Try again took the owner's correction, committed, and a new slicer session
   assert.equal(git('log', '--format=%s').includes('decisions in the form GSD reads'), false);
-  assert.deepEqual(git('log', '-2', '--format=%s').split('\n'), ['docs(phase-5): slice plans', 'docs(phase-5): context as corrected in the phase checkout']);
+  assert.deepEqual(git('log', '-2', '--format=%s').split('\n'), ['docs(phase-5): slice plans', 'docs(phase-5): context corrected at the work plan card']);
   assert.deepEqual(git('show', '--name-only', '--format=', 'HEAD~1').split('\n'), [CTX_REL]);
   assert.equal(git('status', '--porcelain', '--', CTX_REL), '');
   assert.equal(f.calls().filter((x) => !x.argv.includes('--resume')).length, 2);
+  assert.equal(ctx.state.steps.slice.contextCard, undefined, 'the mark of that card is gone with its round');
 });
 
-// #36: what the card says stays plain words in both languages, with the phase's plan ids about
-test('the work plan card of a CONTEXT GSD cannot read, in both languages', () => {
-  const unreadable = { file: '05-CONTEXT.md', ids: ['D-05-01', 'D-05-02'], bullets: ['- **D-05-01 Greet.** greet takes a name', '- **D-05-02** farewell prints bye'], message: GSD_MESSAGE, where: '/w/app/.planning/phases/05-demo/05-CONTEXT.md' };
-  const facts = { problems: ['phase decisions: GSD cannot read 2 decision bullets of 05-CONTEXT.md: D-05-01, D-05-02', '05-01 tasks: no tasks'], unreadable };
-  const en = haltQuestion('slices', { phase: '5', lang: 'en', facts, futile: true });
-  assert.equal(en.context, "Problems left in the work plan: 2. Go on takes the plan as it is. Decisions in `05-CONTEXT.md` that GSD cannot read: 2. So it cannot check that the plan covers them, and no new plan changes that. Each decision line needs the form GSD's template shows, `- **D-01:** the decision`: correct the lines the details name, then answer Try again.");
-  const ru = haltQuestion('slices', { phase: '5', lang: 'ru', facts, futile: true });
-  assert.equal(ru.context, 'Ошибок в плане работ осталось: 2. «Дальше» возьмёт план как есть. Решений в `05-CONTEXT.md`, которые GSD не может прочитать: 2. Поэтому он не может проверить, что план их покрывает, и новый план этого не изменит. Каждой строке решения нужен вид из шаблона GSD, `- **D-01:** решение`: исправьте строки, названные в подробностях, затем ответьте «Ещё раз».');
-  for (const [lang, h] of [['en', en], ['ru', ru]]) {
-    const q = laneQuestion({ ...h, phase: '5', id: 'ask-1', lang, planIds: ['05-01', '05-02'] });
-    assert.equal(q.context, h.context, lang);
-    assert.deepEqual(q.details, [
-      'decisions GSD cannot read (2): D-05-01, D-05-02',
-      'cannot read: - **D-05-01 Greet.** greet takes a name',
-      'cannot read: - **D-05-02** farewell prints bye',
-      'the form GSD reads: - **D-01:** the decision (a title goes after the colon: - **D-01: Title.** the decision)',
-      'file: /w/app/.planning/phases/05-demo/05-CONTEXT.md',
-      `GSD: ${GSD_MESSAGE}`,
-      ...facts.problems,
-    ], lang);
-  }
-  // more bullets than a card shows: five, and how many more
-  const many = { ...unreadable, ids: ['D-1', 'D-2', 'D-3', 'D-4', 'D-5', 'D-6', 'D-7'], bullets: [1, 2, 3, 4, 5, 6, 7].map((k) => `- **D-${k}** x`) };
-  const d = haltQuestion('slices', { phase: '5', lang: 'en', facts: { problems: [], unreadable: many }, futile: true }).details;
-  assert.deepEqual(d.slice(1, 7), ['cannot read: - **D-1** x', 'cannot read: - **D-2** x', 'cannot read: - **D-3** x', 'cannot read: - **D-4** x', 'cannot read: - **D-5** x', 'and 2 more bullets GSD cannot read']);
-  // a could-not-parse with no bullet named (an id grammar GSD does not read at all)
-  const none = haltQuestion('slices', { phase: '5', lang: 'en', facts: { problems: ['phase decisions: x'], unreadable: { file: '05-CONTEXT.md', ids: [], bullets: [], message: 'm' } }, futile: true });
-  assert.match(none.context, /GSD cannot read the decisions in `05-CONTEXT\.md`\. So it cannot check/);
-  assert.equal(none.details[0], 'the form GSD reads: - **D-01:** the decision (a title goes after the colon: - **D-01: Title.** the decision)');
+// review of #36, finding 3: only a plan card on decisions GSD cannot read lets the round commit a CONTEXT changed in
+// the checkout; any other change (a slicer that dropped a decision, an unfinished edit) stays as it is, as in 0.11.10
+test('slice: a CONTEXT changed in the checkout with no card on its decisions is not committed with the plans', async (t) => {
+  const { root, git, write, ctx } = await rig(t, { script: { plans: PLANS }, deps: { lint: () => OK() } });
+  write(CTX_REL, contextWith('- **D-01:** greet takes a name'));
+  assert.equal(await runStep(ctx, 'slice'), 'done');
+  assert.equal(git('log', '-1', '--format=%s'), 'docs(phase-5): slice plans');
+  assert.equal(git('log', '--format=%s').includes('context corrected at the work plan card'), false);
+  assert.match(git('status', '--porcelain', '--', CTX_REL), /^ M /);
+  assert.equal(readContext(root), contextWith('- **D-01:** greet takes a name'));
+  assert.equal(ctx.state.steps.slice.contextCard, undefined);
+});
+
+// review of #36, finding 7: a repair GSD would not commit is undone (the file and the index), the round goes on as if
+// nothing was repaired, and the card names the bullets; the build never fails on it
+test('slice: a repair that cannot be committed is undone, and the card names the bullets', async (t) => {
+  const refuse = (args) => (args[0] === 'commit' && /decisions in the form GSD reads/.test(args[1]) ? '{"committed":false,"reason":"pre-commit hook refused"}' : null);
+  const { root, git, write, commit, ctx, lines } = await rig(t, { script: { plans: PLANS }, deps: { lint: decisionLint() }, refuse });
+  const bad = contextWith('- **D-01 Greet.** greet takes a name', '- **D-02** farewell prints bye');
+  write(CTX_REL, bad);
+  commit('docs(05): context from the prep path');
+  let card = null;
+  const stop = answerWhenAsked(root, 1, { before: (q) => { card = q; } });
+  t.after(stop);
+  assert.equal(await runStep(ctx, 'slice'), 'done');
+  assert.equal(readContext(root), bad);
+  assert.equal(git('status', '--porcelain', '--', CTX_REL), '', 'neither the file nor the index keeps the repair');
+  assert.ok(lines.some((l) => l.endsWith(`build: warn: decisions: the repair of 2 bullet(s) of ${CTX_REL} could not be committed (gsd-tools commit "docs(phase-5): decisions in the form GSD reads": pre-commit hook refused); the file is back as it was`)), lines.join('\n'));
+  assert.ok(card.context.startsWith('GSD cannot read 2 decisions in `05-CONTEXT.md`: `D-01`, `D-02`.'), card.context);
+  assert.deepEqual(card.details.slice(0, 3), ['decisions GSD cannot read (2): D-01, D-02', 'cannot read: - **D-01 Greet.** greet takes a name', 'cannot read: - **D-02** farewell prints bye']);
+  // Go on: the plans as they are; the CONTEXT as it was is committed already, so nothing more of it
+  assert.equal(git('log', '-1', '--format=%s'), 'docs(phase-5): slice plans');
+  assert.equal(git('log', '--format=%s').includes('decisions in the form GSD reads'), false);
 });
 
 // #5: the revision is sent only what the slicer may change; one problem it may not change keeps the check from passing

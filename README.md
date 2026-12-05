@@ -85,7 +85,7 @@ turbo does the phase work in the background; your own Claude Code session runs i
 
 - **Turbo first.** It checks where turbo stands before any phase work, routes phase work through turbo and names turbo's state in every report.
 - **Every question judged.** It reads the logs and tests behind each turbo question before you see it, rewrites vague or technical ones in plain words with a recommendation, and asks you only what needs you, as click choices with a short "what worked / what did not / what to decide" first. It answers technical questions itself only when you told it to, and records them as its own answers, never as yours.
-- **Steering.** It gives a lane a missing fact (`turbo-run note`), lets other phases go on past one that waits for you (`park`), restarts after a crash, and keeps your to-do list to what physically needs you.
+- **Steering.** It gives a lane a missing fact (`turbo-run note`), lets other phases go on past one that waits for you (`park`), ends a usage-limit wait when you renewed the limit before its named time (`limit-reset`), restarts after a crash, and keeps your to-do list to what physically needs you.
 - **turbo's own failures** are written up and offered to you for sending to turbo's author (see Troubleshooting).
 - **Plain reports.** After a phase: what was built and how it works for you, what is live and what is only in code, what is left and who does it; CI checked after every push.
 - **Clean stops.** At about 60–65 % of its context it finishes the step, saves where it stands and stops with the command to go on; the run keeps going.

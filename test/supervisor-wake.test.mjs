@@ -297,8 +297,8 @@ test('#8: a phase lane the usage limit stopped waits for the reset, no stall wak
 function limitLane(h) {
   let stop = null;
   h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { limit: 'weekly', resets: stop.resets, atMs: stop.atMs } : null);
-  return () => {
-    stop = { resets: 'Jan 3, 9am (UTC)', atMs: h.now().getTime() };
+  return (atMs = h.now().getTime()) => {
+    stop = { resets: 'Jan 3, 9am (UTC)', atMs };
     h.agents.find((a) => a.id === '1a2b3c4d').state = 'blocked';
     h.activity = { lastMs: h.now().getTime(), active: 0 };
   };
@@ -335,6 +335,53 @@ test('#35: limit-reset ends a lane\'s usage-limit wait at the next check: the sa
   h.advance(30);
   s = await tick(s, h.ctx);
   assert.equal(h.resumed.length, 1);
+});
+
+// review of #35 (finding 9): the build path's nap takes one word for one wait; the lane path keeps the word that ended a
+// wait of the session (lane.limit.heard), so a clock set back to before the word never lets it end the next wait too.
+test('#35: one word ends one wait of a lane session: with the clock set back, the next wait is not ended by the same word', async () => {
+  const h = harness();
+  const hit = limitLane(h);
+  let s = await tick(fresh(), h.ctx);
+  h.advance(1);
+  hit();
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  h.advance(5);
+  const word = writeLimitReset(h.root, h.now()).at;
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.equal(h.resumed.length, 1);
+  assert.equal(s.lane.limit.heard, word);
+  // the machine's clock goes back ten minutes, to before the word; the limit stops the session again there
+  h.advance(-10);
+  hit(Date.parse(s.lane.limit.at) + 1000);
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.equal(s.lane.limit.until, '2026-01-03T09:01:00.000Z');
+  assert.ok(Date.parse(s.lane.limit.since) < Date.parse(word), 'this wait began before the word, by the clock');
+  // the clock passes the word again: the word ended a wait of this session already
+  h.advance(10);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([h.resumed.length, s.lane.limit.heard], [1, word]);
+});
+
+// review of #35 (finding 11): a full lane under a safe-mode supervisor waits for the owner, never for a resume: a wait a
+// full-mode supervisor recorded is none now, so status, the pane and limit-reset do not show or promise it.
+test('#35: a full lane\'s usage-limit wait under a supervisor restarted in safe mode is no wait: cleared, never resumed', async () => {
+  const h = harness();
+  const hit = limitLane(h);
+  let s = await tick(fresh(), h.ctx);
+  h.advance(1);
+  hit();
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lane.mode, s.lane.limit.until], ['full', '2026-01-03T09:01:00.000Z']);
+  h.ctx.mode = 'safe';
+  writeLimitReset(h.root, h.now());
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lane.limit.until, h.resumed.length], [null, 0]);
 });
 
 // #35, the «survives stop/start» half: turbo-run stop ends the lane session; turbo-run start takes the lane over from

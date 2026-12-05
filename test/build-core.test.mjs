@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { BUILD_STEPS, HALT_KINDS, BuildFailed, adoptRound, distinctTests, envSign, haltQuestion, logTail, openBuild, ownerAsk, runStep, setStep, stepSession, takeAnswer } from '../lib/build.mjs';
+import { BUILD_STEPS, HALT_KINDS, BuildFailed, LIMIT_RESUME_TEXT, adoptRound, distinctTests, envSign, haltQuestion, logTail, openBuild, ownerAsk, runStep, setStep, stepSession, takeAnswer } from '../lib/build.mjs';
+import { writeLimitReset } from '../lib/limit-reset.mjs';
 import { loadBuildState, reconcileBuildState, saveBuildState } from '../lib/build-queue.mjs';
 import { runDir } from '../lib/paths.mjs';
 import { askOwner, laneQuestion, liveAnswer, markDelivered, readAnswers, readQuestions } from '../lib/questions.mjs';
@@ -77,6 +78,67 @@ test('stepSession runs a role under a machine slot and records its cost', async 
   assert.equal(s.pid, null, 'an ended session keeps no pid');
   const slots = fs.readdirSync(path.join(H.home, 'turbo', 'sessions')).filter((n) => /^slot-/.test(n));
   assert.deepEqual(slots, []);
+});
+
+// #35 (turbo 0.11.10; journal 2026-12-05 02:55Z): a session the account's usage limit stopped napped until the time
+// Claude Code named, though the owner had renewed the limit minutes after; nothing could end the wait. turbo-run
+// limit-reset writes the owner's word (lib/limit-reset.mjs); the nap looks for it every few seconds. Here a session the
+// limit stops (results, in order), a clock that only the naps move, and the word written at a nap (onNap).
+const STOPPED = { sessionId: 'lim-1', isError: true, exitCode: 1, result: "You've hit your 5-hour limit · resets soon", accountStop: { kind: 'usage', limit: '5-hour', resets: 'soon' }, usage: {}, wallMs: 1 };
+const FINISHED = { sessionId: 'lim-1', isError: false, exitCode: 0, result: 'done', accountStop: null, usage: {}, wallMs: 1 };
+function limitSessions(ctx, { results, onNap = () => {} }) {
+  let clock = Date.parse('2026-12-05T02:43:00.000Z');
+  const resumes = [];
+  const naps = [];
+  Object.assign(ctx.deps, {
+    now: () => new Date(clock),
+    sleep: async (ms) => {
+      naps.push(ms);
+      clock += ms;
+      onNap(clock, naps.length);
+    },
+    slot: async () => () => {},
+    runSession: async (o) => {
+      o.onStart({ sessionId: 'lim-1', pid: null, transcript: null });
+      return results.shift();
+    },
+    resumeSession: async (id, text, o) => {
+      resumes.push({ id, text, at: clock });
+      o.onStart({ pid: null });
+      return results.shift();
+    },
+  });
+  return { resumes, naps };
+}
+const review = (root) => ({ step: 'review', role: 'reviewer', effortKey: 'reviewer', agent: 'gsd-code-reviewer', prompt: 'x', cwd: root, key: '5-review' });
+
+test('#35: limit-reset ends a session\'s usage-limit wait within a few seconds: the same session goes on, long before the named time', async (t) => {
+  const { root, ctx, lines } = await opened(t);
+  let said = null;
+  const f = limitSessions(ctx, { results: [STOPPED, FINISHED], onNap: (clock, n) => { if (n === 3) said = writeLimitReset(root, new Date(clock)); } });
+  const r = await stepSession(ctx, review(root));
+  assert.equal(r.accountStop, null);
+  assert.deepEqual(f.resumes.map((x) => [x.id, x.text]), [['lim-1', LIMIT_RESUME_TEXT]]);
+  assert.equal(f.resumes[0].at, Date.parse(said.at), 'at its first look after the word');
+  assert.ok(f.naps.length === 3 && f.naps.every((ms) => ms <= 5000), `it looks for the word every few seconds: ${f.naps}`);
+  assert.ok(lines.some((l) => l.endsWith("step review: the owner said the account's usage limit has reset (turbo-run limit-reset); the same session goes on now instead of after 2026-12-05T02:58:00.000Z; this wait is not counted")), lines.join('\n'));
+  assert.deepEqual(ctx.state.limitWaits, {});
+});
+
+test('#35: a word from before a wait wakes nothing, and a wait the owner ended is not one of the waits allowed', async (t) => {
+  const { root, ctx } = await opened(t);
+  // a word from before the session's stop: the first wait goes on until the owner says it again
+  writeLimitReset(root, new Date('2026-12-05T02:40:00.000Z'));
+  ctx.deps.limitMaxWaits = 1;
+  // the owner's word at the second nap; the limit is still on: the session stops again and waits its whole time
+  const f = limitSessions(ctx, { results: [STOPPED, STOPPED, FINISHED], onNap: (clock, n) => { if (n === 2) writeLimitReset(root, new Date(clock)); } });
+  const r = await stepSession(ctx, review(root));
+  assert.equal(r.accountStop, null, 'one wait allowed, and the one the owner ended did not count');
+  assert.deepEqual(f.resumes.map((x) => [x.text, new Date(x.at).toISOString()]), [
+    [LIMIT_RESUME_TEXT, '2026-12-05T02:43:10.000Z'],
+    [LIMIT_RESUME_TEXT, '2026-12-05T02:58:10.000Z'],
+  ]);
+  assert.deepEqual(ctx.state.limitWaits, {});
 });
 
 test('an owner question becomes a held card; its answer resumes the same session once', async (t) => {

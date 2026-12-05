@@ -62,13 +62,14 @@ import { loadBuildState } from '../lib/build-queue.mjs';
 import { buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
 import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
 import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from '../lib/update.mjs';
+import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief> [args]';
+const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief> [args]';
 const SUPERVISOR_LOG = '.planning/turbo/logs/supervisor.log';
 const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', ...WHATIF_VALUE_FLAGS]);
 // D12: commands of the owner's that act on the run; typed in a slot (an attend sitting) they act on the control root
-const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 'resume', 'attend', 'away', 'back', 'autostart', 'lean', 'update']);
+const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 'limit-reset', 'resume', 'attend', 'away', 'back', 'autostart', 'lean', 'update']);
 // No path separators: a phase id only ever names p<id>.json inside the run directory.
 const PHASE_ID = /^[A-Za-z0-9._-]+$/;
 const START_USAGE = 'usage: turbo-run start [--from <phase>] [--to <phase>] | start --only <phase> | start --all';
@@ -104,6 +105,7 @@ const COMMAND_USAGE = {
   report: REPORT_USAGE,
   update: UPDATE_USAGE,
   'install-host': INSTALL_HOST_USAGE,
+  'limit-reset': LIMIT_RESET_USAGE,
   ...PHASE_USAGE,
 };
 const usageLine = (u) => (u.startsWith('usage: ') ? u : `usage: turbo-run ${u}`);
@@ -157,7 +159,9 @@ function helpAsked(cmd, args) {
 // and only these flags; anything else is refused with the usage before the command does anything (start's lane check,
 // stop's owner-stop mark). daemon, which start spawns, keeps its own reading (rangeFlags).
 const STOP_USAGE = 'usage: turbo-run stop [--project <root>]';
-const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--project'] };
+// #35: limit-reset too (no phase: the limit is the account's)
+const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--project'], 'limit-reset': ['--project'] };
+const OWN_USAGE = { start: START_USAGE, stop: STOP_USAGE, 'limit-reset': LIMIT_RESET_USAGE };
 function refuseStrays(cmd, args) {
   const own = OWN_FLAGS[cmd];
   for (let i = 0; i < args.length; i++) {
@@ -166,7 +170,7 @@ function refuseStrays(cmd, args) {
       if (VALUE_FLAGS.has(a)) i++;
       continue;
     }
-    die(`turbo-run ${cmd}: ${a.startsWith('-') ? `unknown flag ${a}` : `it takes no argument (got ${JSON.stringify(a)})`}; nothing was done\n${cmd === 'start' ? START_USAGE : STOP_USAGE}`);
+    die(`turbo-run ${cmd}: ${a.startsWith('-') ? `unknown flag ${a}` : `it takes no argument (got ${JSON.stringify(a)})`}; nothing was done\n${OWN_USAGE[cmd]}`);
   }
 }
 // The range flags of start (and of the daemon it spawns): undefined without any (start keeps the
@@ -413,17 +417,18 @@ function printStatus(sup, running, { root = null, rangeLine = true, attended = [
     const held = attended.map((a) => a.phase).join(', ');
     const next = held ? `held: phase ${held} attended in the owner's session; no lane runs until turbo-run attend <phase> --done` : `watch: claude attach ${sup.lane.sessionId}`;
     out(`lane: phase ${sup.lane.phase} · session ${sup.lane.sessionId} · restarts ${sup.lane.restarts} · mode ${sup.lane.mode || 'safe'} · since ${sup.lane.launchedAt}\n  ${next}`);
-    const limit = limitLine(sup.lane);
+    const limit = limitLine(sup.lane, running);
     if (limit) out(limit);
   }
 }
 
 // #8: a lane whose session waits for the account's usage limit to reset (lib/supervisor.mjs limitStep): the reset as
-// Claude Code named it and when the supervisor resumes the session; null when it does not wait.
-function limitLine(lane) {
+// Claude Code named it and when the supervisor resumes the session; null when it does not wait. #35: with the command
+// for a limit renewed sooner; nothing waits while no supervisor runs (a start relaunches a session the stop ended).
+function limitLine(lane, running) {
   const lim = lane?.limit;
-  if (!lim || typeof lim !== 'object' || !lane.sessionId || lim.id !== lane.sessionId || !(Date.parse(lim.until) > Date.now())) return null;
-  return `  waits for the account's usage limit to reset (resets ${lim.resets || 'at a time it did not name'}): the supervisor resumes session ${lane.sessionId} after ${lim.until}`;
+  if (!running || !lim || typeof lim !== 'object' || !lane.sessionId || lim.id !== lane.sessionId || !(Date.parse(lim.until) > Date.now())) return null;
+  return `  waits for the account's usage limit to reset (resets ${lim.resets || 'at a time it did not name'}): the supervisor resumes session ${lane.sessionId} after ${lim.until}; renewed sooner: turbo-run limit-reset`;
 }
 
 // v0.11.5: a phase lane whose merge went into main and waits because GSD would not complete the phase (lib/merge.mjs
@@ -463,7 +468,7 @@ function printLanes(sup, { root = null, attended, questions, lang, resumes = [],
       continue;
     }
     out(`lane ${l.key}: ${laneLabel(l)} · slot ${l.slot} ${l.slotPath} · session ${l.sessionId || 'none yet'} · restarts ${l.restarts ?? 0} · since ${l.launchedAt || '-'}`);
-    const limit = limitLine(l);
+    const limit = limitLine(l, running);
     if (limit) out(limit);
     if (closeWaits) out(closeWaits);
     // F5: a resume handed to the running supervisor that it has not taken yet
@@ -1308,7 +1313,7 @@ async function main() {
     out(usageLine(u));
     return 0;
   }
-  if (cmd === 'start' || cmd === 'stop') refuseStrays(cmd, args);
+  if (Object.hasOwn(OWN_FLAGS, cmd ?? '')) refuseStrays(cmd, args);
   // attend's --done takes no value (phase-step's does): it never hides a --project after it
   const found = projectArg(cmd === 'attend' ? args.filter((a) => a !== '--done') : args);
   const root = found && OWNER_COMMANDS.has(cmd) ? stateRoot(found) : found;
@@ -1439,6 +1444,13 @@ async function main() {
       const damaged = readSupervisor(root).damaged;
       if (damaged) out(damaged.unreadable ? `supervisor.json cannot be read (${damaged.why}): kept as it is` : `supervisor.json is damaged (${damaged.why}): kept as it is; turbo-run start keeps it aside and rebuilds the lanes`);
       return code;
+    }
+    case 'limit-reset': {
+      // #35: the owner's word that the account's usage limit was renewed before the time Claude Code named: the waits of
+      // this project's run that began before it end, and their sessions go on (lib/limit-reset.mjs)
+      if (!root) die('no .planning directory found');
+      if (process.env.TURBO_LANE || process.env.TURBO_BUILD_LANE) die("refused: limit-reset is the owner's: a lane never runs it");
+      return runLimitResetCommand({ root, out, supervisorAlive: (sup) => supAlive(sup, pollOf(root)) });
     }
     case 'autostart': {
       // Gap 2: opt-in, per project: the supervisor comes back at logon after a reboot; every change printed, off

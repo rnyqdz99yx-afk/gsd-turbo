@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { createGit, scanRange, scanFingerprint, allowFile, readAllowed, requestPush, requestFile, recordFile, pushTick, describeRecord } from '../lib/push.mjs';
+import { createGit, scanRange, scanFingerprint, allowFile, allowRefusal, readAllowed, requestPush, requestFile, recordFile, pushTick, describeRecord } from '../lib/push.mjs';
 import { DEFAULTS, pushSettings } from '../lib/config.mjs';
 import { readJson, writeJsonAtomic } from '../lib/fsx.mjs';
 import { readInbox, inboxFile } from '../lib/inbox.mjs';
@@ -1066,7 +1066,10 @@ test('scanRange skips a line whose fingerprint is allowed, keeps any other hit i
   const mine = scanFingerprint('docs/a.md', CRED, PROSE);
   const conf = scanFingerprint('src/conf.mjs', 'github token', `export const t = '${GH}';`);
   assert.match(mine, /^[0-9a-f]{16}$/);
-  assert.deepEqual([...fps.keys()].sort(), [mine, conf].sort(), 'a forbidden name has none');
+  // #43: a forbidden name has one per version of the file (its blob), no line
+  const log = scanFingerprint('logs/run.log', 'forbidden name *.log', r.sh('rev-parse', `${sha}:logs/run.log`));
+  assert.deepEqual([...fps.keys()].sort(), [mine, conf, log].sort());
+  assert.equal(fps.get(log).line, undefined);
   assert.deepEqual(fps.get(mine), { commit: c1, file: 'docs/a.md', line: 2, kind: CRED });
   assert.deepEqual(fps.get(conf), { commit: sha, file: 'src/conf.mjs', line: 1, kind: 'github token' });
   assert.ok(!JSON.stringify([...fps]).includes(GH), 'never the value');
@@ -1121,7 +1124,7 @@ test('the owner clears a reviewed false alarm: the refused record names the refu
   assert.equal(r.remoteHead(), sha);
   assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
   assert.deepEqual(notes.slice(1), [{ key: 'pushAllowed', vars: { phase: '3', count: 1 } }]);
-  assert.ok(logs.some((l) => /^push p3: the allow file changed: 1 line of the last refusal allowed/.test(l)), logs.join('\n'));
+  assert.ok(logs.some((l) => /^push p3: the allow file changed: 1 finding of the last refusal allowed/.test(l)), logs.join('\n'));
 });
 
 test('a refusal with the same files and kinds but other lines is a new refusal: notified again with a new id', async () => {
@@ -1146,4 +1149,66 @@ test('a refusal with the same files and kinds but other lines is a new refusal: 
   assert.notEqual(second.refusal, first.refusal);
   assert.equal(second.allowable.length, 2);
   assert.deepEqual(notes.map((n) => [n.key, n.vars.refusal]), [['pushRefused', first.refusal], ['pushRefused', second.refusal]]);
+});
+
+// #43: a project that tracks evidence logs on purpose had a push refused for their names, and push-allow could allow
+// only lines. A forbidden-name hit is bound like a line: the path, the rule and the content (each version's blob).
+const LOG = 'forbidden name *.log';
+const blobOf = (r, rev, file) => r.sh('rev-parse', `${rev}:${file}`);
+
+test('#43: scanRange gives a forbidden-name hit a fingerprint per version it pushes; an allowed version is no finding, a changed one is refused again', () => {
+  const r = pushRepo();
+  const base = r.sh('rev-parse', 'HEAD');
+  const c1 = r.commit('evidence/m1.sql.log', 'applied 1\n');
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, base, c1, { fingerprints: fps }), [{ file: 'evidence/m1.sql.log', kind: LOG }]);
+  const fp1 = scanFingerprint('evidence/m1.sql.log', LOG, blobOf(r, c1, 'evidence/m1.sql.log'));
+  assert.deepEqual([...fps], [[fp1, { commit: c1, file: 'evidence/m1.sql.log', kind: LOG }]], 'the commit that adds that version; no line');
+  assert.deepEqual(scanRange(r.git, base, c1, { allowed: new Set([fp1]) }), []);
+  // the same path with other content is another version: the allow of the first covers nothing of it
+  const c2 = r.commit('evidence/m1.sql.log', 'applied 1\napplied 2\n');
+  const fps2 = new Map();
+  assert.deepEqual(scanRange(r.git, c1, c2, { allowed: new Set([fp1]), fingerprints: fps2 }), [{ file: 'evidence/m1.sql.log', kind: LOG }]);
+  assert.deepEqual([...fps2.keys()], [scanFingerprint('evidence/m1.sql.log', LOG, blobOf(r, c2, 'evidence/m1.sql.log'))]);
+  // a range that pushes both versions is refused while either is not allowed
+  assert.deepEqual(scanRange(r.git, base, c2, { allowed: new Set([fp1]) }), [{ file: 'evidence/m1.sql.log', kind: LOG }]);
+  assert.deepEqual(scanRange(r.git, base, c2, { allowed: new Set([fp1, ...fps2.keys()]) }), []);
+});
+
+test('#43: the owner allows the forbidden names of one refusal: the same request is pushed at the next check; that allow covers no other range', async () => {
+  const r = pushRepo();
+  const { ctx, notes } = supervisorCtx(r);
+  const before = r.remoteHead();
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  const sha = r.commit('evidence/m2.sql.log', 'applied 2\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.equal(rec.outcome, 'refused');
+  assert.equal(r.remoteHead(), before);
+  const fps = ['evidence/m1.sql.log', 'evidence/m2.sql.log'].map((f) => scanFingerprint(f, LOG, blobOf(r, sha, f)));
+  assert.deepEqual(rec.allowable, [...fps].sort());
+  assert.deepEqual(rec.lines.map((l) => [l.file, l.kind, l.line]).sort(), [['evidence/m1.sql.log', LOG, undefined], ['evidence/m2.sql.log', LOG, undefined]]);
+  assert.match(rec.refusal, /^[0-9a-f]{8}$/);
+  // a refusal of names alone has an id of its own, not the id of an empty list
+  assert.notEqual(rec.refusal, '00000000');
+  assert.equal(allowRefusal(r.root, '3', rec, { now: NOW }).length, 2);
+  await pushTick(ctx, later(1));
+  assert.equal(r.remoteHead(), sha);
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
+  assert.deepEqual(notes.map((n) => n.key), ['pushRefused', 'pushAllowed']);
+  // the next range: a new log and the first one changed; neither is covered by what was allowed
+  r.commit('evidence/m3.sql.log', 'applied 3\n');
+  const sha2 = r.commit('evidence/m1.sql.log', 'applied 1 again\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(2));
+  const second = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([second.outcome, second.findings.map((f) => f.file)], ['refused', ['evidence/m1.sql.log', 'evidence/m3.sql.log']]);
+  assert.notEqual(second.refusal, rec.refusal);
+  assert.equal(r.remoteHead(), sha);
+  // allowing the first refusal again adds nothing for the second one
+  assert.equal(allowRefusal(r.root, '3', rec, { now: NOW }).length, 0);
+  await pushTick(ctx, later(3));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused');
+  assert.notEqual(r.remoteHead(), sha2);
 });

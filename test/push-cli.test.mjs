@@ -162,7 +162,7 @@ const allowRun = (root, args, env = {}) => {
   return code.then((c) => ({ code: c, lines }));
 };
 const LISTED = [
-  'push-allow 3: the last refusal is abcd1234 (commit aaaaaaa); the lines the scan found:',
+  'push-allow 3: the last refusal is abcd1234 (commit aaaaaaa); what the scan found:',
   `  ${C1.slice(0, 7)} docs/a.md:4 (credential assignment)`,
   `  ${C2.slice(0, 7)} docs/b.md:2 (credential assignment)`,
   'not allowed (push these once by hand after checking them): data/app.sqlite (forbidden name *.sqlite)',
@@ -173,7 +173,7 @@ test('push-allow without a refusal id lists the lines of the last refusal (commi
   refusedRecord(root);
   const r = await allowRun(root, ['3']);
   assert.equal(r.code, 0, r.lines.join('\n'));
-  assert.deepEqual(r.lines, [...LISTED, 'after checking them, allow these lines: turbo-run push-allow 3 abcd1234']);
+  assert.deepEqual(r.lines, [...LISTED, 'after checking them, allow exactly these: turbo-run push-allow 3 abcd1234']);
   assert.equal(fs.existsSync(allowFile(root)), false);
 });
 
@@ -185,7 +185,7 @@ test('push-allow with the id of the last refusal allows exactly its lines, outsi
   assert.deepEqual([wrong.code, wrong.lines], [1, [
     'push-allow 3: abcd0000 is not the last refusal of phase 3; nothing allowed',
     ...LISTED,
-    'after checking them, allow these lines: turbo-run push-allow 3 abcd1234',
+    'after checking them, allow exactly these: turbo-run push-allow 3 abcd1234',
   ]]);
   assert.equal(fs.existsSync(allowFile(root)), false);
   const r = await allowRun(root, ['3', 'abcd1234']);
@@ -197,7 +197,7 @@ test('push-allow with the id of the last refusal allows exactly its lines, outsi
   const text = fs.readFileSync(allowFile(root), 'utf8');
   assert.match(text, /^# phase 3, refusal abcd1234, .*: docs\/a\.md:4, docs\/b\.md:2$/m);
   const again = await allowRun(root, ['3', 'abcd1234']);
-  assert.equal(again.lines.at(-1), 'push-allow 3: these lines are allowed already; the supervisor scans the request again at its next check');
+  assert.equal(again.lines.at(-1), 'push-allow 3: these are allowed already; the supervisor scans the request again at its next check');
   assert.equal(fs.readFileSync(allowFile(root), 'utf8'), text, 'nothing added twice');
 });
 
@@ -242,6 +242,40 @@ test('push-allow with a value that is no refusal id (a line fingerprint) lists t
   const fp = await allowRun(root, ['3', '703efb85532cc520']);
   assert.equal(fp.code, 1);
   assert.equal(fp.lines[0], 'push-allow 3: 703efb85532cc520 is not the last refusal of phase 3; nothing allowed');
-  assert.equal(fp.lines.at(-1), 'after checking them, allow these lines: turbo-run push-allow 3 abcd1234');
+  assert.equal(fp.lines.at(-1), 'after checking them, allow exactly these: turbo-run push-allow 3 abcd1234');
   assert.equal(fs.existsSync(allowFile(root)), false);
+});
+
+// #43: a forbidden-name hit has fingerprints (one per version the range pushes), so push-allow lists and allows it like
+// a line; an unreadable name or an LFS pointer has none and still goes by hand.
+test('#43: push-allow lists the forbidden names of the last refusal with its lines and allows exactly them', async () => {
+  const root = tmpDir('allow');
+  fs.mkdirSync(path.join(root, '.planning', 'turbo', 'run'), { recursive: true });
+  writeJsonAtomic(recordFile(root, '3'), {
+    requestId: 'r1', phase: '3', remote: 'origin', outcome: 'refused', branch: 'main', sha: 'a'.repeat(40), refusal: 'beef0001',
+    findings: [{ file: 'art/big.psd', kind: 'lfs-content-not-scanned' }, { file: 'docs/a.md', kind: 'credential assignment' }, { file: 'logs/m1.sql.log', kind: 'forbidden name *.log' }, { file: 'logs/m2.sql.log', kind: 'forbidden name *.log' }],
+    allowable: ['0123456789abcdef', '1111111111111111', '2222222222222222', '3333333333333333'],
+    lines: [
+      { fp: '0123456789abcdef', commit: C1, file: 'docs/a.md', line: 4, kind: 'credential assignment' },
+      { fp: '1111111111111111', commit: C1, file: 'logs/m1.sql.log', kind: 'forbidden name *.log' },
+      { fp: '2222222222222222', commit: C2, file: 'logs/m1.sql.log', kind: 'forbidden name *.log' },
+      { fp: '3333333333333333', commit: C2, file: 'logs/m2.sql.log', kind: 'forbidden name *.log' },
+    ],
+    allowSeen: '',
+  });
+  const listed = [
+    'push-allow 3: the last refusal is beef0001 (commit aaaaaaa); what the scan found:',
+    `  ${C1.slice(0, 7)} docs/a.md:4 (credential assignment)`,
+    `  ${C1.slice(0, 7)} logs/m1.sql.log (forbidden name *.log)`,
+    `  ${C2.slice(0, 7)} logs/m1.sql.log (forbidden name *.log)`,
+    `  ${C2.slice(0, 7)} logs/m2.sql.log (forbidden name *.log)`,
+    'not allowed (push these once by hand after checking them): art/big.psd (lfs-content-not-scanned)',
+  ];
+  const look = await allowRun(root, ['3']);
+  assert.deepEqual([look.code, look.lines], [0, [...listed, 'after checking them, allow exactly these: turbo-run push-allow 3 beef0001']]);
+  assert.equal(fs.existsSync(allowFile(root)), false);
+  const r = await allowRun(root, ['3', 'beef0001']);
+  assert.deepEqual([r.code, r.lines], [0, [...listed, 'push-allow 3: allowed 1 line and 2 file names of refusal beef0001; the supervisor scans the request again at its next check']]);
+  assert.deepEqual([...readAllowed(root).allowed].sort(), ['0123456789abcdef', '1111111111111111', '2222222222222222', '3333333333333333']);
+  assert.match(fs.readFileSync(allowFile(root), 'utf8'), /^# phase 3, refusal beef0001, .*: docs\/a\.md:4, logs\/m1\.sql\.log, logs\/m1\.sql\.log, logs\/m2\.sql\.log$/m);
 });

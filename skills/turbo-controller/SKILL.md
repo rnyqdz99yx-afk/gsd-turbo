@@ -32,6 +32,7 @@ The run's questions are in `turbo-run questions --open --json`; `/turbo-autonomo
 
 - A lane lacks a fact (the main branch already holds a fix, an outside constraint): `turbo-run note <phase> '<text>'`.
 - A phase that waits for the user should not hold the others: `turbo-run park <phase>`.
+- The usage limit was renewed before the named time (a session waits for it): `turbo-run limit-reset`, not a stop and start.
 - A crash or a dead supervisor: `turbo-run status`, then `/turbo-autonomous` (or `/turbo-autonomous resume <phase>`).
 - Before you put anything on the user's list, check that it physically needs them: their account or 2FA, money, a device, a signature, a legal or product decision. A card that calls technical work "your session" or "your acceptance" is your work: do it, or say when you will and why not earlier.
 - Checks that a script or a headless browser can prove (turbo's UAT already runs them in the phase) are yours; ask the user only for live sessions on their own accounts and for judgement sign-offs.

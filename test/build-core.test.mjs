@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { BUILD_STEPS, HALT_KINDS, BuildFailed, adoptRound, distinctTests, envSign, haltQuestion, logTail, openBuild, ownerAsk, runStep, setStep, stepSession, takeAnswer } from '../lib/build.mjs';
+import { BUILD_STEPS, HALT_KINDS, BuildFailed, LIMIT_RESUME_TEXT, adoptRound, distinctTests, envSign, haltQuestion, logTail, openBuild, ownerAsk, runStep, setStep, stepSession, takeAnswer } from '../lib/build.mjs';
+import { writeLimitReset } from '../lib/limit-reset.mjs';
 import { loadBuildState, reconcileBuildState, saveBuildState } from '../lib/build-queue.mjs';
 import { runDir } from '../lib/paths.mjs';
 import { askOwner, laneQuestion, liveAnswer, markDelivered, readAnswers, readQuestions } from '../lib/questions.mjs';
@@ -77,6 +78,67 @@ test('stepSession runs a role under a machine slot and records its cost', async 
   assert.equal(s.pid, null, 'an ended session keeps no pid');
   const slots = fs.readdirSync(path.join(H.home, 'turbo', 'sessions')).filter((n) => /^slot-/.test(n));
   assert.deepEqual(slots, []);
+});
+
+// #35 (turbo 0.11.10; journal 2026-12-05 02:55Z): a session the account's usage limit stopped napped until the time
+// Claude Code named, though the owner had renewed the limit minutes after; nothing could end the wait. turbo-run
+// limit-reset writes the owner's word (lib/limit-reset.mjs); the nap looks for it every few seconds. Here a session the
+// limit stops (results, in order), a clock that only the naps move, and the word written at a nap (onNap).
+const STOPPED = { sessionId: 'lim-1', isError: true, exitCode: 1, result: "You've hit your 5-hour limit · resets soon", accountStop: { kind: 'usage', limit: '5-hour', resets: 'soon' }, usage: {}, wallMs: 1 };
+const FINISHED = { sessionId: 'lim-1', isError: false, exitCode: 0, result: 'done', accountStop: null, usage: {}, wallMs: 1 };
+function limitSessions(ctx, { results, onNap = () => {} }) {
+  let clock = Date.parse('2026-12-05T02:43:00.000Z');
+  const resumes = [];
+  const naps = [];
+  Object.assign(ctx.deps, {
+    now: () => new Date(clock),
+    sleep: async (ms) => {
+      naps.push(ms);
+      clock += ms;
+      onNap(clock, naps.length);
+    },
+    slot: async () => () => {},
+    runSession: async (o) => {
+      o.onStart({ sessionId: 'lim-1', pid: null, transcript: null });
+      return results.shift();
+    },
+    resumeSession: async (id, text, o) => {
+      resumes.push({ id, text, at: clock });
+      o.onStart({ pid: null });
+      return results.shift();
+    },
+  });
+  return { resumes, naps };
+}
+const review = (root) => ({ step: 'review', role: 'reviewer', effortKey: 'reviewer', agent: 'gsd-code-reviewer', prompt: 'x', cwd: root, key: '5-review' });
+
+test('#35: limit-reset ends a session\'s usage-limit wait within a few seconds: the same session goes on, long before the named time', async (t) => {
+  const { root, ctx, lines } = await opened(t);
+  let said = null;
+  const f = limitSessions(ctx, { results: [STOPPED, FINISHED], onNap: (clock, n) => { if (n === 3) said = writeLimitReset(root, new Date(clock)); } });
+  const r = await stepSession(ctx, review(root));
+  assert.equal(r.accountStop, null);
+  assert.deepEqual(f.resumes.map((x) => [x.id, x.text]), [['lim-1', LIMIT_RESUME_TEXT]]);
+  assert.equal(f.resumes[0].at, Date.parse(said.at), 'at its first look after the word');
+  assert.ok(f.naps.length === 3 && f.naps.every((ms) => ms <= 5000), `it looks for the word every few seconds: ${f.naps}`);
+  assert.ok(lines.some((l) => l.endsWith("step review: the owner said the account's usage limit has reset (turbo-run limit-reset); the same session goes on now instead of after 2026-12-05T02:58:00.000Z; this wait is not counted")), lines.join('\n'));
+  assert.deepEqual(ctx.state.limitWaits, {});
+});
+
+test('#35: a word from before a wait wakes nothing, and a wait the owner ended is not one of the waits allowed', async (t) => {
+  const { root, ctx } = await opened(t);
+  // a word from before the session's stop: the first wait goes on until the owner says it again
+  writeLimitReset(root, new Date('2026-12-05T02:40:00.000Z'));
+  ctx.deps.limitMaxWaits = 1;
+  // the owner's word at the second nap; the limit is still on: the session stops again and waits its whole time
+  const f = limitSessions(ctx, { results: [STOPPED, STOPPED, FINISHED], onNap: (clock, n) => { if (n === 2) writeLimitReset(root, new Date(clock)); } });
+  const r = await stepSession(ctx, review(root));
+  assert.equal(r.accountStop, null, 'one wait allowed, and the one the owner ended did not count');
+  assert.deepEqual(f.resumes.map((x) => [x.text, new Date(x.at).toISOString()]), [
+    [LIMIT_RESUME_TEXT, '2026-12-05T02:43:10.000Z'],
+    [LIMIT_RESUME_TEXT, '2026-12-05T02:58:10.000Z'],
+  ]);
+  assert.deepEqual(ctx.state.limitWaits, {});
 });
 
 test('an owner question becomes a held card; its answer resumes the same session once', async (t) => {
@@ -232,6 +294,72 @@ test('every halt card carries a plain context the questions module takes, techni
         else assert.equal(q.details, undefined);
       }
     }
+  }
+});
+
+// #36 (review of the fix): the plan card of a CONTEXT whose decisions GSD cannot read says in its context which ones,
+// the colon they need and what each option does (the pane shows the context alone); the details hold the bullets, the
+// file's path and GSD's message, before the problems
+const UNREAD_MESSAGE = 'Decision coverage gate: decisions could not be fully parsed — one or more `- **D-NN ...**` bullets appear malformed. Unreadable ids: D-05-01, D-05-02.';
+const FORM_LINE = 'the form GSD reads: - **D-01:** the decision (a title goes after the colon: - **D-01: Title.** the decision)';
+const TAIL_EN = "Until then nothing checks that the work plan covers them, and a new plan does not change that. Other problems left in the plan: 1. Go on (recommended) keeps the plan as it is, without that check. Try again helps only once those lines are corrected in the phase's copy of that file (path in the details): the plan is then written again and checked. Stop here: the phase waits.";
+const TAIL_RU = 'Пока их не прочитать, никто не проверит, что план работ их покрывает, и новый план этого не изменит. Других ошибок в плане: 1. «Дальше» (рекомендуется) берёт план как есть, без этой проверки. «Ещё раз» поможет, только если сначала исправить эти строки в копии файла у этой фазы (путь — в подробностях): тогда план составят заново и проверят. «Остановить»: фаза ждёт.';
+
+test('the plan card of decisions GSD cannot read names them, the colon they need and what each option does, in both languages', () => {
+  const unreadable = { file: '05-CONTEXT.md', ids: ['D-05-01', 'D-05-02'], bullets: ['- **D-05-01 Greet.** greet takes a name', '- **D-05-02** farewell prints bye'], message: UNREAD_MESSAGE, where: '/w/app/.planning/phases/05-demo/05-CONTEXT.md' };
+  const facts = { problems: ['phase decisions: GSD cannot read 2 decision bullets of 05-CONTEXT.md: D-05-01, D-05-02', '05-01 tasks: no tasks'], unreadable };
+  const en = haltQuestion('slices', { phase: '5', lang: 'en', facts, futile: true });
+  assert.equal(en.context, `GSD cannot read 2 decisions in \`05-CONTEXT.md\`: \`D-05-01\`, \`D-05-02\`. Each needs a colon right after its number, as in \`- **D-01:** the decision\`. ${TAIL_EN}`);
+  const ru = haltQuestion('slices', { phase: '5', lang: 'ru', facts, futile: true });
+  assert.equal(ru.context, `GSD не может прочитать решения в \`05-CONTEXT.md\` (2): \`D-05-01\`, \`D-05-02\`. После номера каждого нужно двоеточие, как в \`- **D-01:** решение\`. ${TAIL_RU}`);
+  for (const [lang, h] of [['en', en], ['ru', ru]]) {
+    // the option the context calls recommended is the one the card recommends, with that label
+    assert.equal(h.options[h.recommended - 1].label, lang === 'en' ? 'Go on' : 'Дальше', lang);
+    assert.deepEqual(h.options.map((o) => o.label), lang === 'en' ? ['Try again', 'Go on', 'Stop here'] : ['Ещё раз', 'Дальше', 'Остановить'], lang);
+    const q = laneQuestion({ ...h, phase: '5', id: 'ask-1', lang, planIds: ['05-01', '05-02'] });
+    assert.equal(q.context, h.context, lang);
+    assert.deepEqual(q.details, [
+      'decisions GSD cannot read (2): D-05-01, D-05-02',
+      'cannot read: - **D-05-01 Greet.** greet takes a name',
+      'cannot read: - **D-05-02** farewell prints bye',
+      FORM_LINE,
+      'file: /w/app/.planning/phases/05-demo/05-CONTEXT.md',
+      `GSD: ${UNREAD_MESSAGE}`,
+      ...facts.problems,
+    ], lang);
+  }
+  // one decision and no other problem: no count of other problems
+  const one = haltQuestion('slices', { phase: '5', lang: 'en', facts: { problems: ['phase decisions: x'], unreadable: { ...unreadable, ids: ['D-03'], bullets: ['- **D-03.** x'] } }, futile: true });
+  assert.equal(one.context, `GSD cannot read one decision in \`05-CONTEXT.md\`: \`D-03\`. Each needs a colon right after its number, as in \`- **D-01:** the decision\`. ${TAIL_EN.replace(' Other problems left in the plan: 1.', '')}`);
+  const oneRu = haltQuestion('slices', { phase: '5', lang: 'ru', facts: { problems: ['phase decisions: x'], unreadable: { ...unreadable, ids: ['D-03'], bullets: ['- **D-03.** x'] } }, futile: true });
+  assert.ok(!oneRu.context.includes('Других ошибок'), oneRu.context);
+  // more than four: the first four and how many more; more than five bullets: five, and how many more
+  const seven = { ...unreadable, ids: ['D-1', 'D-2', 'D-3', 'D-4', 'D-5', 'D-6', 'D-7'], bullets: [1, 2, 3, 4, 5, 6, 7].map((k) => `- **D-${k}** x`) };
+  const s = haltQuestion('slices', { phase: '5', lang: 'en', facts: { problems: ['phase decisions: x'], unreadable: seven }, futile: true });
+  assert.ok(s.context.startsWith('GSD cannot read 7 decisions in `05-CONTEXT.md`: `D-1`, `D-2`, `D-3`, `D-4` and 3 more. Each needs'), s.context);
+  assert.ok(haltQuestion('slices', { phase: '5', lang: 'ru', facts: { problems: ['phase decisions: x'], unreadable: seven }, futile: true }).context.startsWith('GSD не может прочитать решения в `05-CONTEXT.md` (7): `D-1`, `D-2`, `D-3`, `D-4` и ещё 3. После'));
+  assert.deepEqual(s.details.slice(1, 7), ['cannot read: - **D-1** x', 'cannot read: - **D-2** x', 'cannot read: - **D-3** x', 'cannot read: - **D-4** x', 'cannot read: - **D-5** x', 'and 2 more bullets GSD cannot read']);
+  // no id known (an id grammar GSD does not read at all)
+  const none = { file: '05-CONTEXT.md', ids: [], bullets: [], message: 'm' };
+  const n = haltQuestion('slices', { phase: '5', lang: 'en', facts: { problems: ['phase decisions: x', '05-01 tasks: no tasks'], unreadable: none }, futile: true });
+  assert.equal(n.context, `GSD cannot read the decisions in \`05-CONTEXT.md\`: each needs the form \`- **D-01:** the decision\`. ${TAIL_EN}`);
+  const nRu = haltQuestion('slices', { phase: '5', lang: 'ru', facts: { problems: ['phase decisions: x', '05-01 tasks: no tasks'], unreadable: none }, futile: true });
+  assert.equal(nRu.context, `GSD не может прочитать решения в \`05-CONTEXT.md\`: каждому нужен вид \`- **D-01:** решение\`. ${TAIL_RU}`);
+  assert.deepEqual(n.details, [FORM_LINE, 'GSD: m', 'phase decisions: x', '05-01 tasks: no tasks']);
+  // a plan card with no decisions problem says what it said before
+  assert.equal(haltQuestion('slices', { phase: '5', lang: 'en', facts: { problems: ['05-01 tasks: no tasks'] }, futile: true }).context, 'Problems left in the work plan: 1. Go on takes the plan as it is. Try again would end the same way: not every problem is in what a new plan writes.');
+});
+
+test('the plan card of decisions GSD cannot read stays within a card\'s context for twelve long ids and a long file name', () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `D-123-AUTH-SESSION-${String(i + 1).padStart(2, '0')}`);
+  const unreadable = { file: '123.45-a-rather-long-phase-name-for-the-test-CONTEXT.md', ids, bullets: ids.map((id) => `- **${id}** x`), message: UNREAD_MESSAGE, where: '/w/x' };
+  for (const lang of ['en', 'ru']) {
+    const h = haltQuestion('slices', { phase: '5', lang, facts: { problems: ['a', 'b', 'c', 'd'], unreadable }, futile: true });
+    assert.ok([...h.context].length <= 600, `${lang}: ${[...h.context].length}`);
+    // the questions module takes it whole: plain words, nothing cut
+    assert.equal(laneQuestion({ ...h, phase: '5', id: 'ask-1', lang, planIds: ['05-01', '05-02'] }).context, h.context, lang);
+    assert.ok(h.context.includes('`D-123-AUTH-SESSION-01`'), lang);
+    assert.match(h.context, lang === 'en' ? /`D-123-AUTH-SESSION-01`(?:, `[^`]+`)* and \d+ more\. Each needs/ : /`D-123-AUTH-SESSION-01`(?:, `[^`]+`)* и ещё \d+\. После/, lang);
   }
 });
 

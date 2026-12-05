@@ -15,6 +15,7 @@ import { loadBuildState, reconcileBuildState, setSlice } from '../lib/build-queu
 import { writeOwnerStop } from '../lib/autostart.mjs';
 import { runDir } from '../lib/paths.mjs';
 import { appendInbox } from '../lib/inbox.mjs';
+import { writeLimitReset } from '../lib/limit-reset.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -630,6 +631,28 @@ test('a builder the account\'s usage limit stopped waits for the reset and goes 
   assert.deepEqual(b.map((x) => Boolean(x.resume)), [false, true, true], 'the same session goes on after each reset');
   assert.equal(r.lines.filter((l) => / slice 05-01: the account's usage limit stopped its session \(resets soon\)/.test(l)).length, 2, r.lines.join('\n'));
   assert.deepEqual(r.ctx.state.limitWaits ?? {}, {});
+});
+
+// #35 (turbo 0.11.10): a builder the weekly limit stopped held every new slice until the named reset, hours after the
+// owner renewed the limit. limit-reset's word ends the wait: the same session goes on, and the slices it held start.
+test('#35: limit-reset ends a builder\'s usage-limit wait: the same session goes on and the slices the wait held start, hours before the named reset', { timeout: 240000 }, async (t) => {
+  const r = await loopRig(t, { slices: { ...BUILT, '05-01': { files: files('a'), limit: 1, limitResets: 'Dec 31, 11pm (UTC)' } } });
+  r.ctx.deps.limitLookMs = 20;
+  let saidAt = null;
+  every(t, () => {
+    // the word once 05-02 is merged: 05-03, which waits for it, is held by the wait until then
+    if (r.ctx.state.slices['05-02'].state !== 'merged' || !r.lines.some((l) => / slice 05-01: the account's usage limit stopped its session/.test(l))) return false;
+    saidAt = writeLimitReset(r.root).at;
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const s = r.ctx.state.slices;
+  assert.deepEqual(Object.values(s).map((x) => x.state), Array(4).fill('merged'));
+  assert.ok(Date.parse(s['05-03'].at.dispatched) >= Date.parse(saidAt), '05-03 started after the word');
+  assert.deepEqual(r.a.acts().filter((x) => x.role === 'builder' && x.plan === '05-01').map((x) => Boolean(x.resume)), [false, true], 'the same session goes on');
+  assert.equal(s['05-01'].retries, 0);
+  assert.ok(r.lines.some((l) => / slice 05-01: the owner said the account's usage limit has reset \(turbo-run limit-reset\); the same session goes on now instead of after /.test(l)), r.lines.join('\n'));
+  assert.deepEqual(r.ctx.state.limitWaits, {});
 });
 
 test('a usage limit that does not reset in the waits allowed, and an expired login, end in the card that names them', async (t) => {

@@ -165,6 +165,8 @@ const DECISION_ROWS = [
   // review of #36, finding 2: repaired, D-01 would fold D-02 (which GSD reads) into its text (#3169) and the gate would
   // pass without D-02; the repair leaves it, and GSD still names D-01 for the owner's card
   { name: 'a deeper decision under an unreadable one', bullets: ['- **D-01 Title.** body', '  - **D-02:** sub'], cite: ['D-01', 'D-02'], unreadable: ['D-01'], repaired: [], stays: ['D-01'] },
+  // second review: a plain bullet does not end GSD's open decision, so D-02 would still be folded into a repaired D-01
+  { name: 'a deeper decision after a plain bullet', bullets: ['- **D-01 Title.** body', '- plain note', '  - **D-02:** sub'], cite: ['D-01', 'D-02'], unreadable: ['D-01'], repaired: [], stays: ['D-01'] },
 ];
 
 for (const row of DECISION_ROWS) {

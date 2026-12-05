@@ -264,6 +264,19 @@ test('#40: a failed prep whose commits touch anything outside its phase director
   assert.deepEqual([branchOf(s2), head(s2), keptRefs(s2)], ['turbo/p3', work, []]);
 });
 
+test('#40: a refusal after the keep (an install that failed lately) still carries the kept ref; the commits stay kept', () => {
+  const { p, t, s1 } = ready({ files: LOCK });
+  prepareSlot(p.root, 1, { kind: 'prep', phase: '4' }, t.deps);
+  const tip = commitIn(s1, { '.planning/phases/04-setup/04-CONTEXT.md': '# context\n' }, 'docs(04): capture phase context');
+  releaseSlot(p.root, 1, { outcome: 'failed', config: t.config });
+  // another install command: the slot needs an install, and that one failed lately
+  const config = { ...t.config, lanes: { ...t.config.lanes, install: 'npm install' } };
+  const failing = { ...t.deps, config, jobAllowed: allowedFor, background: () => ({ pid: 1 }), failedInstall: () => ({ command: 'npm install', dir: '', k: 2, code: 1, tail: 'E404' }) };
+  const ref = 'refs/turbo/kept/prep-4-20261013T120000Z';
+  assert.throws(() => prepareSlot(p.root, 1, { kind: 'annotate' }, failing), (e) => e instanceof SlotRefused && e.code === 'install' && e.kept?.ref === ref && e.kept.tip === tip);
+  assert.deepEqual(keptRefs(s1), [`${ref} ${tip}`]);
+});
+
 test('#40: remove keeps a slot whose kept ref holds commits main lacks; nothing removed', () => {
   const { p, t, s1 } = ready();
   gitIn(s1, 'checkout', '-q', '-b', 'turbo/prep-9');

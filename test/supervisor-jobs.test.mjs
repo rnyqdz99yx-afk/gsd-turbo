@@ -587,9 +587,18 @@ test('#40: the commits of a failed prep job a slot prepare kept aside are logged
   h.ctx.deps.slots.prepare = (slot, job) => ({ ...prepare(slot, job), kept });
   const s = await tick(freshLanes(), h.ctx);
   assert.deepEqual(Object.keys(s.lanes), ['annotate']);
-  const line = `slot 1: the failed prep-48 job's commits on turbo/prep-48 touch only what that job may change; kept under refs/turbo/kept/prep-48-20261205T030000Z (git log refs/turbo/kept/prep-48-20261205T030000Z in ${h.slots[0].path}); the slot goes on from the main branch`;
+  const line = `slot 1: the failed prep-48 job's commits on turbo/prep-48 touch only what that job may change; kept under refs/turbo/kept/prep-48-20261205T030000Z (git log refs/turbo/kept/prep-48-20261205T030000Z in ${h.slots[0].path})`;
   assert.deepEqual(h.logs.filter((l) => l.includes('refs/turbo/kept')), [line], h.logs.join('\n'));
   assert.deepEqual(h.notes, []);
+  // a refusal after the keep (a failed install, say) still names the kept ref, once
+  const r = lanesHarness({ phases: [P('1', [], true)], jobs: (o, hh) => hh.jobList });
+  r.jobList = [{ kind: 'annotate', phase: null }];
+  r.ctx.deps.slots.prepare = () => {
+    throw Object.assign(new Error('npm ci in the project root failed in slot 1'), { name: 'SlotRefused', code: 'install', kept });
+  };
+  await tick(freshLanes(), r.ctx);
+  assert.deepEqual(r.logs.filter((l) => l.includes('refs/turbo/kept')), [line.replace(h.slots[0].path, r.slots[0].path)], r.logs.join('\n'));
+  assert.ok(r.logs.includes('slot 1 refused annotate: npm ci in the project root failed in slot 1'), r.logs.join('\n'));
 });
 
 test('v0.11.5: the daemon start sweeps the lane temp directories no lane uses: kept for the lanes it takes up, the last run recorded and the slots\' jobs', () => {

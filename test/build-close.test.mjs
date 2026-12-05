@@ -852,6 +852,153 @@ test('uat: gaps accepted at the verify card never skip the report\'s human items
   }
 });
 
+// #37 (reported on 0.11.10): verify read human_needed, then a later step (the security audit's fixer) changed code the
+// report covers, and GSD read the report as stale when the UAT step started. Nothing there handled it: no UAT file was
+// seeded, and turbo-run uat defer --rulings failed with «no UAT file», which failed the build. statuses: what gsd-tools'
+// verification status answers first, in turn (then the report on disk, as the rig's gsd-tools reads it); reports: what
+// the verifier writes, in turn. turbo-run uat plan and uat defer answer as the CLI does when no UAT file is on disk.
+const UAT_REL = `${REL}/05-UAT.md`;
+const NO_UAT = { code: 1, out: 'no UAT file in 05-demo (GSD writes it when verification is human_needed)' };
+const humanReport = (words) => ['---', 'phase: 05-demo', `verified: ${words}`, 'status: human_needed', 'human_verification:', '  - test: "the greeting shows"', '    expected: "it reads hello"', '---', '', '# Verification', ''].join('\n');
+async function uatStart(t, { statuses = ['stale'], report = humanReport('first run'), reports = [], rounds = 0, uat = null } = {}) {
+  const h = { statuses: [...statuses] };
+  const gsd = (args, { json = true } = {}) => {
+    if (args[0] === 'verification' && h.statuses.length) return { status: h.statuses.shift() };
+    const core = gsdCoreDir(h.root);
+    return json ? runGsdJson(core, args, { cwd: h.root }) : gsdText(core, h.root, args);
+  };
+  const onDisk = () => fs.existsSync(path.join(h.root, ...UAT_REL.split('/')));
+  const r = await closeRig(t, {
+    deps: { gsd, lint: lintOk },
+    script: { verifications: reports.map((text) => ({ path: `${REL}/05-VERIFICATION.md`, text })), plans: GAP_PLAN, uatResult: { path: UAT_REL, text: uatFile([[1, 'the greeting shows', 'pass']]) } },
+    setup: (x) => {
+      h.root = x.root;
+      x.write(`${REL}/05-VERIFICATION.md`, report);
+      if (uat) x.write(UAT_REL, uat);
+      x.commit('docs(phase-5): verification');
+    },
+    turbo: {
+      'uat plan': () => (onDisk() ? json({ items: [{ test: 1 }] }) : NO_UAT),
+      'uat defer': () => (onDisk() ? null : NO_UAT),
+      'uat owner-request': json({ needsOwner: false, sign: [] }),
+    },
+  });
+  r.ctx.state.gapRounds = rounds;
+  r.ctx.save();
+  return r;
+}
+const agentsOf = (f) => f.calls().map((c) => c.argv[c.argv.indexOf('--agent') + 1]);
+// the step failed before UAT, in words that name the status, never at turbo-run uat defer
+const failsBeforeUat = (status) => (err) => {
+  assert.match(err.message, new RegExp(`^verification ${status} before UAT: `));
+  assert.doesNotMatch(err.message, /no UAT file/);
+  return true;
+};
+
+test('uat: a report read as stale when the step starts is verified again first; human_needed seeds the UAT file from its items and the step completes (#37)', async (t) => {
+  const r = await uatStart(t, { reports: [humanReport('again')] });
+  assert.equal(await runStep(r.ctx, 'uat'), 'done');
+  // the verifier exactly once more, before UAT
+  assert.deepEqual(agentsOf(r.f), ['gsd-verifier', 'turbo-uat']);
+  assert.ok(r.git('log', '--format=%s').split(/\r?\n/).includes('test(05): persist human verification items as UAT'));
+  assert.ok(r.turbo.args().some((a) => a.join(' ') === 'uat defer 5 --rulings'));
+  assert.match(fs.readFileSync(reportIn(r.root), 'utf8'), /^status: passed$/m, 'GSD\'s UAT predicate passed the report after UAT');
+});
+
+test('uat: a stale report the verifier writes passed again ends the step as a passed report does (#37)', async (t) => {
+  const r = await uatStart(t, { reports: [verification('passed')] });
+  assert.equal(await runStep(r.ctx, 'uat'), 'skipped');
+  assert.equal(r.ctx.state.steps.uat.why, 'verification passed: nothing to check by hand');
+  assert.deepEqual(r.turbo.calls, []);
+  assert.deepEqual(agentsOf(r.f), ['gsd-verifier']);
+});
+
+test('uat: a stale report the verifier writes with a goal not met that nobody accepted opens the verify door before UAT, with the answers it has at the end of the step (#37)', async (t) => {
+  // gap_rounds left: a gap round from the report
+  const a = await uatStart(t, { reports: [gapsAndHuman] });
+  assert.equal(await runStep(a.ctx, 'uat'), 'gap');
+  assert.equal(a.ctx.state.gapRounds, 1);
+  assert.ok(slicersOf(a.f)[0].stdin.includes(`${REL}/05-VERIFICATION.md`));
+  assert.deepEqual(a.turbo.calls, []);
+  // past gap_rounds: the verify card; the owner's own Go on accepts the goal and the step goes on to the report's item
+  // to check by hand (#12)
+  for (const [option, by, out] of [[1, 'pane', 'gap'], [2, 'pane', 'done'], [2, 'agent', 'stopped']]) {
+    const r = await uatStart(t, { reports: [gapsAndHuman], rounds: 1 });
+    const seen = answerBy(t, r.root, option, by);
+    assert.equal(await runStep(r.ctx, 'uat'), out, `${option} ${by}`);
+    assert.match(seen[0].question, /still finds gaps after the extra rounds/);
+    assert.equal(agentsOf(r.f).filter((x) => x === 'turbo-uat').length, out === 'done' ? 1 : 0, `${option} ${by}`);
+    if (out === 'gap') assert.equal(r.ctx.state.gapRounds, 2);
+    if (out === 'done') {
+      assert.deepEqual([r.ctx.state.steps.verify.accepted, r.ctx.state.steps.verify.acceptedBy], [seen[0].id, 'pane']);
+      assert.ok(r.git('log', '--format=%s').split(/\r?\n/).includes('test(05): persist human verification items as UAT'));
+    }
+    if (out === 'stopped') assert.match(readLaneStatus(r.root, '5').reason, /^phase 5 build stopped at step uat: GSD refuses to complete the phase/);
+  }
+  // a relaunch while that card waits answers it; the owner's Go on goes on to UAT, never ends the step without it
+  const w = await uatStart(t, { reports: [gapsAndHuman], rounds: 1 });
+  w.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) writeOwnerStop(w.ctx.control);
+  };
+  assert.equal(await runStep(w.ctx, 'uat'), 'paused');
+  w.ctx.release();
+  const again = await openBuild(w.root, '5', { resume: true, deps: { ...w.ctx.deps, checkpoint: () => {} } });
+  t.after(() => again.release());
+  answerBy(t, w.root, 2, 'pane');
+  assert.equal(await runStep(again, 'uat'), 'done');
+  assert.equal(readQuestions(w.root, '5').length, 1, 'no card asked again');
+  assert.deepEqual(agentsOf(w.f), ['gsd-verifier', 'turbo-uat']);
+});
+
+test('uat: a report still stale after the verifier ran again fails the step before UAT, naming the status (#37)', async (t) => {
+  const r = await uatStart(t, { statuses: ['stale', 'stale'], reports: [humanReport('again')] });
+  await assert.rejects(runStep(r.ctx, 'uat'), failsBeforeUat('stale'));
+  assert.deepEqual(agentsOf(r.f), ['gsd-verifier']);
+  assert.deepEqual(r.turbo.calls, []);
+});
+
+test('uat: with no UAT file, a status the step cannot run UAT on fails before UAT in plain words; a goal not met opens the door (#37)', async (t) => {
+  // statuses gsd-tools answers besides the verifier's own three, read at once or after the verifier ran again
+  for (const status of ['missing', 'unparseable', 'phase_dir_not_found']) {
+    const r = await uatStart(t, { statuses: [status] });
+    await assert.rejects(runStep(r.ctx, 'uat'), failsBeforeUat(status));
+    assert.deepEqual([r.turbo.calls, agentsOf(r.f)], [[], []], status);
+  }
+  const m = await uatStart(t, { reports: ['---\nphase: 05-demo\n---\n\n# Verification\n'] });
+  await assert.rejects(runStep(m.ctx, 'uat'), failsBeforeUat('missing'));
+  // human_needed whose report lists no item to check by hand
+  const h = await uatStart(t, { statuses: [], report: verification('human_needed') });
+  await assert.rejects(runStep(h.ctx, 'uat'), failsBeforeUat('human_needed'));
+  assert.deepEqual(h.turbo.calls, []);
+  // a goal not met that nobody accepted, read at once: the same door (a gap round here)
+  const g = await uatStart(t, { statuses: [], report: gapsAndHuman });
+  assert.equal(await runStep(g.ctx, 'uat'), 'gap');
+  assert.deepEqual(g.turbo.calls, []);
+});
+
+test('uat: a stale report with a UAT file already written goes to UAT first, as before; the verifier runs again after it (#37)', async (t) => {
+  // (the UAT's own writes leave the report stale: a relaunch in the middle of the UAT reads it so)
+  const r = await uatStart(t, { statuses: ['stale', 'stale'], reports: [verification('passed')], uat: uatFile([[1, 'the greeting shows', '[pending]']]) });
+  assert.equal(await runStep(r.ctx, 'uat'), 'done');
+  assert.deepEqual(agentsOf(r.f), ['turbo-uat', 'gsd-verifier']);
+});
+
+test('uat: a build that failed on a stale report at the start of the step goes through when it is resumed (#37)', async (t) => {
+  const r = await uatStart(t, { reports: [humanReport('again')] });
+  // as the failed run left it: step uat running, the lane failed on turbo-run uat defer
+  for (const s of BUILD_STEPS.slice(0, BUILD_STEPS.indexOf('uat'))) setStep(r.ctx.state, s, { state: 'done' });
+  setStep(r.ctx.state, 'uat', { state: 'running' });
+  r.ctx.state.step = 'uat';
+  r.ctx.save();
+  writeLaneStatus(r.root, '5', 'failed', { reason: `turbo-run uat defer 5 --rulings: ${NO_UAT.out}`, at: new Date().toISOString() });
+  r.ctx.release();
+  const again = await openBuild(r.root, '5', { resume: true, deps: r.ctx.deps });
+  t.after(() => again.release());
+  assert.equal(again.state.step, 'uat');
+  assert.equal(await runStep(again, 'uat'), 'done');
+  assert.deepEqual(agentsOf(r.f), ['gsd-verifier', 'turbo-uat']);
+});
+
 // review of 0.11.7: gaps the owner accepted as they are on a gap round's card (GSD's overrides, state.gapOverrides) were
 // named «accepted by the owner's assistant, not by the owner» when the assistant answered the verify card, and the owner's
 // request file said they wait for a step outside the code. Who accepted a gap comes from its override's own record.

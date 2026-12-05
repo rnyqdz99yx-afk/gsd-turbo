@@ -214,6 +214,27 @@ test('Gates: a phase whose gate a running phase declares waits; one whose gate a
   assert.deepEqual(Object.keys(s.lanes), ['1', '3']);
 });
 
+// #40: a slot refused for a branch with commits main lacks (one lib/slots.mjs does not keep aside) reaches the owner
+// through the slotRefused notice, which names the slot, the branch and both ways out: once per slot and reason, not at
+// each retry after blocked_minutes_before_notify; a refusal for another branch is told again.
+test('#40: a slot refused for a leftover branch is told to the owner once per slot and branch, not at every retry', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2')], slots: 2, lanes: annotated({ 1: A('a/**'), 2: A('b/**') }) });
+  const why = (b) => `slot 2 has branches with commits main does not have (${b}): nothing was changed; merge their work, or when it is not needed delete them in ${h.slots[1].path} (git branch -D <branch>)`;
+  h.refuse[2] = why('turbo/prep-48');
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1']);
+  for (let i = 0; i < 6; i++) {
+    h.advance(11);
+    s = await tick(s, h.ctx);
+  }
+  assert.equal(h.prepared.filter(([k]) => k === 2).length, 7, 'offered again after each window');
+  assert.deepEqual(h.notes.filter((x) => x.key === 'slotRefused').map((x) => x.vars), [{ k: 2, why: why('turbo/prep-48'), minutes: 10 }]);
+  h.refuse[2] = why('turbo/prep-49');
+  h.advance(11);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.notes.filter((x) => x.key === 'slotRefused').map((x) => x.vars.why), [why('turbo/prep-48'), why('turbo/prep-49')]);
+});
+
 test('laneStopped, slotUntrusted and slotRefused in en and ru', () => {
   const slot = 'C:\\Users\\dev\\app.turbo\\lane-2';
   assert.deepEqual(msg('en', 'laneStopped', { phase: '2', why: 'launch', slot, error: 'launch phase 2 failed: boom' }), {

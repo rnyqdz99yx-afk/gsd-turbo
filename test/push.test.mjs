@@ -1294,3 +1294,38 @@ test('#43: a mask never relaxes a name that is a secret by itself, and the refus
   // the owner may still allow them after a review, by the refusal's id
   assert.deepEqual(rec.lines.map((l) => l.file).sort(), ['.env.log', 'certs/site.pem']);
 });
+
+// #43: the masks come from the remote branch, so without this a lane could get one there in two steps: a clean push that
+// adds the key, then the logs in the next one. A range that adds a mask is refused until the owner allows it.
+test('#43: a range that adds a mask to push.allow_names is refused until the owner allows it, so a clean push cannot hand the next one a mask', async () => {
+  const r = pushRepo();
+  const { ctx } = supervisorCtx(r);
+  const before = r.remoteHead();
+  const sha = r.commit(TURBO_CONFIG, config(['**/*.sql.log']));
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.outcome, rec.findings], ['refused', [{ file: TURBO_CONFIG, kind: 'push.allow_names widened', note: 'adds **/*.sql.log' }]]);
+  assert.equal(r.remoteHead(), before);
+  const fp = scanFingerprint(TURBO_CONFIG, 'push.allow_names widened', '**/*.sql.log');
+  assert.deepEqual(rec.lines, [{ fp, commit: sha, file: TURBO_CONFIG, kind: 'push.allow_names widened' }]);
+  // the owner checked the new mask and allows it: pushed, and from then on it counts
+  allowRefusal(r.root, '3', rec, { now: NOW });
+  await pushTick(ctx, later(1));
+  assert.equal(r.remoteHead(), sha);
+  const log = r.commit('evidence/m1.sql.log', 'applied 1\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(2));
+  assert.equal(r.remoteHead(), log);
+  // a range that drops or keeps masks gains nothing: no finding
+  r.commit(TURBO_CONFIG, config([]));
+  const dropped = r.commit('src/a.mjs', 'export const a = 1;\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(3));
+  assert.equal(r.remoteHead(), dropped);
+  // a mask added again after the owner dropped it is a new finding
+  r.commit(TURBO_CONFIG, config(['**/*.sql.log', '**/*.log']));
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(4));
+  assert.deepEqual(readJson(recordFile(r.root, '3')).findings, [{ file: TURBO_CONFIG, kind: 'push.allow_names widened', note: 'adds **/*.sql.log, **/*.log' }]);
+});

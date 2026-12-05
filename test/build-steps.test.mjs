@@ -2,6 +2,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { BuildFailed, openBuild, runStep } from '../lib/build.mjs';
@@ -22,14 +23,14 @@ const PLAN1 = compactPlan({ id: '05-01' });
 const PLAN2 = compactPlan({ id: '05-02', wave: 2, deps: ['05-01'], files: ['src/b.js', 'test/b.test.js'], reqs: ['DEMO-02'], decisions: ['D-02'] });
 const PLANS = { [`${REL}/05-01-PLAN.md`]: PLAN1, [`${REL}/05-02-PLAN.md`]: PLAN2 };
 
-// A rig whose gsd records its calls; ctx opened and released after the test. refuse(args): a text gsd-tools answers
-// instead of running (null: it runs), as a commit GSD refused.
+// A rig whose gsd records its calls; ctx opened and released after the test. refuse(args, root): a text gsd-tools
+// answers instead of running (null: it runs), as a commit GSD refused.
 async function rig(t, { project = {}, script = {}, deps = {}, refuse = () => null } = {}) {
   const calls = [];
   const holder = {};
   const gsd = (args, { json = true } = {}) => {
     calls.push(args);
-    const refused = refuse(args);
+    const refused = refuse(args, holder.root);
     if (refused !== null) return refused;
     const core = gsdCoreDir(holder.root);
     return json ? runGsdJson(core, args, { cwd: holder.root }) : gsdText(core, holder.root, args);
@@ -288,7 +289,12 @@ test('slice: a CONTEXT changed in the checkout with no card on its decisions is 
 // review of #36, finding 7: a repair GSD would not commit is undone (the file and the index), the round goes on as if
 // nothing was repaired, and the card names the bullets; the build never fails on it
 test('slice: a repair that cannot be committed is undone, and the card names the bullets', async (t) => {
-  const refuse = (args) => (args[0] === 'commit' && /decisions in the form GSD reads/.test(args[1]) ? '{"committed":false,"reason":"pre-commit hook refused"}' : null);
+  // refused as a pre-commit hook refuses: after GSD staged the files, so the repair is in the index too
+  const refuse = (args, root) => {
+    if (args[0] !== 'commit' || !/decisions in the form GSD reads/.test(args[1])) return null;
+    execFileSync('git', ['add', '-A', '--', ...args.slice(args.indexOf('--files') + 1)], { cwd: root, stdio: 'pipe' });
+    return '{"committed":false,"reason":"pre-commit hook refused"}';
+  };
   const { root, git, write, commit, ctx, lines } = await rig(t, { script: { plans: PLANS }, deps: { lint: decisionLint() }, refuse });
   const bad = contextWith('- **D-01 Greet.** greet takes a name', '- **D-02** farewell prints bye');
   write(CTX_REL, bad);
@@ -299,6 +305,7 @@ test('slice: a repair that cannot be committed is undone, and the card names the
   assert.equal(await runStep(ctx, 'slice'), 'done');
   assert.equal(readContext(root), bad);
   assert.equal(git('status', '--porcelain', '--', CTX_REL), '', 'neither the file nor the index keeps the repair');
+  assert.equal(git('diff', '--cached', '--name-only'), '', 'nothing left staged');
   assert.ok(lines.some((l) => l.endsWith(`build: warn: decisions: the repair of 2 bullet(s) of ${CTX_REL} could not be committed (gsd-tools commit "docs(phase-5): decisions in the form GSD reads": pre-commit hook refused); the file is back as it was`)), lines.join('\n'));
   assert.ok(card.context.startsWith('GSD cannot read 2 decisions in `05-CONTEXT.md`: `D-01`, `D-02`.'), card.context);
   assert.deepEqual(card.details.slice(0, 3), ['decisions GSD cannot read (2): D-01, D-02', 'cannot read: - **D-01 Greet.** greet takes a name', 'cannot read: - **D-02** farewell prints bye']);

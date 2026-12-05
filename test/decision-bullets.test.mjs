@@ -117,6 +117,24 @@ test('a bullet with a deeper decision bullet under it stays as it is: the repair
   assert.deepEqual(repairDecisionBullets(flat).ids, ['D-01']);
 });
 
+// second review of #36: GSD keeps a decision open past a plain bullet at any depth (only a blank line, a ### heading or
+// a bullet as shallow that is a decision or attempts an id ends it), so a deeper decision after such a bullet is folded
+test('a plain bullet does not end the bullet\'s scope: a deeper decision after it still keeps the bullet as it is', () => {
+  const reader = context('- **D-01 Title.** body', '- plain note', '  - **D-02:** sub');
+  assert.deepEqual(repairDecisionBullets(reader), { text: reader, ids: [] });
+  const shallower = context('  - **D-01 Title.** body', '- plain shallower', '    - **D-02:** deep');
+  assert.deepEqual(repairDecisionBullets(shallower), { text: shallower, ids: [] });
+  // the scope does end at a blank line, a ### heading, or a decision (or an id attempt) as shallow
+  for (const [name, between] of [['blank line', ''], ['heading', '### Other'], ['decision', '- **D-03:** next'], ['id attempt', '- **D-04 Other.** next']]) {
+    assert.ok(repairDecisionBullets(context('- **D-01 Title.** body', '- plain note', between, '  - **D-02:** sub')).ids.includes('D-01'), name);
+  }
+  // the issue's shapes followed by plain bullets and prose, with no decision id below: still repaired
+  const issue = context('- **D-05-01 Greet takes a name.** greet() returns Hello', '- **D-05-02** farewell prints bye', '- plain note', '  - nested plain', '- another note', 'prose', '- **D-05-03:** logs nothing');
+  const r = repairDecisionBullets(issue);
+  assert.deepEqual(r.ids, ['D-05-01', 'D-05-02']);
+  assert.equal(r.text, issue.replace('- **D-05-01 Greet', '- **D-05-01: Greet').replace('- **D-05-02**', '- **D-05-02:**'));
+});
+
 // finding 5: an id without a digit is prose (D-Day, D-Bus), never a decision turbo makes
 test('an id with no digit is prose, never repaired', () => {
   const text = context('- **D-Day planning** ship on Friday', '- **D-Bus integration** over the session bus', '- **D-INFRA-02 Infra.** body');

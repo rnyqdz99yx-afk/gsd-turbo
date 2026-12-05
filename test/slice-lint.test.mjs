@@ -131,6 +131,7 @@ test('gsdVerdict: exit 0 and 1 are verdicts, any other exit is not', () => {
   fs.writeFileSync(path.join(core, 'VERSION'), '1.17.0\n');
   fs.mkdirSync(path.join(core, 'bin'));
   fs.writeFileSync(path.join(core, 'bin', 'gsd-tools.cjs'), [
+    'if (process.env.STUB_WARN) process.stderr.write(process.env.STUB_WARN);',
     'if (process.env.STUB_SILENT) process.stdout.write("valid\\n");',
     'else process.stdout.write(JSON.stringify({ argv: process.argv.slice(2) }) + "\\n");',
     'process.exit(Number(process.env.STUB_EXIT || 0));',
@@ -148,6 +149,8 @@ test('gsdVerdict: exit 0 and 1 are verdicts, any other exit is not', () => {
   const argv = ['verify', 'plan-structure', 'p', '--cwd', cwd];
   assert.deepEqual(run(), { code: 0, json: { argv } });
   assert.deepEqual(run({ STUB_EXIT: '1' }), { code: 1, json: { argv } });
+  // #36: what a verdict wrote on stderr comes with it (GSD's warnings about decision bullets it could not read)
+  assert.deepEqual(run({ STUB_WARN: 'parseDecisions: ignored unparseable decision bullet: - **D-01** x\n' }), { code: 0, json: { argv }, stderr: 'parseDecisions: ignored unparseable decision bullet: - **D-01** x\n' });
   assert.equal(run({ STUB_EXIT: '69' }).code, 69);
   assert.deepEqual(run({ STUB_SILENT: '1' }), { code: 0, json: null });
   const missing = gsdVerdict(tmpDir('nocore'), ['verify', 'plan-structure', 'p'], { cwd });
@@ -186,12 +189,41 @@ test('decisions come from GSD\'s decision-coverage gate', () => {
   const uncovered = { passed: false, skipped: false, total: 3, covered: 2, uncovered: [{ id: 'D-03', text: 'logs nothing', category: '' }] };
   assert.deepEqual(lint(root, { decision: uncovered }).r.problems, [{ plan: null, kind: 'decisions', detail: 'D-03 (logs nothing) is cited by no slice' }]);
   const unparsed = { passed: false, reason: 'could-not-parse', message: 'Decision coverage gate: could not parse decisions' };
-  assert.deepEqual(lint(root, { decision: unparsed }).r.problems, [{ plan: null, kind: 'decisions', detail: 'Decision coverage gate: could not parse decisions' }]);
+  assert.deepEqual(lint(root, { decision: unparsed }).r.problems, [{ plan: null, kind: 'decisions', detail: 'Decision coverage gate: could not parse decisions', unreadable: { file: '05-CONTEXT.md', ids: [], bullets: [], message: 'Decision coverage gate: could not parse decisions' } }]);
+  const usage = { passed: false, skipped: false, reason: 'missing context path argument', message: 'Decision coverage gate called without a context path argument' };
+  assert.deepEqual(lint(root, { decision: usage }).r.problems, [{ plan: null, kind: 'decisions', detail: 'Decision coverage gate called without a context path argument' }]);
   assert.deepEqual(lint(root, { decision: { passed: true, skipped: true } }).r.problems, []);
   assert.deepEqual(lint(root, { decision: { passed: false, skipped: true, reason: 'gate disabled' } }).r.problems, [], 'GSD skipped the gate');
   const { r, calls } = lint(phase({ context: false }));
   assert.equal(r.ok, true);
   assert.ok(!calls.some((c) => c[0] === 'check'), 'no CONTEXT.md, no decision check');
+});
+
+// #36: GSD 1.24 names the decision bullets it could not read (its verdict's unreadable ids, a warning line per bullet on
+// stderr); the problem leads with their count and ids (a card shows 300 characters a line) and carries all of it
+test('decisions GSD cannot read: the problem names them and carries GSD\'s ids, warning lines and message', () => {
+  const root = phase();
+  const message = 'Decision coverage gate: decisions could not be fully parsed — one or more `- **D-NN ...**` bullets appear malformed. Unreadable ids: D-05-01, D-05-02.';
+  const decision = { passed: false, skipped: false, reason: 'could-not-parse', total: null, covered: null, unreadable: ['D-05-01', 'D-05-02'], message };
+  const decisionStderr = [
+    'parseDecisions: ignored unparseable decision bullet: - **D-05-01 Greet.** greet takes a name',
+    'parseDecisions: ignored unparseable decision bullet: - **D-05-02** farewell prints bye',
+    '(node:1) ExperimentalWarning: something else', '',
+  ].join('\r\n');
+  const bullets = ['- **D-05-01 Greet.** greet takes a name', '- **D-05-02** farewell prints bye'];
+  assert.deepEqual(lint(root, { decision, decisionStderr }).r.problems, [{
+    plan: null, kind: 'decisions', detail: 'GSD cannot read 2 decision bullets of 05-CONTEXT.md: D-05-01, D-05-02',
+    unreadable: { file: '05-CONTEXT.md', ids: ['D-05-01', 'D-05-02'], bullets, message },
+  }]);
+  // an older GSD's verdict without the ids: the warning lines name them
+  const older = { passed: false, reason: 'could-not-parse', message: 'Decision coverage gate: decisions could not be fully parsed' };
+  const one = 'parseDecisions: ignored unparseable decision bullet: - **D-05-02** farewell prints bye\n';
+  assert.deepEqual(lint(root, { decision: older, decisionStderr: one }).r.problems, [{
+    plan: null, kind: 'decisions', detail: 'GSD cannot read 1 decision bullet of 05-CONTEXT.md: D-05-02',
+    unreadable: { file: '05-CONTEXT.md', ids: ['D-05-02'], bullets: ['- **D-05-02** farewell prints bye'], message: older.message },
+  }]);
+  // the problem the slicer cannot fix, and never one a decision no slice cites
+  assert.doesNotMatch(lint(root, { decision, decisionStderr }).r.problems[0].detail, / is cited by no slice$/);
 });
 
 test('depends_on that names no slice, and cycles', () => {

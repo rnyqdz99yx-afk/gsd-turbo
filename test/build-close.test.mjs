@@ -1015,10 +1015,12 @@ test('uat: a build that failed on a stale report at the start of the step goes t
   r.ctx.save();
   writeLaneStatus(r.root, '5', 'failed', { reason: `turbo-run uat defer 5 --rulings: ${NO_UAT.out}`, at: new Date().toISOString() });
   r.ctx.release();
-  const again = await openBuild(r.root, '5', { resume: true, deps: r.ctx.deps });
-  t.after(() => again.release());
-  assert.equal(again.state.step, 'uat');
-  assert.equal(await runStep(again, 'uat'), 'done');
+  // turbo-run build 5 --resume; the owner's stop once the UAT step ends keeps the run to that step
+  const checkpoint = (n) => {
+    if (n === 'step:uat') writeOwnerStop(r.ctx.control);
+  };
+  const out = await runBuild({ root: r.root, phase: '5', resume: true, deps: { ...r.ctx.deps, checkpoint } });
+  assert.deepEqual([out.outcome, out.step], ['paused', 'tests'], out.why);
   assert.deepEqual(agentsOf(r.f), ['gsd-verifier', 'turbo-uat']);
 });
 

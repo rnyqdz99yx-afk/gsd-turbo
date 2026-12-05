@@ -9,6 +9,8 @@ import { tmpDir } from './helpers/tmp.mjs';
 import { distinctTests, lockfileMissing } from '../lib/build.mjs';
 import { planLabels } from '../lib/test-changed.mjs';
 import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingFiles, failingTests, failureSig, failureSigns, fullRun, mergeSlice, mergeSubject, passingTests, redLine, SIG_INPUT_MAX, runMergeTests, testIdFile, wholeRed } from '../lib/build-queue.mjs';
+import * as queue from '../lib/build-queue.mjs';
+import { NODE_PY_NAMED, NODE_PY_NAMED_TAP, NODE_QUOTES_MARK, PYTEST_EDGE_Q, PYTEST_EDGE_RED, PYTEST_HANG_Q, PYTEST_HANG_V, PYTEST_ONLY_ALONE, PYTEST_ONLY_FULL, PYTEST_PLAIN, PYTEST_Q, PYTEST_RED, PYTEST_V, TREE_MARK, VITEST_MERGED, VITEST_RED, vitestRun } from './fixtures/red-runs.mjs';
 
 const PLANS = ['33-01', '33-02', '33-03', '33-04'].map((id) => ({ id, files: [`src/${id}.js`] }));
 const TEST_OF = (name) => `import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { ${name} } from '../src/${name}.js';\ntest('${name}', () => assert.equal(${name}, 1));\n`;
@@ -250,7 +252,8 @@ test('failingTests: node --test, TAP, vitest, jest and pytest failures as ids wi
   assert.deepEqual(failingTests(node), ['old is red', 'test/old.test.js > old is red']);
   assert.deepEqual(failingTests('not ok 3 - tap name\nnot ok 4 - later # TODO not yet\n    not ok 1 - nested one\nok 5 - fine'), ['nested one', 'tap name']);
   const vitest = [' ❯ src/a.test.tsx (3 tests | 1 failed) 7665ms', '     × opens the card 151ms', ' FAIL  src/a.test.tsx > Card > opens the card', ' Test Files  1 failed | 2 passed (3)'].join('\n');
-  assert.deepEqual(failingTests(vitest), ['opens the card', 'src/a.test.tsx > Card > opens the card']);
+  // (a report on vitest 4.1.10) the tree line's bare name and the FAIL line are one test: the id with its file
+  assert.deepEqual(failingTests(vitest), ['src/a.test.tsx > Card > opens the card']);
   assert.deepEqual(failingTests('● Suite › it works\nFAILED tests/test_x.py::test_y - AssertionError: 1 != 2\nERROR tests/test_z.py'), ['Suite › it works', 'tests/test_x.py::test_y', 'tests/test_z.py']);
   assert.deepEqual(failingTests('Error: Cannot find module x\n    at y'), [], 'a crash names no test');
 });
@@ -467,4 +470,145 @@ test('testIdFile: the file of a <file> > <name> id; a name that holds \' > \' it
   assert.deepEqual(testIdFile('a.test.js > hub > reconnects'), { file: 'a.test.js', name: 'hub > reconnects' });
   assert.deepEqual(testIdFile('C:\\w\\t.test.js > a'), { file: 'C:\\w\\t.test.js', name: 'a' });
   for (const id of ['a', 'hub > reconnects', 'v1.2 > upgrade', 'the hub > a.js', '> a']) assert.equal(testIdFile(id), null, id);
+});
+
+// #38 (pytest on 0.11.10: «the 1 red test … name no test file: not run again alone», and a fixer started on a red the
+// rerun alone would have shown to be the machine's). The runs: test/fixtures/red-runs.mjs, recorded.
+// (review of this fix: testIdFile read every id shaped like a pytest node id as one, and a node test named
+// utils.py::parse was counted twice and run alone as the file utils.py) An id alone does not tell its runner: a pytest
+// node id is a name of its own here, never split at a ' > ' inside its brackets; its file is read only where pytest's
+// own line named it (failingFiles).
+test('#38 testIdFile: an id shaped like a pytest node id is a name of its own, never split; a node or vitest id reads as before', () => {
+  for (const id of ['tests/test_x.py::test_name', 'tests/test_sample.py::test_named[two words]', 'tests/test_x.py::TestCart::test_total[a::b > c]', 'utils.py::parse']) assert.equal(testIdFile(id), null, id);
+  // a node --test or vitest id reads as before, its name may hold :: itself
+  assert.deepEqual(testIdFile('test/a.test.js > Parser::parse works'), { file: 'test/a.test.js', name: 'Parser::parse works' });
+  assert.deepEqual(testIdFile('test/names.test.mjs > utils.py::parse'), { file: 'test/names.test.mjs', name: 'utils.py::parse' });
+  for (const id of ['std::vector grows', 'a.b::c', 'tests/test_x.py::', '::test_x', 'my tests/test_x.py::test_a']) assert.equal(testIdFile(id), null, id);
+});
+
+test('#38 a node test named like a pytest node id is read by the node reader only: counted once, its own test file run alone', () => {
+  const root = path.resolve('nd-root');
+  const ids = failingTests(NODE_PY_NAMED, { roots: [root] });
+  assert.deepEqual(ids, ['keeps the parts', 'test/names.test.mjs > keeps the parts', 'test/names.test.mjs > utils.py::parse', 'utils.py::parse']);
+  assert.equal(distinctTests(ids).length, 2);
+  assert.deepEqual(failingFiles(NODE_PY_NAMED, ids, { root }), ['test/names.test.mjs']);
+  // TAP closes the suite with a not ok and its location of its own: three, as before
+  assert.equal(distinctTests(failingTests(NODE_PY_NAMED_TAP, { roots: [root] })).length, 3);
+});
+
+test('#38 pytest: a red test\'s file is read in the directory its entry ran in, and never outside it', () => {
+  const root = path.resolve('py-root');
+  const part = (line) => [line, '1 failed in 0.06s', '[turbo-test] pkg: failed (exit code 1)'].join('\n');
+  const inside = part('FAILED tests/test_x.py::test_x - assert 1 == 2');
+  assert.deepEqual(failingFiles(inside, failingTests(inside), { root }), ['pkg/tests/test_x.py']);
+  // recorded (pytest 9.2.0 in an entry directory pkg, a test of ../shared): pytest names a file outside its rootdir with
+  // the system's separators. Such a file is another entry's, whose runner and configuration are not the ones it failed in
+  const outside = part("FAILED ..\\shared\\tests\\test_s.py::test_s - AssertionError: assert 'shared' ==...");
+  assert.deepEqual(failingTests(outside), ['..\\shared\\tests\\test_s.py::test_s']);
+  assert.equal(failingFiles(outside, failingTests(outside), { root }), null);
+});
+
+test('#38 pytest: the recorded -q, plain and -v runs name each red test once, with its file, and the rerun alone finds it', () => {
+  const root = path.resolve('py-root');
+  for (const [what, run] of [['-q', PYTEST_Q], ['plain', PYTEST_PLAIN], ['-v', PYTEST_V]]) {
+    const ids = failingTests(run, { roots: [root] });
+    // two cases whose ids hold a space are two tests
+    assert.deepEqual(ids, PYTEST_RED, what);
+    assert.deepEqual(failingFiles(run, ids, { root }), ['tests/test_sample.py'], what);
+    assert.equal(distinctTests(ids).length, 5, what);
+    const signs = failureSigns(run, { roots: [root] });
+    assert.equal(signs['tests/test_sample.py::test_raises']?.line, 'ValueError: boom', what);
+    assert.equal(signs['tests/test_sample.py::test_named[two words]']?.line, "AssertionError: assert '...", what);
+  }
+  // -v names the passing tests by their node ids, the same key as the red ones (a base red's excuse is read by it)
+  assert.deepEqual([...passingTests(PYTEST_V)].sort(), ['tests/test_sample.py::test_adds', 'tests/test_sample.py::test_equal[1-1]', 'tests/test_sample.py::test_joins', 'tests/test_sample.py::test_named[one]']);
+});
+
+// A case whose id holds brackets inside its brackets (a real test_parse[List[int]]) was not read at all: a new red test
+// went unseen, and a merge's run could count green.
+test('#38 pytest: a case whose id holds brackets ([[1]], [a]b], [[1, 2]]) is read whole, with its file and its failure line', () => {
+  const root = path.resolve('py-root');
+  const ids = failingTests(PYTEST_EDGE_Q, { roots: [root] });
+  assert.deepEqual(ids, PYTEST_EDGE_RED);
+  assert.deepEqual(failingFiles(PYTEST_EDGE_Q, ids, { root }), ['tests/test_edge.py', 'tests/test_other.py']);
+  assert.equal(distinctTests(ids).length, 11);
+  const signs = failureSigns(PYTEST_EDGE_Q, { roots: [root] });
+  assert.equal(signs['tests/test_edge.py::test_brackets[[1]]']?.line, "AssertionError: assert '[1]' ...");
+  assert.equal(signs['tests/test_edge.py::test_brackets[a]b]']?.line, "AssertionError: assert 'a]b' ...");
+  assert.equal(signs['tests/test_edge.py::test_brackets[[1, 2]]']?.line, "AssertionError: assert '[1...");
+  assert.equal(signs['tests/test_edge.py::test_brackets[x - y]']?.line, "AssertionError: assert 'x -...");
+  // the case pytest -v had started when the time limit ended the run
+  assert.deepEqual(queue.treeTimedOut(`tests/test_edge.py::test_brackets[[1, 2]] ${TREE_MARK}\n`, 124), { started: 'tests/test_edge.py::test_brackets[[1, 2]]' });
+});
+
+// The run alone of a pytest red file (turbo-run test-changed --only, recorded): the build tells a test that stays red
+// there from one that passes by its id, so the run alone must name it as the full run did
+test('#38 pytest: a red file\'s run alone names its red test as the full run named it', () => {
+  const root = path.resolve('py-root');
+  const full = failingTests(PYTEST_ONLY_FULL, { roots: [root] });
+  assert.deepEqual(full, ['tests/test_io.py::test_write', 'tests/test_parse.py::test_parse[List[int]]']);
+  assert.deepEqual(failingFiles(PYTEST_ONLY_FULL, full, { root }), ['tests/test_io.py', 'tests/test_parse.py']);
+  assert.deepEqual(failingTests(PYTEST_ONLY_ALONE, { roots: [root] }), ['tests/test_parse.py::test_parse[List[int]]']);
+  assert.equal(wholeRed(PYTEST_ONLY_ALONE, 1), null);
+  assert.equal(fullRun(PYTEST_ONLY_ALONE, ['']), false, 'a run alone is no full run');
+});
+// a report on vitest 4.1.10 (default reporter, on 0.11.10): «the 14 red tests after <slice> name no test file: not
+// run again alone»; build.flake_rerun never ran. The run: rebuilt from the report's quotes (test/fixtures/red-runs.mjs).
+test('vitest: the tree line and the FAIL line of one red test are one id with its file, and the rerun alone finds it', () => {
+  const root = path.resolve('vi-root');
+  for (const tree of [(n) => n, (n) => `Card > ${n}`]) {
+    const run = vitestRun({ tree, suites: false });
+    const ids = failingTests(run, { roots: [root] });
+    assert.deepEqual(ids, VITEST_RED, tree('<name>'));
+    assert.deepEqual(failingFiles(run, ids, { root }), ['src/card.test.tsx'], tree('<name>'));
+    assert.equal(distinctTests(ids).length, 2, tree('<name>'));
+  }
+  // a suite that failed to load is named by its FAIL line; the tests of a run, without it, still find their file
+  const run = vitestRun();
+  assert.deepEqual(failingTests(run, { roots: [root] }), ['src/broken.test.ts [ src/broken.test.ts ]', ...VITEST_RED]);
+  assert.deepEqual(failingFiles(run, VITEST_RED, { root }), ['src/card.test.tsx']);
+});
+
+test('vitest: a red test\'s failure line is read from its own block under its FAIL line, never from the error printed above it', () => {
+  const signs = failureSigns(vitestRun());
+  assert.equal(signs['src/card.test.tsx > Card > opens the card']?.line, 'Error: Test timed out in 30000ms.');
+  assert.equal(signs['src/card.test.tsx > Card > closes the card']?.line, "AssertionError: expected 'open' to be 'closed' // Object.is equality");
+  assert.equal(signs['src/broken.test.ts [ src/broken.test.ts ]']?.line, 'Error: Failed to load url ./missing (resolved id: ./missing) in src/broken.test.ts. Does the file exist?');
+  // the headers of tests with one error share it
+  const merged = failureSigns(VITEST_MERGED);
+  assert.equal(merged['src/list.test.ts > List > sorts']?.line, 'AssertionError: expected [ 2, 1 ] to deeply equal [ 1, 2 ]');
+  for (const t of ['connects', 'reconnects']) assert.equal(merged[`src/net.test.ts > Net > ${t}`]?.line, 'Error: connect ECONNREFUSED 10.0.0.1:443', t);
+});
+
+
+// #39 (pytest -q on 0.11.10: «tests red after <slice>: ............................turbo: timed out, process tree ended»,
+// and a fixer on the slice's files). The runs: recorded under lib/tree-timeout.mjs (test/fixtures/red-runs.mjs).
+test('#39 a run the time limit ended: its line is no part of a test id or of the red line, progress dots are no red line; the test it was running', () => {
+  assert.equal(redLine(PYTEST_HANG_Q), TREE_MARK);
+  assert.equal(redLine('[turbo-test] full: TURBO_FULL=1\n............F.                         [ 40%]\n'), '[turbo-test] full: TURBO_FULL=1');
+  for (const run of [PYTEST_HANG_Q, PYTEST_HANG_V]) assert.deepEqual(failingTests(run), []);
+  assert.deepEqual(failingTests(`not ok 1 - hangs${TREE_MARK}\n`), ['hangs']);
+  // the line quoted inside a line (a test's own name or message) is no time limit's: that line stays whole
+  assert.deepEqual(failingTests(`✖ quotes '${TREE_MARK}' (1ms)\n`), [`quotes '${TREE_MARK}'`]);
+  assert.equal(queue.TREE_TIMEOUT_MARK, TREE_MARK);
+  assert.deepEqual(queue.treeTimedOut?.(PYTEST_HANG_Q, 124), { started: null });
+  assert.deepEqual(queue.treeTimedOut?.(PYTEST_HANG_V, 124), { started: 'tests/test_slow.py::test_waits' });
+  assert.equal(queue.treeTimedOut?.(PYTEST_HANG_V, 1), null, 'only with the time limit\'s exit code');
+  assert.equal(queue.treeTimedOut?.(`${TREE_MARK}\n✔ a test printed it (1ms)\n`, 124), null, 'only as the last line the run wrote');
+});
+
+// (review of this fix) the line was split off the end of any line, so a test's own message that ends with it lost it:
+// «AssertionError [ERR_ASSERTION]: turbo: timed out, process tree ended» read as «AssertionError [ERR_ASSERTION]:»
+test('#39 the time limit\'s line is split off only where it ends the run\'s output, never off a test\'s own message', () => {
+  const root = path.resolve('nd-root');
+  const signs = failureSigns(NODE_QUOTES_MARK, { roots: [root] });
+  for (const id of ['quotes the mark', 'test/mark.test.mjs > quotes the mark']) assert.equal(signs[id]?.line, `AssertionError [ERR_ASSERTION]: ${TREE_MARK}`, id);
+  assert.deepEqual(failingTests(NODE_QUOTES_MARK, { roots: [root] }), ['quotes the mark', 'test/mark.test.mjs > quotes the mark']);
+  assert.equal(queue.treeTimedOut(NODE_QUOTES_MARK, 1), null);
+  // the same run, its last line ended by the time limit as it was written: that line alone is split
+  const ended = `${NODE_QUOTES_MARK}✔ pas${TREE_MARK}\n`;
+  assert.equal(failureSigns(ended, { roots: [root] })['quotes the mark']?.line, `AssertionError [ERR_ASSERTION]: ${TREE_MARK}`);
+  assert.equal(redLine(ended), '✖ quotes the mark (0.8875ms)');
+  assert.deepEqual(queue.treeTimedOut(ended, 124), { started: null });
+  assert.equal(redLine(PYTEST_HANG_Q), TREE_MARK);
 });

@@ -156,11 +156,21 @@ test('the text view and the pane print the same build lines', async () => {
   const ahead = NOW.getTime() + 90 * 60000;
   const lim = viewOf(buildLaneProject({ limitWaits: { 'slice 05-02': new Date(ahead).toISOString(), 'step review': new Date(NOW.getTime() + 60000).toISOString(), 'slice 05-04': new Date(NOW.getTime() - 60000).toISOString() } }));
   assert.equal(lim.lanes[0].build.limitAt, hhmm(ahead));
-  assert.ok(formatView(lim).split('\n').includes(`  Build: building slices · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you · waits for the account's usage limit to reset (about ${hhmm(ahead)})`), formatView(lim));
-  assert.deepEqual(buildRows(lim.lanes[0].build, 'ru')[0], `Сборка: собираю куски · куски: слито 1 из 4 · собираются 1 · в очереди 1 · ждут вас 1 · ждёт сброса лимита подписки (около ${hhmm(ahead)})`);
+  // #35: and how to end the wait when the limit was renewed sooner
+  assert.ok(formatView(lim).split('\n').includes(`  Build: building slices · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you · waits for the account's usage limit to reset (about ${hhmm(ahead)}; renewed sooner: turbo-run limit-reset)`), formatView(lim));
+  assert.deepEqual(buildRows(lim.lanes[0].build, 'ru')[0], `Сборка: собираю куски · куски: слито 1 из 4 · собираются 1 · в очереди 1 · ждут вас 1 · ждёт сброса лимита подписки (около ${hhmm(ahead)}; если его обновили раньше: turbo-run limit-reset)`);
   assert.deepEqual(pane.buildRows(lim.lanes[0].build, 'ru')[0], buildRows(lim.lanes[0].build, 'ru')[0]);
   assert.deepEqual(pane.buildRows(lim.lanes[0].build, 'en')[0], buildRows(lim.lanes[0].build, 'en')[0]);
   assert.equal(viewOf(buildLaneProject({ limitWaits: { 'slice 05-02': new Date(NOW.getTime() - 1000).toISOString() } })).lanes[0].build.limitAt, null, 'a wait already over is not shown');
+  // #35: a build that no longer runs (its runner's record left by turbo-run stop twice) waits for nothing: the build
+  // resumed later drops the waits of the run before
+  const gone = buildLaneProject({ limitWaits: { 'slice 05-02': new Date(ahead).toISOString() } });
+  fs.mkdirSync(path.join(gone.root, '.planning', 'turbo', 'locks'), { recursive: true });
+  fs.writeFileSync(path.join(gone.root, '.planning', 'turbo', 'locks', 'build-run-p5.json'), JSON.stringify({ pid: 999999, token: 't', startedAt: ago(600), beat: ago(590) }));
+  const goneView = viewOf(gone);
+  assert.deepEqual([goneView.lanes[0].build.over, goneView.lanes[0].build.limitAt], ['dead', null]);
+  assert.doesNotMatch(formatView(goneView), /usage limit/);
+  assert.doesNotMatch(pane.buildRows(goneView.lanes[0].build, 'en').join('\n'), /usage limit/);
   // a step of its own session (review): the build line, then what it does now
   const review = viewOf(buildLaneProject({ step: 'review' }));
   const reviewLines = formatView(review).split('\n');

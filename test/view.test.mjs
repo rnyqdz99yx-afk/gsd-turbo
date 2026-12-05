@@ -704,11 +704,14 @@ test('#8: a lane that waits for the account\'s usage limit to reset says so with
   const view = (lane) => buildView({ root, sup: { ...sup, lanes: { ...sup.lanes, 'prep-35': lane } }, running: true, env, now: NOW, commits: COMMITS, agents: false });
   const v = view(prep);
   assert.equal(v.lanes[2].limitAt, hhmm(ahead));
-  assert.ok(formatView(v).split('\n').includes(`  waits for the account's usage limit to reset (about ${hhmm(ahead)})`), formatView(v));
-  assert.ok(formatView({ ...v, ui: { lang: 'ru' } }).split('\n').includes(`  ждёт сброса лимита подписки (около ${hhmm(ahead)})`));
+  // #35: with the command that ends the wait when the limit was renewed sooner
+  assert.ok(formatView(v).split('\n').includes(`  waits for the account's usage limit to reset (about ${hhmm(ahead)}; renewed sooner: turbo-run limit-reset)`), formatView(v));
+  assert.ok(formatView({ ...v, ui: { lang: 'ru' } }).split('\n').includes(`  ждёт сброса лимита подписки (около ${hhmm(ahead)}; если его обновили раньше: turbo-run limit-reset)`));
   assert.equal(view({ ...prep, limit: { ...prep.limit, until: new Date(NOW.getTime() - 1000).toISOString() } }).lanes[2].limitAt, null, 'the reset is past');
   assert.equal(view({ ...prep, limit: { ...prep.limit, until: null } }).lanes[2].limitAt, null, 'resumed');
   assert.equal(view({ ...prep, sessionId: 'ffff0000' }).lanes[2].limitAt, null, 'a wait of a session the lane no longer runs');
+  // #35: no supervisor runs: nothing waits (turbo-run start relaunches a session the stop ended)
+  assert.equal(buildView({ root, sup: { ...sup, lanes: { ...sup.lanes, 'prep-35': prep } }, running: false, env, now: NOW, commits: COMMITS, agents: false }).lanes[2].limitAt, null);
 });
 
 test('an annotate lane has no phase, steps, plans or push and reads its own record; a v0.3 lane reads as before with slot 0; hand-edited entries never read "null" (Stage 4)', () => {

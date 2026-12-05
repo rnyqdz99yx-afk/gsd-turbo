@@ -114,7 +114,8 @@ const VIEW_WORDS = {
     slicesRed: 'tests red, fixing',
     // v0.8.1: a red put off (tests a later part of the work updates): said, so a build that goes on with red tests is no surprise
     slicesRedOff: (n) => `${n} test${n === 1 ? '' : 's'} red on purpose until a later part updates ${n === 1 ? 'it' : 'them'}`,
-    slicesLimit: (at) => `waits for the account's usage limit to reset (about ${at})`,
+    // #35: and the owner's command for a limit renewed before that time
+    slicesLimit: (at) => `waits for the account's usage limit to reset (about ${at}; renewed sooner: turbo-run limit-reset)`,
     gapRound: (k) => `gap round ${k}`,
     fixRound: (k) => `fix round ${k}`,
     helpersDone: (n, more) => `${n} ${more ? 'more ' : ''}${n === 1 ? 'helper' : 'helpers'} finished`,
@@ -231,7 +232,7 @@ const VIEW_WORDS = {
     slicesYours: (k) => `ждут вас ${k}`,
     slicesRed: 'тесты красные, чиню',
     slicesRedOff: (n) => `красных по плану тестов: ${n} (их обновит одна из следующих частей)`,
-    slicesLimit: (at) => `ждёт сброса лимита подписки (около ${at})`,
+    slicesLimit: (at) => `ждёт сброса лимита подписки (около ${at}; если его обновили раньше: turbo-run limit-reset)`,
     gapRound: (k) => `круг доработки ${k}`,
     fixRound: (k) => `круг исправлений ${k}`,
     helpersDone: (n, more) => `${more ? 'ещё ' : ''}${n} ${ruPlural(n, 'помощник закончил', 'помощника закончили', 'помощников закончили')}`,

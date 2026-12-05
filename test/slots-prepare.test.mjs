@@ -6,6 +6,7 @@ import { tmpDir } from './helpers/tmp.mjs';
 import { ISOLATED, gitIn, mainProject, slotFixture } from './helpers/slots.mjs';
 import { SlotRefused, slotGit, depsFile, freeSlot, jobBranch, listSlots, prepareSlot, readSlotRecord, releasePhaseDone, releaseSlot, removeSlot, setupSlots, slotForPhase, slotPath, sweepRemoving } from '../lib/slots.mjs';
 import { trustState, untrustSlot } from '../lib/trust.mjs';
+import { allowedFor } from '../lib/prep.mjs';
 
 const refused = (fn, code, re) => assert.throws(fn, (e) => e instanceof SlotRefused && e.code === code && (!re || re.test(e.message)), `${code} ${re ?? ''}`);
 const LOCK = { 'package.json': '{"name":"app","private":true}\n', 'package-lock.json': '{"lockfileVersion":3,"packages":{}}\n' };
@@ -201,6 +202,79 @@ test('a failed job\'s commits are never reset or deleted: prepare of the same ph
   const r = prepareSlot(p.root, 1, { kind: 'phase', phase: '4' }, t.deps);
   assert.deepEqual([r.branch, head(s1)], ['turbo/p4', work]);
   assert.equal(gitIn(s1, 'branch', '--list', 'turbo/p3'), '');
+});
+
+// #40 (turbo 0.11.10): a prep job the usage limit cut short ended failed with its CONTEXT.md committed on
+// turbo/prep-<N>; every later job of that slot was refused for good (branches with commits main does not have), and
+// the run went on with one lane fewer. A failed prep or annotate job's commits that touch only what the job may change
+// (deps.jobAllowed, lib/prep.mjs allowedFor) are kept under refs/turbo/kept/<job>-<UTC> instead: the slot takes its
+// next job, and nothing is deleted.
+const commitIn = (dir, files, message) => {
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+    gitIn(dir, 'add', '--', rel);
+  }
+  gitIn(dir, 'commit', '-q', '-m', message);
+  return head(dir);
+};
+const keptRefs = (dir) => gitIn(dir, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/turbo/kept').split(/\r?\n/).filter(Boolean);
+
+test('#40: a failed prep or annotate job\'s commits that touch only its own planning files are kept under refs/turbo/kept and the slot takes its next job; nothing is deleted', () => {
+  const { p, t, s1 } = ready();
+  const keep = { ...t.deps, jobAllowed: allowedFor };
+  prepareSlot(p.root, 1, { kind: 'prep', phase: '4' }, t.deps);
+  commitIn(s1, { '.planning/phases/04-setup/04-CONTEXT.md': '# context\n' }, 'docs(04): capture phase context');
+  const prep = commitIn(s1, { '.planning/phases/04-setup/04-DISCUSSION-LOG.md': '# log\n' }, 'docs(04): discussion log');
+  releaseSlot(p.root, 1, { outcome: 'failed', config: t.config });
+  // without the job's own scope nothing is kept, as before
+  refused(() => prepareSlot(p.root, 1, { kind: 'annotate' }, t.deps), 'unmerged', /turbo\/prep-4/);
+  const r = prepareSlot(p.root, 1, { kind: 'annotate' }, keep);
+  const ref = 'refs/turbo/kept/prep-4-20261013T120000Z';
+  assert.deepEqual(r.kept, { ref, branch: 'turbo/prep-4', job: 'prep-4', tip: prep });
+  assert.deepEqual(keptRefs(s1), [`${ref} ${prep}`]);
+  assert.deepEqual([branchOf(s1), head(s1), gitIn(s1, 'branch', '--list', 'turbo/prep-4')], ['turbo/annotate', head(p.root), '']);
+  assert.equal(gitIn(s1, 'show', '-s', '--format=%s', `${ref}~1`), 'docs(04): capture phase context', 'both commits stay reachable');
+  // the markup fails too, with its ROADMAP and lanes.json committed: kept the same way
+  const markup = commitIn(s1, { '.planning/ROADMAP.md': '# Roadmap\n\n**Areas**: a/**\n', '.planning/turbo/lanes.json': '{}\n' }, 'docs(turbo): lane markup');
+  releaseSlot(p.root, 1, { outcome: 'failed', config: t.config });
+  const again = prepareSlot(p.root, 1, { kind: 'prep', phase: '4' }, keep);
+  assert.deepEqual(again.kept, { ref: 'refs/turbo/kept/annotate-20261013T120000Z', branch: 'turbo/annotate', job: 'annotate', tip: markup });
+  // the same prep fails again in the same second: its kept ref gets a number
+  const second = commitIn(s1, { '.planning/phases/04-setup/04-CONTEXT.md': '# context 2\n' }, 'docs(04): capture phase context');
+  releaseSlot(p.root, 1, { outcome: 'failed', config: t.config });
+  assert.equal(prepareSlot(p.root, 1, { kind: 'annotate' }, keep).kept.ref, `${ref}-2`);
+  assert.deepEqual(keptRefs(s1), [`refs/turbo/kept/annotate-20261013T120000Z ${markup}`, `${ref} ${prep}`, `${ref}-2 ${second}`]);
+  assert.equal(gitIn(s1, 'status', '--porcelain'), '');
+});
+
+test('#40: a failed prep whose commits touch anything outside its phase directory, and a failed phase job, keep their slot refused as before, with what was not kept named; nothing changes', () => {
+  const { p, t, s1, s2 } = ready();
+  const keep = { ...t.deps, jobAllowed: allowedFor };
+  prepareSlot(p.root, 1, { kind: 'prep', phase: '4' }, t.deps);
+  const tip = commitIn(s1, { '.planning/phases/04-setup/04-CONTEXT.md': '# context\n', '.planning/STATE.md': '# state\n' }, 'docs(04): capture phase context');
+  releaseSlot(p.root, 1, { outcome: 'failed', config: t.config });
+  refused(() => prepareSlot(p.root, 1, { kind: 'annotate' }, keep), 'unmerged', /turbo\/prep-4.*not kept aside: its commits touch \.planning\/STATE\.md, outside what a prep job may change/);
+  assert.deepEqual([branchOf(s1), head(s1), keptRefs(s1)], ['turbo/prep-4', tip, []]);
+  // a phase job's work is never kept aside, even when it touched only planning files
+  prepareSlot(p.root, 2, { kind: 'phase', phase: '3' }, t.deps);
+  const work = commitIn(s2, { '.planning/phases/03-x/03-CONTEXT.md': '# context\n' }, 'docs(03): context');
+  releaseSlot(p.root, 2, { outcome: 'failed', config: t.config });
+  refused(() => prepareSlot(p.root, 2, { kind: 'annotate' }, keep), 'unmerged', /turbo\/p3/);
+  assert.deepEqual([branchOf(s2), head(s2), keptRefs(s2)], ['turbo/p3', work, []]);
+});
+
+test('#40: remove keeps a slot whose kept ref holds commits main lacks; nothing removed', () => {
+  const { p, t, s1 } = ready();
+  gitIn(s1, 'checkout', '-q', '-b', 'turbo/prep-9');
+  const tip = commitIn(s1, { '.planning/phases/09-x/09-CONTEXT.md': '# context\n' }, 'docs(09): context');
+  gitIn(s1, 'update-ref', 'refs/turbo/kept/prep-9-20261013T120000Z', tip);
+  gitIn(s1, 'checkout', '-q', '--detach', 'origin/main');
+  gitIn(s1, 'branch', '-q', '-D', 'turbo/prep-9');
+  refused(() => removeSlot(p.root, t.config, 1, t.deps), 'unmerged', /refs\/turbo\/kept\/prep-9-20261013T120000Z.*git update-ref -d refs\/turbo\/kept\/<name>/);
+  assert.equal(fs.existsSync(path.join(s1, '.git')), true);
+  gitIn(s1, 'update-ref', '-d', 'refs/turbo/kept/prep-9-20261013T120000Z');
+  assert.equal(removeSlot(p.root, t.config, 1, t.deps).removed, true);
 });
 
 // Seen live 2026-12-02: a phase closed outside turbo kept its slot's job active for good, so the slot was never offered

@@ -561,6 +561,20 @@ test('v0.11.5: the bundle of a merged phase\'s salvage branches that a slot prep
   assert.ok(h.logs.includes('slot 1: the salvage branches of phase 39.1, whose merge is over, are kept in /run/salvage/p39.1-slot1-20261203T050000Z.bundle and deleted (turbo-salvage/39.1-08-20261203T010203Z, turbo-salvage/39.1-08-20261203T010203Z-2)'), h.logs.join('\n'));
 });
 
+// #40: a failed prep or annotate job's commits a slot prepare kept aside (lib/slots.mjs keptAside): one line names the ref.
+test('#40: the commits of a failed prep job a slot prepare kept aside are logged once with their kept ref; the slot takes the job', async () => {
+  const h = lanesHarness({ phases: [P('1', [], true)], jobs: (o, hh) => hh.jobList });
+  h.jobList = [{ kind: 'annotate', phase: null }];
+  const prepare = h.ctx.deps.slots.prepare;
+  const kept = { ref: 'refs/turbo/kept/prep-48-20261205T030000Z', branch: 'turbo/prep-48', job: 'prep-48', tip: 'c'.repeat(40) };
+  h.ctx.deps.slots.prepare = (slot, job) => ({ ...prepare(slot, job), kept });
+  const s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['annotate']);
+  const line = `slot 1: the failed prep-48 job's commits on turbo/prep-48 touch only what that job may change; kept under refs/turbo/kept/prep-48-20261205T030000Z (git log refs/turbo/kept/prep-48-20261205T030000Z in ${h.slots[0].path}); the slot goes on from the main branch`;
+  assert.deepEqual(h.logs.filter((l) => l.includes('refs/turbo/kept')), [line], h.logs.join('\n'));
+  assert.deepEqual(h.notes, []);
+});
+
 test('v0.11.5: the daemon start sweeps the lane temp directories no lane uses: kept for the lanes it takes up, the last run recorded and the slots\' jobs', () => {
   const h = lanesHarness({ phases: [P('1')] });
   h.slots[1].job = { kind: 'phase', phase: '7', branch: 'turbo/p7', state: 'active' };

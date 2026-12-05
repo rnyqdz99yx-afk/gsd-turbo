@@ -1540,10 +1540,48 @@ test('#8: status names a lane that waits for the account\'s usage limit to reset
   sup.lanes['prep-6'].limit = { id: 'abc333', waits: 1, resets: 'Dec 5, 5am (Asia/Bangkok)', until, at: ago(1) };
   writeSup(p.root, sup);
   const text = run(['status'], p.root, env);
-  assert.ok(text.includes(`  waits for the account's usage limit to reset (resets Dec 5, 5am (Asia/Bangkok)): the supervisor resumes session abc333 after ${until}`), text);
+  // #35: and the command that ends the wait when the limit was renewed sooner
+  assert.ok(text.includes(`  waits for the account's usage limit to reset (resets Dec 5, 5am (Asia/Bangkok)): the supervisor resumes session abc333 after ${until}; renewed sooner: turbo-run limit-reset`), text);
+  // #35: no supervisor runs: nothing waits (a start relaunches a session the stop ended)
+  writeSup(p.root, { ...sup, pid: DEAD_PID });
+  assert.doesNotMatch(run(['status'], p.root, env), /waits for the account's usage limit/);
   sup.lanes['prep-6'].limit.until = ago(1);
   writeSup(p.root, sup);
   assert.doesNotMatch(run(['status'], p.root, env), /waits for the account's usage limit/);
+});
+
+// #35 (turbo 0.11.10): a usage-limit wait could not be ended before the time Claude Code named, though the owner had
+// renewed the limit. limit-reset is the owner's word: it names what it wakes and records the word for the waiting build
+// and the supervisor; with nothing waiting it records nothing. It takes no argument, and a lane never runs it.
+test('#35: limit-reset names the waits it ends and records the word; with nothing waiting it says so and records nothing; no argument, never a lane\'s', (t) => {
+  const { p, env: base } = slotsProject(t);
+  const env = { ...base, TURBO_BUILD_LANE: '' };
+  const word = path.join(runDirOf(p.root), 'limit-reset.json');
+  assert.equal(run(['limit-reset'], p.root, env), 'no session waits for the usage limit\n');
+  assert.equal(fs.existsSync(word), false);
+  const sup = readSup(p.root);
+  const until = new Date(Date.now() + 3 * 3600000).toISOString();
+  sup.lanes['prep-6'].limit = { id: 'abc333', waits: 1, resets: 'Dec 5, 5am (Asia/Bangkok)', until, at: ago(1) };
+  writeSup(p.root, sup);
+  const before = Date.now();
+  assert.deepEqual(run(['limit-reset'], p.root, env).split('\n'), [
+    `lane prep-6 (prep of phase 6), session abc333: waited until ${until}; its session goes on at the supervisor's next check`,
+    "recorded: the account's usage limit has reset. A session the limit still stops waits again.",
+    '',
+  ]);
+  assert.ok(Date.parse(readJsonFile(word).at) >= before - 1000, 'the word, with its time');
+  fs.rmSync(word);
+  for (const [args, extra, re] of [
+    [['limit-reset', '6'], {}, /^turbo-run limit-reset: it takes no argument \(got "6"\); nothing was done\nusage: turbo-run limit-reset \[--project <root>\]\n$/],
+    [['limit-reset', '--now'], {}, /^turbo-run limit-reset: unknown flag --now; nothing was done/],
+    [['limit-reset'], { TURBO_LANE: '1' }, /^refused: limit-reset is the owner's: a lane never runs it\n$/],
+    [['limit-reset'], { TURBO_BUILD_LANE: '1' }, /^refused: limit-reset is the owner's: a lane never runs it\n$/],
+  ]) {
+    const r = spawnSync(process.execPath, [CLI, ...args], { cwd: p.root, env: { ...env, ...extra }, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    assert.equal(r.status, 1, `${args.join(' ')}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, re, args.join(' '));
+    assert.equal(fs.existsSync(word), false, `${args.join(' ')}: no word`);
+  }
 });
 
 // Seen live 2026-12-02: a free-looking slot refused for salvage branches main lacks was named only in the log; the

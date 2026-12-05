@@ -62,6 +62,8 @@ Run the matching command and show its output, then stop:
 
 If `status` prints `turbo <version> is out …` (`вышел turbo <version> …` in Russian), here or in any later section, tell the user once that a newer turbo exists and that `/turbo-update` installs it.
 
+If a session waits for the account's usage limit (`waits for the account's usage limit to reset`) and the user says the limit was renewed before the named time: run `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs" limit-reset` and show its output (the waiting sessions go on in the same session; one the limit still stops waits again).
+
 If `status` prints `supervisor: state damaged`, tell the user in plain words that the supervisor's state file was damaged, most likely by a machine crash, that nothing runs the lanes now, and that `/turbo-autonomous` (its `start`) keeps the damaged file aside and rebuilds the lanes. `resume <phase>` rebuilds it the same way and prints what it recovered: show those lines.
 
 ## If the arguments are `brief`

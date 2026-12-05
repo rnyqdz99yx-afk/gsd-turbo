@@ -1212,3 +1212,85 @@ test('#43: the owner allows the forbidden names of one refusal: the same request
   assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused');
   assert.notEqual(r.remoteHead(), sha2);
 });
+
+// #43, B: push.allow_names, the project's standing allow for evidence it keeps under a forbidden name. The owner puts it
+// on the remote branch (here: a commit pushed by hand); turbo reads it from there.
+const TURBO_CONFIG = '.planning/turbo/config.json';
+const config = (allowNames) => `${JSON.stringify({ push: { mode: 'after-phase', allow_names: allowNames } }, null, 2)}\n`;
+function ownerConfig(r, allowNames) {
+  r.commit(TURBO_CONFIG, typeof allowNames === 'string' ? allowNames : config(allowNames));
+  r.sh('push', '-q', 'origin', 'main');
+}
+const files = (rec) => (rec.findings || []).map((f) => `${f.file} (${f.kind})`);
+
+test('#43: push.allow_names on the remote branch lets the evidence names it matches go; such a file is still refused for a secret line', async () => {
+  const r = pushRepo();
+  ownerConfig(r, ['**/*.sql.log']);
+  const { ctx } = supervisorCtx(r);
+  const clean = r.commit('evidence/m1.sql.log', 'applied 1\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
+  assert.equal(r.remoteHead(), clean);
+  // a log the mask names, with a secret-shaped line in it: refused for the line, not for the name
+  r.commit('evidence/m2.sql.log', `connect with ${GH}\n`);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(1));
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.outcome, files(rec)], ['refused', ['evidence/m2.sql.log (github token)']]);
+  assert.equal(r.remoteHead(), clean);
+  // a log the mask does not name is still refused by its name
+  const other = pushRepo();
+  ownerConfig(other, ['**/*.sql.log']);
+  const o = supervisorCtx(other);
+  other.commit('logs/run.log', 'started\n');
+  ask(other, o.ctx.config.push);
+  await pushTick(o.ctx, NOW);
+  assert.deepEqual(files(readJson(recordFile(other.root, '3'))), ['logs/run.log (forbidden name *.log)']);
+});
+
+test('#43: a lane\'s own config commit grants nothing: the masks come from the remote branch before the range, and one that is no list of masks gives none', async () => {
+  const r = pushRepo();
+  const { ctx, logs } = supervisorCtx(r);
+  // the range itself adds the key, then a log it would match
+  r.commit(TURBO_CONFIG, config(['**/*.sql.log']));
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.equal(rec.outcome, 'refused');
+  assert.ok(files(rec).includes('evidence/m1.sql.log (forbidden name *.log)'), files(rec).join(', '));
+  // the checkout's own config has no say either
+  assert.equal(fs.readFileSync(path.join(r.root, TURBO_CONFIG), 'utf8'), config(['**/*.sql.log']));
+  // a value on the remote that is not a list of masks: no masks, said in the log
+  const bad = pushRepo();
+  ownerConfig(bad, JSON.stringify({ push: { allow_names: '**/*.sql.log' } }));
+  const b = supervisorCtx(bad);
+  bad.commit('evidence/m1.sql.log', 'applied 1\n');
+  ask(bad, b.ctx.config.push);
+  await pushTick(b.ctx, NOW);
+  assert.deepEqual(files(readJson(recordFile(bad.root, '3'))), ['evidence/m1.sql.log (forbidden name *.log)']);
+  assert.ok(b.logs.some((l) => /^push p3: push\.allow_names on the remote branch is not used: invalid turbo config push\.allow_names: /.test(l)), b.logs.join('\n'));
+  assert.ok(!logs.some((l) => /allow_names/.test(l)), 'no key on the remote: nothing to say');
+});
+
+test('#43: a mask never relaxes a name that is a secret by itself, and the refusal says so', async () => {
+  const r = pushRepo();
+  ownerConfig(r, ['**/*.log', '**/.env*', '**/*.pem']);
+  const { ctx, notes } = supervisorCtx(r);
+  r.commit('.env.log', 'X=1\n');
+  r.commit('certs/site.pem', 'cert\n');
+  r.commit('logs/run.log', 'started\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.equal(rec.outcome, 'refused');
+  const never = (mask) => `push.allow_names ${mask} never allows a name that is a secret by itself`;
+  assert.deepEqual(rec.findings, [
+    { file: '.env.log', kind: 'forbidden name .env*', note: never('**/*.log') },
+    { file: 'certs/site.pem', kind: 'forbidden name *.pem', note: never('**/*.pem') },
+  ]);
+  assert.match(notes[0].vars.findings, /\.env\.log \(forbidden name \.env\*; push\.allow_names \*\*\/\*\.log never allows a name that is a secret by itself\)/);
+  // the owner may still allow them after a review, by the refusal's id
+  assert.deepEqual(rec.lines.map((l) => l.file).sort(), ['.env.log', 'certs/site.pem']);
+});

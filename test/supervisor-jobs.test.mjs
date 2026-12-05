@@ -193,7 +193,7 @@ test('#8: a prep lane the account\'s usage limit stopped waits for the reset: no
 // recorded failed («usage limit reached after discuss …») and ended its turn in its own words. The supervisor read a
 // failed job: slot released, the job not queued again, and its leftover branch refused every later job of the slot.
 // A job lane with the wrap-up note in its transcript (probe.limitNote) waits for the reset like a stopped session.
-function wrappedUp(kind) {
+function wrappedUp(kind, { record = true } = {}) {
   const h = lanesHarness({ phases: [P('1'), P('2', ['1'])], jobs: () => [{ kind, phase: kind === 'prep' ? '2' : null }] });
   const key = kind === 'prep' ? 'prep-2' : 'annotate';
   const w = { h, key, note: null };
@@ -204,7 +204,7 @@ function wrappedUp(kind) {
     h.advance(1);
     w.note = Date.parse(h.at());
     h.advance(1);
-    writeJobStatus(h.root, { kind, phase: kind === 'prep' ? '2' : null }, 'failed', { reason: 'usage limit reached after discuss: CONTEXT.md committed; prologue not run', at: h.at() });
+    if (record) writeJobStatus(h.root, { kind, phase: kind === 'prep' ? '2' : null }, 'failed', { reason: 'usage limit reached after discuss: CONTEXT.md committed; prologue not run', at: h.at() });
     h.agentOf(key).state = 'blocked';
     h.advance(1);
   };
@@ -240,6 +240,23 @@ test('#40: a prep session the usage limit made wrap up and record failed is kept
   s = await tick(s, h.ctx);
   assert.ok(s.lanes['prep-2']);
   assert.deepEqual([s.jobsFailed, h.released, h.launched.length], [undefined, [], 2]);
+});
+
+test('#40: a prep session that wrapped up under the usage limit without recording anything waits for the reset too: no block notice, no stall wake', async () => {
+  const w = wrappedUp('prep', { record: false });
+  const { h } = w;
+  let s = await tick(freshLanes(), h.ctx);
+  w.id = s.lanes['prep-2'].sessionId;
+  w.wrapUp();
+  s = await tick(s, h.ctx);
+  const until = new Date(Date.parse(h.at()) + 15 * 60000).toISOString();
+  assert.deepEqual([s.lanes['prep-2'].limit.until, s.lanes['prep-2'].limit.note], [until, 'wrap_up']);
+  assert.ok(h.logs.includes(`lane prep-2: the account's usage limit made session ${w.id} wrap up (Claude Code's wrap-up note at 2026-01-01T00:01:00.000Z); the job goes on in the same session after ${until}; nothing wakes it until then`), h.logs.join('\n'));
+  // silent for 14 minutes, its turn ended without a record: still no wake, no notice
+  h.ctx.deps.lanes.activity = (id) => ({ lastMs: id === w.id ? Date.parse('2026-01-01T00:02:00Z') : Date.parse(h.at()), active: 0 });
+  h.advance(14);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([h.resumed.length, h.notes, h.released], [0, [], []]);
 });
 
 test('#40: an annotate session the usage limit made wrap up and record failed waits for the reset too; a phase lane is untouched', async () => {

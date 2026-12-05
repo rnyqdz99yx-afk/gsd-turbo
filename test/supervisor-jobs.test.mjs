@@ -5,6 +5,8 @@ import { resumableLanes, sweepLeftoverTmp, tick } from '../lib/supervisor.mjs';
 import { readJobStatus, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { acquireGate, heldGates } from '../lib/gate-locks.mjs';
 import { inboxWakePrompt } from '../lib/wake.mjs';
+import { writeLimitReset } from '../lib/limit-reset.mjs';
+import { LIMIT_NOTE_RESUME_TEXT } from '../lib/headless.mjs';
 
 // L2's fake: each call takes the next outcome; merged marks the phase complete in main and records the merge state,
 // as L2 does; the slot stays held until mergeFollowUp releases it (reconcile R5). An empty list is L2's wait for a
@@ -184,6 +186,84 @@ test('#8: a prep lane the account\'s usage limit stopped waits for the reset: no
   s = await tick(s, h.ctx);
   assert.deepEqual([s.lanes['prep-2'].limit.until, s.lanes['prep-2'].limit.waits], ['2026-01-02T09:01:00.000Z', 2]);
   assert.deepEqual([h.resumed.length, h.launched.length], [1, 2]);
+});
+
+// #40 (turbo 0.11.10, Claude Code 2.1.337): a prep session reached the account's usage limit right after its discuss
+// step. Claude Code gave it a grace allowance (its wrap-up note) instead of a stop; the session committed CONTEXT.md,
+// recorded failed («usage limit reached after discuss …») and ended its turn in its own words. The supervisor read a
+// failed job: slot released, the job not queued again, and its leftover branch refused every later job of the slot.
+// A job lane with the wrap-up note in its transcript (probe.limitNote) waits for the reset like a stopped session.
+function wrappedUp(kind) {
+  const h = lanesHarness({ phases: [P('1'), P('2', ['1'])], jobs: () => [{ kind, phase: kind === 'prep' ? '2' : null }] });
+  const key = kind === 'prep' ? 'prep-2' : 'annotate';
+  const w = { h, key, note: null };
+  h.ctx.deps.lanes.limit = () => null;
+  h.ctx.deps.lanes.limitNote = (id, sinceMs) => (w.note && id === w.id && w.note > sinceMs ? { note: 'wrap_up', atMs: w.note } : null);
+  // the session gets the note, wraps up, records failed and ends its turn
+  w.wrapUp = () => {
+    h.advance(1);
+    w.note = Date.parse(h.at());
+    h.advance(1);
+    writeJobStatus(h.root, { kind, phase: kind === 'prep' ? '2' : null }, 'failed', { reason: 'usage limit reached after discuss: CONTEXT.md committed; prologue not run', at: h.at() });
+    h.agentOf(key).state = 'blocked';
+    h.advance(1);
+  };
+  return w;
+}
+
+test('#40: a prep session the usage limit made wrap up and record failed is kept: it waits for the reset, limit-reset ends the wait early, the same session resumes the job, and its failed record no longer counts', async () => {
+  const w = wrappedUp('prep');
+  const { h } = w;
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1', 'prep-2']);
+  w.id = s.lanes['prep-2'].sessionId;
+  w.wrapUp();
+  s = await tick(s, h.ctx);
+  const until = new Date(Date.parse(h.at()) + 15 * 60000).toISOString();
+  assert.ok(s.lanes['prep-2'], 'the job is kept');
+  assert.deepEqual([s.jobsFailed, h.released, s.lanes['prep-2'].limit.until, s.lanes['prep-2'].limit.note, s.lanes['prep-2'].limit.waits], [undefined, [], until, 'wrap_up', 1]);
+  assert.ok(h.logs.includes(`lane prep-2: the account's usage limit made session ${w.id} wrap up (Claude Code's wrap-up note at 2026-01-01T00:01:00.000Z); the failed status it recorded is set aside; the job goes on in the same session after ${until}; nothing wakes it until then`), h.logs.join('\n'));
+  // the wait: no failure, no wake, no notice
+  h.advance(5);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([h.resumed.length, h.launched.length, h.notes, h.released], [0, 2, [], []]);
+  // the owner renewed the limit (turbo-run limit-reset): the same session resumes the job with its resume prompt
+  h.advance(1);
+  writeLimitReset(h.root, new Date(h.at()));
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.resumed.map((r) => [r.id, r.prompt, r.cwd]), [[w.id, `${LIMIT_NOTE_RESUME_TEXT} Wake limit prep 2`, h.slots[1].path]]);
+  assert.equal(s.lanes['prep-2'].launchedAt, h.at(), 'what the session recorded before the resume no longer counts');
+  // the session is still listed blocked at the next check: its old failed record fails nothing
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.ok(s.lanes['prep-2']);
+  assert.deepEqual([s.jobsFailed, h.released, h.launched.length], [undefined, [], 2]);
+});
+
+test('#40: an annotate session the usage limit made wrap up and record failed waits for the reset too; a phase lane is untouched', async () => {
+  const w = wrappedUp('annotate');
+  const { h } = w;
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1', 'annotate']);
+  w.id = s.lanes.annotate.sessionId;
+  w.wrapUp();
+  s = await tick(s, h.ctx);
+  assert.ok(s.lanes.annotate);
+  assert.deepEqual([s.jobsFailed, h.released, s.lanes.annotate.limit.note], [undefined, [], 'wrap_up']);
+  // a phase lane that recorded failed after the same note stops as before (its usage limit reads only Claude Code's stop)
+  const p = lanesHarness({ phases: [P('1')] });
+  let t = await tick(freshLanes(), p.ctx);
+  const id = t.lanes['1'].sessionId;
+  p.ctx.deps.lanes.limit = () => null;
+  p.ctx.deps.lanes.limitNote = (sid) => (sid === id ? { note: 'wrap_up', atMs: Date.parse(p.at()) + 30000 } : null);
+  p.advance(1);
+  writeLaneStatus(p.root, '1', 'failed', { reason: 'usage limit reached', at: p.at() });
+  p.agentOf('1').state = 'blocked';
+  t = await tick(t, p.ctx);
+  assert.equal(t.lanes['1'].halted?.why, 'failed');
+  assert.equal(t.lanes['1'].limit, undefined);
 });
 
 test('phases come first: while a ready phase waits for a slot no job starts (D9)', async () => {

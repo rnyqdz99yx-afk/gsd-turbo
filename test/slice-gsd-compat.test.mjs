@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { rolePrompt } from '../lib/roles.mjs';
 import { lintSlices } from '../lib/slice-lint.mjs';
-import { repairDecisionBullets } from '../lib/decision-bullets.mjs';
+import { COPIED_GRAMMAR, repairDecisionBullets } from '../lib/decision-bullets.mjs';
 import { slicePhase, compactPlan, DEMO_INFO } from './helpers/slices.mjs';
 import { REAL_CORE as core, NO_REAL_GSD } from './helpers/real-gsd.mjs';
 
@@ -162,6 +162,9 @@ const DECISION_ROWS = [
   { name: 'a tagged id', bullets: ['- **D-01 [informational] Background.** the old API stays', '- **D-02 Greet.** greet takes a name'], cite: ['D-02'], unreadable: ['D-01', 'D-02'], total: 1 },
   { name: 'a wrapped lead-in', bullets: ['- **D-01 A long title that', '  wraps.** greet takes a name', '- **D-02:** farewell prints bye'], cite: ['D-01', 'D-02'], unreadable: ['D-01'], total: 2 },
   { name: 'a bullet in a code fence', bullets: ['- **D-01:** greet takes a name', '```md', '- **D-09 Example.** not a decision', '```', '- **D-02:** farewell prints bye'], cite: ['D-01', 'D-02'], unreadable: [], total: 2 },
+  // review of #36, finding 2: repaired, D-01 would fold D-02 (which GSD reads) into its text (#3169) and the gate would
+  // pass without D-02; the repair leaves it, and GSD still names D-01 for the owner's card
+  { name: 'a deeper decision under an unreadable one', bullets: ['- **D-01 Title.** body', '  - **D-02:** sub'], cite: ['D-01', 'D-02'], unreadable: ['D-01'], repaired: [], stays: ['D-01'] },
 ];
 
 for (const row of DECISION_ROWS) {
@@ -187,12 +190,55 @@ for (const row of DECISION_ROWS) {
     } else assert.equal(before.ok, true, JSON.stringify(before.problems));
 
     const r = repairDecisionBullets(text);
-    assert.deepEqual(r.ids, row.unreadable);
-    if (!row.unreadable.length) assert.equal(r.text, text);
+    assert.deepEqual(r.ids, row.repaired ?? row.unreadable);
+    if (!r.ids.length) assert.equal(r.text, text);
     if (row.crlf) assert.equal(/[^\r]\n/.test(r.text), false, 'CRLF kept');
     fs.writeFileSync(contextPath, r.text);
     const d = tool('check', 'decision-coverage-plan', REL, `${REL}/05-CONTEXT.md`);
+    if (row.stays) {
+      assert.deepEqual([d.passed, d.reason, d.unreadable], [false, 'could-not-parse', row.stays], JSON.stringify(d));
+      assert.deepEqual(lintSlices(root, '5', { info: DEMO_INFO }).problems.find((x) => x.kind === 'decisions')?.unreadable?.ids, row.stays);
+      return;
+    }
     assert.deepEqual([d.passed, d.total, d.covered], [true, row.total, row.total], JSON.stringify(d));
     assert.deepEqual(lintSlices(root, '5', { info: DEMO_INFO }).problems, []);
   });
 }
+
+// Review of #36, finding 13: the grammar lib/decision-bullets.mjs copied is the installed GSD's, source for source, so a
+// GSD release that changes its decision parser turns this red (then copy the new grammar and check the repair again).
+// The id grammars are GSD's string constants; the built ones are GSD's own template text, evaluated as GSD evaluates
+// it; the literals are the text between their slashes.
+test('#36 the decision grammar turbo copied is the installed GSD\'s, source for source', SKIP, () => {
+  const src = fs.readFileSync(path.join(core, 'bin', 'lib', 'decisions.cjs'), 'utf8');
+  const sectionizer = fs.readFileSync(path.join(core, 'bin', 'lib', 'markdown-sectionizer.cjs'), 'utf8');
+  const constant = (name) => {
+    const m = new RegExp(`const ${name} = '([^']*)';`).exec(src);
+    assert.ok(m, `${name} in decisions.cjs`);
+    return m[1];
+  };
+  const DECISION_ID_SOURCE = constant('DECISION_ID_SOURCE');
+  const ID_ATTEMPT_SOURCE = constant('ID_ATTEMPT_SOURCE');
+  const built = (name) => {
+    const m = new RegExp(`const ${name} = new RegExp\\(\`([^\`]*)\`\\);`).exec(src);
+    assert.ok(m, `${name} in decisions.cjs`);
+    return new RegExp(new Function('DECISION_ID_SOURCE', 'ID_ATTEMPT_SOURCE', `return \`${m[1]}\`;`)(DECISION_ID_SOURCE, ID_ATTEMPT_SOURCE)).source;
+  };
+  const literal = (name, file) => {
+    const m = new RegExp(`const ${name} = \\/(.+)\\/[a-z]*;`).exec(file);
+    assert.ok(m, name);
+    return new RegExp(m[1]).source;
+  };
+  assert.deepEqual({ ...COPIED_GRAMMAR }, {
+    DECISION_ID_SOURCE,
+    ID_ATTEMPT_SOURCE,
+    bulletColonRe: built('bulletColonRe'),
+    bulletEmDashRe: built('bulletEmDashRe'),
+    bulletTitledColonRe: built('bulletTitledColonRe'),
+    parseMissGuardRe: built('parseMissGuardRe'),
+    decisionBulletStartRe: built('decisionBulletStartRe'),
+    blockConstructRe: literal('blockConstructRe', src),
+    tagRegionRe: built('tagRegionRe'),
+    FENCE_DELIMITER_RE: literal('FENCE_DELIMITER_RE', sectionizer),
+  });
+});

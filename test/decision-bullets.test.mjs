@@ -100,6 +100,38 @@ test('a nested decision-shaped bullet under a decision GSD reads stays: GSD fold
   assert.deepEqual(repairDecisionBullets(text), { text, ids: [] });
 });
 
+// review of #36, finding 2: GSD folds a deeper bullet into the open decision (#3169), so a repaired bullet would take a
+// decision GSD reads today (or one repaired after it) out of the coverage: such a bullet goes to the owner's card
+test('a bullet with a deeper decision bullet under it stays as it is: the repair would fold that decision into it', () => {
+  const read = context('- **D-01 Title.** body', '  - **D-02:** sub');
+  assert.deepEqual(repairDecisionBullets(read), { text: read, ids: [] });
+  const both = context('- **D-01 Title.** body', '  - a note', '  continued', '  - **D-02 Sub.** sub');
+  const r = repairDecisionBullets(both);
+  assert.deepEqual(r.ids, ['D-02'], 'the deeper one, with nothing under it, is repaired');
+  assert.equal(r.text, both.replace('- **D-02 Sub.**', '- **D-02: Sub.**'));
+  // a deeper bullet that is no decision is folded as GSD means it: the repair goes on
+  const note = context('- **D-01 Title.** body', '  - see D-02 in the notes', '- **D-02:** next');
+  assert.deepEqual(repairDecisionBullets(note).ids, ['D-01']);
+  // a decision bullet at the same depth, or after a blank line, is no deeper one
+  const flat = context('- **D-01 Title.** body', '- **D-02:** next', '', '  - **D-03:** after a blank line');
+  assert.deepEqual(repairDecisionBullets(flat).ids, ['D-01']);
+});
+
+// finding 5: an id without a digit is prose (D-Day, D-Bus), never a decision turbo makes
+test('an id with no digit is prose, never repaired', () => {
+  const text = context('- **D-Day planning** ship on Friday', '- **D-Bus integration** over the session bus', '- **D-INFRA-02 Infra.** body');
+  const r = repairDecisionBullets(text);
+  assert.deepEqual(r.ids, ['D-INFRA-02']);
+  assert.equal(r.text, text.replace('- **D-INFRA-02 Infra.**', '- **D-INFRA-02: Infra.**'));
+});
+
+// finding 6: `**D-01**: body` -> `**D-01:** body`, never a double colon
+test('a colon after the closing ** of a bare id moves inside it', () => {
+  const r = repairDecisionBullets(context('- **D-01**: greet takes a name', '- **D-02 [deferred]**: later', '- **D-03**:tight'));
+  assert.deepEqual(r.ids, ['D-01', 'D-02', 'D-03']);
+  assert.equal(r.text, context('- **D-01:** greet takes a name', '- **D-02 [deferred]:** later', '- **D-03:**tight'));
+});
+
 test('an empty or decision-less text is returned as it is', () => {
   assert.deepEqual(repairDecisionBullets(''), { text: '', ids: [] });
   const plain = context('Nothing decided yet.');

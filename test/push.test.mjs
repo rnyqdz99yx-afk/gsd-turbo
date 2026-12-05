@@ -1312,7 +1312,8 @@ test('#43: a range that adds a mask to push.allow_names is refused until the own
   const rec = readJson(recordFile(r.root, '3'));
   assert.deepEqual([rec.outcome, rec.findings], ['refused', [{ file: TURBO_CONFIG, kind: 'push.allow_names widened', note: 'adds **/*.sql.log' }]]);
   assert.equal(r.remoteHead(), before);
-  const fp = scanFingerprint(TURBO_CONFIG, 'push.allow_names widened', '**/*.sql.log');
+  // bound to the masks it adds and to the remote branch it adds them to
+  const fp = scanFingerprint(TURBO_CONFIG, 'push.allow_names widened', `${before}\n**/*.sql.log`);
   assert.deepEqual(rec.lines, [{ fp, commit: sha, file: TURBO_CONFIG, kind: 'push.allow_names widened' }]);
   // the owner checked the new mask and allows it: pushed, and from then on it counts
   allowRefusal(r.root, '3', rec, { now: NOW });
@@ -1328,11 +1329,12 @@ test('#43: a range that adds a mask to push.allow_names is refused until the own
   ask(r, ctx.config.push);
   await pushTick(ctx, later(3));
   assert.equal(r.remoteHead(), dropped);
-  // a mask added again after the owner dropped it is a new finding
-  r.commit(TURBO_CONFIG, config(['**/*.sql.log', '**/*.log']));
+  // the same mask added again after the owner dropped it is a new finding: the earlier allow covered that one push
+  r.commit(TURBO_CONFIG, config(['**/*.sql.log']));
   ask(r, ctx.config.push);
   await pushTick(ctx, later(4));
-  assert.deepEqual(readJson(recordFile(r.root, '3')).findings, [{ file: TURBO_CONFIG, kind: 'push.allow_names widened', note: 'adds **/*.sql.log, **/*.log' }]);
+  assert.deepEqual(readJson(recordFile(r.root, '3')).findings, [{ file: TURBO_CONFIG, kind: 'push.allow_names widened', note: 'adds **/*.sql.log' }]);
+  assert.equal(r.remoteHead(), dropped);
 });
 
 // #43, C: a refused push held the phase's slot with nothing but a log line and a notification; the owner now gets one
@@ -1424,6 +1426,22 @@ test('#43: the card\'s allow is never taken by turbo, a standing rule or the ass
   // the assistant may say the owner pushes by hand: recorded, nothing allowed
   assert.equal(answerQuestion({ root: r.root, phase: '3', id: next.card, option: 2, by: 'agent', commit: NO_COMMIT }).status, 'recorded');
   assert.equal(readAllowed(r.root).allowed.size, 0);
+});
+
+test('#43: a refusal with nothing to allow (a Git LFS pointer) asks the owner to push by hand, with no allow option', async () => {
+  const r = pushRepo();
+  const { ctx } = supervisorCtx(r);
+  r.commit('art/big.psd', `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 12\n`);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  const [q] = openCards(r);
+  assert.deepEqual([rec.allowable, q.id, q.kind, q.push, q.options.some((o) => o.allow)], [[], rec.card, 'human-action', { refusal: rec.refusal }, false]);
+  assert.match(q.question, /push the branch by hand/);
+  assert.deepEqual(q.details.slice(0, 3), [`refusal ${rec.refusal}: commit ${rec.sha.slice(0, 7)} to origin/main`, 'push by hand: git push origin main', 'by hand only: art/big.psd (lfs-content-not-scanned)']);
+  // its answer allows nothing and closes it
+  assert.equal(answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by: 'session', commit: NO_COMMIT }).status, 'recorded');
+  assert.deepEqual([readAllowed(r.root).allowed.size, openCards(r)], [0, []]);
 });
 
 test('#43: the card closes when the refused range is pushed by hand, and a lane\'s own session cannot answer it', async () => {

@@ -235,6 +235,72 @@ test('every halt card carries a plain context the questions module takes, techni
   }
 });
 
+// #36 (review of the fix): the plan card of a CONTEXT whose decisions GSD cannot read says in its context which ones,
+// the colon they need and what each option does (the pane shows the context alone); the details hold the bullets, the
+// file's path and GSD's message, before the problems
+const UNREAD_MESSAGE = 'Decision coverage gate: decisions could not be fully parsed — one or more `- **D-NN ...**` bullets appear malformed. Unreadable ids: D-05-01, D-05-02.';
+const FORM_LINE = 'the form GSD reads: - **D-01:** the decision (a title goes after the colon: - **D-01: Title.** the decision)';
+const TAIL_EN = "Until then nothing checks that the work plan covers them, and a new plan does not change that. Other problems left in the plan: 1. Go on (recommended) keeps the plan as it is, without that check. Try again helps only once those lines are corrected in the phase's copy of that file (path in the details): the plan is then written again and checked. Stop here: the phase waits.";
+const TAIL_RU = 'Пока их не прочитать, никто не проверит, что план работ их покрывает, и новый план этого не изменит. Других ошибок в плане: 1. «Дальше» (рекомендуется) берёт план как есть, без этой проверки. «Ещё раз» поможет, только если сначала исправить эти строки в копии файла у этой фазы (путь — в подробностях): тогда план составят заново и проверят. «Остановить»: фаза ждёт.';
+
+test('the plan card of decisions GSD cannot read names them, the colon they need and what each option does, in both languages', () => {
+  const unreadable = { file: '05-CONTEXT.md', ids: ['D-05-01', 'D-05-02'], bullets: ['- **D-05-01 Greet.** greet takes a name', '- **D-05-02** farewell prints bye'], message: UNREAD_MESSAGE, where: '/w/app/.planning/phases/05-demo/05-CONTEXT.md' };
+  const facts = { problems: ['phase decisions: GSD cannot read 2 decision bullets of 05-CONTEXT.md: D-05-01, D-05-02', '05-01 tasks: no tasks'], unreadable };
+  const en = haltQuestion('slices', { phase: '5', lang: 'en', facts, futile: true });
+  assert.equal(en.context, `GSD cannot read 2 decisions in \`05-CONTEXT.md\`: \`D-05-01\`, \`D-05-02\`. Each needs a colon right after its number, as in \`- **D-01:** the decision\`. ${TAIL_EN}`);
+  const ru = haltQuestion('slices', { phase: '5', lang: 'ru', facts, futile: true });
+  assert.equal(ru.context, `GSD не может прочитать решения в \`05-CONTEXT.md\` (2): \`D-05-01\`, \`D-05-02\`. После номера каждого нужно двоеточие, как в \`- **D-01:** решение\`. ${TAIL_RU}`);
+  for (const [lang, h] of [['en', en], ['ru', ru]]) {
+    // the option the context calls recommended is the one the card recommends, with that label
+    assert.equal(h.options[h.recommended - 1].label, lang === 'en' ? 'Go on' : 'Дальше', lang);
+    assert.deepEqual(h.options.map((o) => o.label), lang === 'en' ? ['Try again', 'Go on', 'Stop here'] : ['Ещё раз', 'Дальше', 'Остановить'], lang);
+    const q = laneQuestion({ ...h, phase: '5', id: 'ask-1', lang, planIds: ['05-01', '05-02'] });
+    assert.equal(q.context, h.context, lang);
+    assert.deepEqual(q.details, [
+      'decisions GSD cannot read (2): D-05-01, D-05-02',
+      'cannot read: - **D-05-01 Greet.** greet takes a name',
+      'cannot read: - **D-05-02** farewell prints bye',
+      FORM_LINE,
+      'file: /w/app/.planning/phases/05-demo/05-CONTEXT.md',
+      `GSD: ${UNREAD_MESSAGE}`,
+      ...facts.problems,
+    ], lang);
+  }
+  // one decision and no other problem: no count of other problems
+  const one = haltQuestion('slices', { phase: '5', lang: 'en', facts: { problems: ['phase decisions: x'], unreadable: { ...unreadable, ids: ['D-03'], bullets: ['- **D-03.** x'] } }, futile: true });
+  assert.equal(one.context, `GSD cannot read one decision in \`05-CONTEXT.md\`: \`D-03\`. Each needs a colon right after its number, as in \`- **D-01:** the decision\`. ${TAIL_EN.replace(' Other problems left in the plan: 1.', '')}`);
+  const oneRu = haltQuestion('slices', { phase: '5', lang: 'ru', facts: { problems: ['phase decisions: x'], unreadable: { ...unreadable, ids: ['D-03'], bullets: ['- **D-03.** x'] } }, futile: true });
+  assert.ok(!oneRu.context.includes('Других ошибок'), oneRu.context);
+  // more than four: the first four and how many more; more than five bullets: five, and how many more
+  const seven = { ...unreadable, ids: ['D-1', 'D-2', 'D-3', 'D-4', 'D-5', 'D-6', 'D-7'], bullets: [1, 2, 3, 4, 5, 6, 7].map((k) => `- **D-${k}** x`) };
+  const s = haltQuestion('slices', { phase: '5', lang: 'en', facts: { problems: ['phase decisions: x'], unreadable: seven }, futile: true });
+  assert.ok(s.context.startsWith('GSD cannot read 7 decisions in `05-CONTEXT.md`: `D-1`, `D-2`, `D-3`, `D-4` and 3 more. Each needs'), s.context);
+  assert.ok(haltQuestion('slices', { phase: '5', lang: 'ru', facts: { problems: ['phase decisions: x'], unreadable: seven }, futile: true }).context.startsWith('GSD не может прочитать решения в `05-CONTEXT.md` (7): `D-1`, `D-2`, `D-3`, `D-4` и ещё 3. После'));
+  assert.deepEqual(s.details.slice(1, 7), ['cannot read: - **D-1** x', 'cannot read: - **D-2** x', 'cannot read: - **D-3** x', 'cannot read: - **D-4** x', 'cannot read: - **D-5** x', 'and 2 more bullets GSD cannot read']);
+  // no id known (an id grammar GSD does not read at all)
+  const none = { file: '05-CONTEXT.md', ids: [], bullets: [], message: 'm' };
+  const n = haltQuestion('slices', { phase: '5', lang: 'en', facts: { problems: ['phase decisions: x', '05-01 tasks: no tasks'], unreadable: none }, futile: true });
+  assert.equal(n.context, `GSD cannot read the decisions in \`05-CONTEXT.md\`: each needs the form \`- **D-01:** the decision\`. ${TAIL_EN}`);
+  const nRu = haltQuestion('slices', { phase: '5', lang: 'ru', facts: { problems: ['phase decisions: x', '05-01 tasks: no tasks'], unreadable: none }, futile: true });
+  assert.equal(nRu.context, `GSD не может прочитать решения в \`05-CONTEXT.md\`: каждому нужен вид \`- **D-01:** решение\`. ${TAIL_RU}`);
+  assert.deepEqual(n.details, [FORM_LINE, 'GSD: m', 'phase decisions: x', '05-01 tasks: no tasks']);
+  // a plan card with no decisions problem says what it said before
+  assert.equal(haltQuestion('slices', { phase: '5', lang: 'en', facts: { problems: ['05-01 tasks: no tasks'] }, futile: true }).context, 'Problems left in the work plan: 1. Go on takes the plan as it is. Try again would end the same way: not every problem is in what a new plan writes.');
+});
+
+test('the plan card of decisions GSD cannot read stays within a card\'s context for twelve long ids and a long file name', () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `D-123-AUTH-SESSION-${String(i + 1).padStart(2, '0')}`);
+  const unreadable = { file: '123.45-a-rather-long-phase-name-for-the-test-CONTEXT.md', ids, bullets: ids.map((id) => `- **${id}** x`), message: UNREAD_MESSAGE, where: '/w/x' };
+  for (const lang of ['en', 'ru']) {
+    const h = haltQuestion('slices', { phase: '5', lang, facts: { problems: ['a', 'b', 'c', 'd'], unreadable }, futile: true });
+    assert.ok([...h.context].length <= 600, `${lang}: ${[...h.context].length}`);
+    // the questions module takes it whole: plain words, nothing cut
+    assert.equal(laneQuestion({ ...h, phase: '5', id: 'ask-1', lang, planIds: ['05-01', '05-02'] }).context, h.context, lang);
+    assert.ok(h.context.includes('`D-123-AUTH-SESSION-01`'), lang);
+    assert.match(h.context, lang === 'en' ? /`D-123-AUTH-SESSION-01`(?:, `[^`]+`)* and \d+ more\. Each needs/ : /`D-123-AUTH-SESSION-01`(?:, `[^`]+`)* и ещё \d+\. После/, lang);
+  }
+});
+
 test('the slice card: the slice, its reason, its Blocked lines and its own number of tries', () => {
   const h = haltQuestion('slice', { phase: '5', lang: 'en', facts: HALT_FACTS.slice });
   assert.equal(h.question, 'Phase 5: one part of the work did not get built (tries: 2). What should the build do?');

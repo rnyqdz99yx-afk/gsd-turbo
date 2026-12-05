@@ -76,8 +76,9 @@ export function writePlan(root, id, text, slug = 'demo') {
 }
 
 // gsd-tools' verdict verbs as lintSlices calls them, answered like GSD 1.17 and recorded. structure: { planId: verdict }
-// overrides verify plan-structure for that plan; decision: what check decision-coverage-plan answers.
-export function fakeLintGsd(root, { decision = { passed: true, skipped: false, total: 2, covered: 2, uncovered: [] }, structure = {} } = {}) {
+// overrides verify plan-structure for that plan; decision: what check decision-coverage-plan answers; decisionStderr:
+// what it writes on stderr beside it (GSD 1.24's parseDecisions warnings).
+export function fakeLintGsd(root, { decision = { passed: true, skipped: false, total: 2, covered: 2, uncovered: [] }, decisionStderr = '', structure = {} } = {}) {
   const calls = [];
   const gsd = (args) => {
     calls.push(args);
@@ -87,7 +88,7 @@ export function fakeLintGsd(root, { decision = { passed: true, skipped: false, t
       const text = fs.readFileSync(path.join(root, args[2]), 'utf8');
       return { code: 0, json: { valid: true, errors: [], warnings: [], task_count: text.split('<task ').length - 1 } };
     }
-    if (args[0] === 'check' && args[1] === 'decision-coverage-plan') return { code: 0, json: decision };
+    if (args[0] === 'check' && args[1] === 'decision-coverage-plan') return { code: 0, json: decision, ...(decisionStderr ? { stderr: decisionStderr } : {}) };
     throw new Error(`unexpected gsd-tools ${args.join(' ')}`);
   };
   return { gsd, calls };

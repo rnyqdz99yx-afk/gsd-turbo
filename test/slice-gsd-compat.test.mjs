@@ -5,7 +5,8 @@ import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { rolePrompt } from '../lib/roles.mjs';
 import { lintSlices } from '../lib/slice-lint.mjs';
-import { slicePhase, DEMO_INFO } from './helpers/slices.mjs';
+import { repairDecisionBullets } from '../lib/decision-bullets.mjs';
+import { slicePhase, compactPlan, DEMO_INFO } from './helpers/slices.mjs';
 import { REAL_CORE as core, NO_REAL_GSD } from './helpers/real-gsd.mjs';
 
 // spec §6.9: the plans and summaries the build path's prompts show are files the installed GSD reads as planned,
@@ -149,3 +150,49 @@ test('lintSlices with the installed GSD names an uncited decision and a plan GSD
   assert.ok(r.problems.some((x) => x.plan === null && x.kind === 'decisions' && x.detail === 'D-03 (logs nothing) is cited by no slice'), JSON.stringify(r.problems));
   assert.ok(r.problems.some((x) => x.plan === '05-02' && x.kind === 'structure' && x.detail === 'Missing required frontmatter field: must_haves'), JSON.stringify(r.problems));
 });
+
+// #36: CONTEXT.md decisions GSD's discuss step wrote as `- **D-NN-MM Title.** body` and `- **D-NN-MM** body`, and the
+// shapes around them. Per row: the installed GSD names the bullets it cannot read (lintSlices carries its ids and
+// warning lines), turbo's repair rewrites exactly those, and GSD's own gate then passes with the decisions the row
+// expects (total: the trackable ones; a tag the repair kept keeps its decision out of the total).
+const REPORTED = ['- **D-05-01 Greet takes a name.** greet() returns Hello, <name>', '- **D-05-02** farewell prints bye', '- **D-05-03:** logs nothing'];
+const DECISION_ROWS = [
+  { name: 'the reported shapes', bullets: REPORTED, cite: ['D-05-01', 'D-05-02', 'D-05-03'], unreadable: ['D-05-01', 'D-05-02'], total: 3 },
+  { name: 'CRLF line ends', crlf: true, bullets: REPORTED, cite: ['D-05-01', 'D-05-02', 'D-05-03'], unreadable: ['D-05-01', 'D-05-02'], total: 3 },
+  { name: 'a tagged id', bullets: ['- **D-01 [informational] Background.** the old API stays', '- **D-02 Greet.** greet takes a name'], cite: ['D-02'], unreadable: ['D-01', 'D-02'], total: 1 },
+  { name: 'a wrapped lead-in', bullets: ['- **D-01 A long title that', '  wraps.** greet takes a name', '- **D-02:** farewell prints bye'], cite: ['D-01', 'D-02'], unreadable: ['D-01'], total: 2 },
+  { name: 'a bullet in a code fence', bullets: ['- **D-01:** greet takes a name', '```md', '- **D-09 Example.** not a decision', '```', '- **D-02:** farewell prints bye'], cite: ['D-01', 'D-02'], unreadable: [], total: 2 },
+];
+
+for (const row of DECISION_ROWS) {
+  test(`#36 ${row.name}: GSD names the decision bullets it cannot read, and its own gate passes after turbo's repair`, SKIP, () => {
+    const { root, dir, tool, contextPath } = project();
+    const eol = (t) => (row.crlf ? t.replace(/\n/g, '\r\n') : t);
+    const text = eol([
+      '# Phase 5: Demo Feature - Context', '', '<domain>', '## Phase Boundary', '', 'Ship the demo.', '', '</domain>', '',
+      '<decisions>', '## Implementation Decisions', '', '### Demo', ...row.bullets, '', "### Claude's Discretion", 'Naming.', '', '</decisions>', '',
+    ].join('\n'));
+    fs.writeFileSync(contextPath, text);
+    fs.writeFileSync(path.join(dir, '05-01-PLAN.md'), compactPlan({ id: '05-01', decisions: row.cite }));
+    fs.writeFileSync(path.join(dir, '05-02-PLAN.md'), compactPlan({ id: '05-02', files: ['src/b.js', 'test/b.test.js'], reqs: ['DEMO-02'], decisions: row.cite }));
+
+    const before = lintSlices(root, '5', { info: DEMO_INFO });
+    if (row.unreadable.length) {
+      const p = before.problems.find((x) => x.kind === 'decisions');
+      assert.deepEqual(before.problems.filter((x) => x !== p), [], JSON.stringify(before.problems));
+      assert.equal(p.detail, `GSD cannot read ${row.unreadable.length} decision bullet${row.unreadable.length === 1 ? '' : 's'} of 05-CONTEXT.md: ${row.unreadable.join(', ')}`);
+      assert.deepEqual(p.unreadable.ids, row.unreadable);
+      assert.equal(p.unreadable.bullets.length, row.unreadable.length, JSON.stringify(p.unreadable));
+      assert.match(p.unreadable.message, /could not be fully parsed|could not parse decisions/);
+    } else assert.equal(before.ok, true, JSON.stringify(before.problems));
+
+    const r = repairDecisionBullets(text);
+    assert.deepEqual(r.ids, row.unreadable);
+    if (!row.unreadable.length) assert.equal(r.text, text);
+    if (row.crlf) assert.equal(/[^\r]\n/.test(r.text), false, 'CRLF kept');
+    fs.writeFileSync(contextPath, r.text);
+    const d = tool('check', 'decision-coverage-plan', REL, `${REL}/05-CONTEXT.md`);
+    assert.deepEqual([d.passed, d.total, d.covered], [true, row.total, row.total], JSON.stringify(d));
+    assert.deepEqual(lintSlices(root, '5', { info: DEMO_INFO }).problems, []);
+  });
+}

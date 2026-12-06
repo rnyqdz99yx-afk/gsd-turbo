@@ -172,6 +172,8 @@ test('a merge whose test run the preflight stops: no fixer, the retest runs the 
   assert.match(seen[0].question, /^Phase 5: this machine is not ready for the tests/);
   assert.doesNotMatch(seen[0].context, /Red tests|failed as a whole/);
   assert.ok(r.lines.some((l) => /stopped at lanes\.preflight, a fault of this machine: no fixer; the tests run again/.test(l)), r.lines.join('\n'));
+  // round 4 of #38: a run the preflight stopped says so itself, never «red as a whole» for the run alone it skips
+  assert.ok(!r.lines.some((l) => /is not run again alone/.test(l)), r.lines.join('\n'));
   const retest = fs.readFileSync(ctx.state.red.retest, 'utf8');
   assert.match(retest, /^\[turbo-test\] preflight failed: this machine is not ready for the tests/m);
   assert.doesNotMatch(retest, /✔|✖|ℹ tests/, 'no test ran');

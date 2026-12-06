@@ -358,6 +358,782 @@ export const PYTEST_HANG_V = `${crlf([
   ...Array.from({ length: 28 }, (_, n) => `${`tests/test_slow.py::test_quick[${n}] PASSED`.padEnd(73)}${pct(n + 1)}`),
 ])}tests/test_slow.py::test_waits ${TREE_MARK}\n`;
 
+// Round 3 of #38 (the read of round 2, F2 and F3), recorded live the same way (pytest 9.2.0, Windows, output to a file;
+// the plugin's warning above the output left out, the rootdir rewritten, nothing else changed). A sample whose
+// tests/test_a.py::test_flaky fails and whose tests/test_z.py::test_real, collected after it, fails too: pytest -x (and
+// --maxfail=1 alike) stops after the first, and test_real never runs.
+const PYTEST_STOP_TAIL = [
+  '================================== FAILURES ===================================',
+  '_________________________________ test_flaky __________________________________',
+  '',
+  '    def test_flaky():',
+  '>       assert 0, "red once"',
+  'E       AssertionError: red once',
+  'E       assert 0',
+  '',
+  'tests\\test_a.py:2: AssertionError',
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_a.py::test_flaky - AssertionError: red once',
+  '!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!',
+];
+// python -m pytest -q -x
+export const PYTEST_STOP_Q = crlf(['F', ...PYTEST_STOP_TAIL, '1 failed in 0.11s']);
+// python -m pytest -x
+export const PYTEST_STOP_PLAIN = crlf([
+  ...PYTEST_HEADER().slice(0, 3),
+  'configfile: pytest.ini',
+  ...PYTEST_HEADER().slice(3),
+  'collected 3 items',
+  '',
+  'tests\\test_a.py F',
+  '',
+  ...PYTEST_STOP_TAIL,
+  '============================== 1 failed in 0.07s ==============================',
+]);
+// python -m pytest -q on a sample whose second test calls pytest.exit("the database is down", returncode=0): the run
+// stops there, its third test never runs, and pytest exits 0
+export const PYTEST_EXIT_Q = crlf(['.', '1 passed in 0.36s', '!!!!!!!!!!!!!!!!! _pytest.outcomes.Exit: the database is down !!!!!!!!!!!!!!!!!']);
+// python -m pytest -q on a sample with a red test in a directory whose name holds a space (my tests/test_sp.py), two
+// more red tests and a setup error: pytest counts 3 failed and 1 error; its line for the test under «my tests» is no
+// node id the readers take
+const PYTEST_SPACE_FAILURES = [
+  '=================================== ERRORS ====================================',
+  '__________________________ ERROR at setup of test_b1 __________________________',
+  '',
+  '    @pytest.fixture',
+  '    def broken():',
+  '>       raise RuntimeError("setup")',
+  'E       RuntimeError: setup',
+  '',
+  'tests\\test_b.py:5: RuntimeError',
+  '================================== FAILURES ===================================',
+  '_________________________________ test_space __________________________________',
+  '',
+  '    def test_space():',
+  '>       assert 0',
+  'E       assert 0',
+  '',
+  'my tests\\test_sp.py:2: AssertionError',
+  '___________________________________ test_a1 ___________________________________',
+  '',
+  '    def test_a1():',
+  '>       assert 0',
+  'E       assert 0',
+  '',
+  'tests\\test_a.py:2: AssertionError',
+  '___________________________________ test_b2 ___________________________________',
+  '',
+  '    def test_b2():',
+  '>       assert 0',
+  'E       assert 0',
+  '',
+  'tests\\test_b.py:11: AssertionError',
+  '=========================== short test summary info ===========================',
+  'FAILED my tests/test_sp.py::test_space - assert 0',
+  'FAILED tests/test_a.py::test_a1 - assert 0',
+  'FAILED tests/test_b.py::test_b2 - assert 0',
+  'ERROR tests/test_b.py::test_b1 - RuntimeError: setup',
+];
+export const PYTEST_SPACE_Q = crlf(['FF.EF                                                                    [100%]', ...PYTEST_SPACE_FAILURES, '3 failed, 1 passed, 1 error in 0.08s']);
+// the same with -qq, which prints no count
+export const PYTEST_SPACE_QQ = crlf(['FF.EF                                                                    [100%]', ...PYTEST_SPACE_FAILURES]);
+
+// Round 4 of #38 (the read of round 3, findings 1, 2, 3 and 8), recorded live the same way (pytest 9.2.0, Windows; the
+// plugin's warning and the blank lines above the output left out, the collection error's project path rewritten to
+// D:\home\dev\coll, nothing else changed: each checked line by line against its record).
+// pytest 9's own subtests fixture: three red subtests in two tests (one of them named by a message with a space, one by a
+// message and a keyword). pytest counts each red subtest and each test that holds one: «5 failed»; it prints a SUBFAILED
+// line for each subtest and a FAILED line for each test.
+export const PYTEST_SUB_Q = crlf([
+  'uuuFuuF.                                                                 [100%]',
+  '================================== FAILURES ===================================',
+  '_______________________________ test_sub (i=1) ________________________________',
+  '',
+  'subtests = <_pytest.subtests.Subtests object at 0x000001DC686E7310>',
+  '',
+  '    def test_sub(subtests):',
+  '        for i in range(3):',
+  '            with subtests.test(i=i):',
+  '>               assert i != 1',
+  'E               assert 1 != 1',
+  '',
+  'tests\\test_sub.py:4: AssertionError',
+  '__________________________________ test_sub ___________________________________',
+  'contains 1 failed subtest',
+  '__________________________ test_msg [custom message] __________________________',
+  '',
+  'subtests = <_pytest.subtests.Subtests object at 0x000001DC686E7310>',
+  '',
+  '    def test_msg(subtests):',
+  '        with subtests.test(msg="custom message"):',
+  '>           assert 0',
+  'E           assert 0',
+  '',
+  'tests\\test_sub.py:9: AssertionError',
+  '___________________________ test_msg [named] (n=2) ____________________________',
+  '',
+  'subtests = <_pytest.subtests.Subtests object at 0x000001DC686E7310>',
+  '',
+  '    def test_msg(subtests):',
+  '        with subtests.test(msg="custom message"):',
+  '            assert 0',
+  '        with subtests.test("named", n=2):',
+  '>           assert 0',
+  'E           assert 0',
+  '',
+  'tests\\test_sub.py:11: AssertionError',
+  '__________________________________ test_msg ___________________________________',
+  'contains 2 failed subtests',
+  '=========================== short test summary info ===========================',
+  'SUBFAILED(i=1) tests/test_sub.py::test_sub - assert 1 != 1',
+  'FAILED tests/test_sub.py::test_sub - contains 1 failed subtest',
+  'SUBFAILED[custom message] tests/test_sub.py::test_msg - assert 0',
+  'SUBFAILED[named] (n=2) tests/test_sub.py::test_msg - assert 0',
+  'FAILED tests/test_sub.py::test_msg - contains 2 failed subtests',
+  '5 failed, 1 passed, 2 subtests passed in 0.08s',
+]);
+// A red test that prints a line between rows of «!» and logs an error whose message starts like a summary line, every
+// test run: pytest -q (the line under «Captured stdout call»), -s (the line inline, before the progress), -qq (no count)
+const PYTEST_BANNER_FAILURE = [
+  '================================== FAILURES ===================================',
+  '_________________________________ test_banner _________________________________',
+  '',
+  '    def test_banner():',
+  '        print("!!!!!!!!!! legacy cache is cold !!!!!!!!!!")',
+  '        logging.getLogger("app").error("ERROR tests/test_db.py::connect refused")',
+  '>       assert 0, "known red"',
+  'E       AssertionError: known red',
+  'E       assert 0',
+  '',
+  'tests\\test_banner.py:7: AssertionError',
+];
+const PYTEST_BANNER_CAPTURED = [
+  '---------------------------- Captured stdout call -----------------------------',
+  '!!!!!!!!!! legacy cache is cold !!!!!!!!!!',
+];
+const PYTEST_BANNER_LOG = [
+  '------------------------------ Captured log call ------------------------------',
+  'ERROR    app:test_banner.py:6 ERROR tests/test_db.py::connect refused',
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_banner.py::test_banner - AssertionError: known red',
+];
+export const PYTEST_BANNER_Q = crlf(['F.                                                                       [100%]', ...PYTEST_BANNER_FAILURE, ...PYTEST_BANNER_CAPTURED, ...PYTEST_BANNER_LOG, '1 failed, 1 passed in 0.04s']);
+export const PYTEST_BANNER_S = crlf(['!!!!!!!!!! legacy cache is cold !!!!!!!!!!', 'F.', ...PYTEST_BANNER_FAILURE, ...PYTEST_BANNER_LOG, '1 failed, 1 passed in 0.05s']);
+export const PYTEST_BANNER_QQ = crlf(['F.                                                                       [100%]', ...PYTEST_BANNER_FAILURE, ...PYTEST_BANNER_CAPTURED, ...PYTEST_BANNER_LOG]);
+// pytest's own stop lines on the sample of PYTEST_STOP_Q (tests/test_a.py: test_first_red red, test_ok; tests/test_z.py:
+// test_real red), where pytest writes them: before its count line, after its short summary when -qq prints no count,
+// after the last failure when -rN prints no short summary
+const PYTEST_FIRST_RED = [
+  '================================== FAILURES ===================================',
+  '_______________________________ test_first_red ________________________________',
+  '',
+  '    def test_first_red():',
+  '>       assert 0, "red"',
+  'E       AssertionError: red',
+  'E       assert 0',
+  '',
+  'tests\\test_a.py:2: AssertionError',
+];
+const STOP_1 = '!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!';
+// python -m pytest -q --maxfail=2
+export const PYTEST_MAXFAIL2_Q = crlf([
+  'F.F',
+  ...PYTEST_FIRST_RED,
+  '__________________________________ test_real __________________________________',
+  '',
+  '    def test_real():',
+  '>       assert 0, "always red"',
+  'E       AssertionError: always red',
+  'E       assert 0',
+  '',
+  'tests\\test_z.py:2: AssertionError',
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_a.py::test_first_red - AssertionError: red',
+  'FAILED tests/test_z.py::test_real - AssertionError: always red',
+  '!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 2 failures !!!!!!!!!!!!!!!!!!!!!!!!!!',
+  '2 failed, 1 passed in 0.05s',
+]);
+// python -m pytest -qq -x
+export const PYTEST_STOP_QQ = crlf(['F', ...PYTEST_FIRST_RED, '=========================== short test summary info ===========================', 'FAILED tests/test_a.py::test_first_red - AssertionError: red', STOP_1]);
+// python -m pytest -q -x -rN
+export const PYTEST_STOP_RN = crlf(['F', ...PYTEST_FIRST_RED, STOP_1, '1 failed in 0.04s']);
+// python -m pytest -q, a third file calling pytest.exit(<an 85-character reason>, returncode=1) after test_first_red:
+// pytest's row of «!» shrinks to one each side for a long reason
+export const PYTEST_EXIT_LONG = crlf([
+  'F.',
+  ...PYTEST_FIRST_RED,
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_a.py::test_first_red - AssertionError: red',
+  '1 failed, 1 passed in 0.17s',
+  '! _pytest.outcomes.Exit: the shared database on the integration host is down, so nothing after this can run !',
+]);
+// An interrupted run: a test module that cannot be imported (pytest -q: exit 2; with --continue-on-collection-errors the
+// other tests run: exit 1, the module named by an ERROR line without ::)
+const PYTEST_COLL_ERROR = [
+  '=================================== ERRORS ====================================',
+  '_____________________ ERROR collecting tests/test_bad.py ______________________',
+  "ImportError while importing test module 'D:\\home\\dev\\coll\\tests\\test_bad.py'.",
+  'Hint: make sure your test modules/packages have valid Python names.',
+  'Traceback:',
+  '..\\..\\..\\..\\..\\..\\..\\Programs\\Python\\Python311\\Lib\\importlib\\__init__.py:126: in import_module',
+  '    return _bootstrap._gcd_import(name[level:], package, level)',
+  '           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^',
+  'tests\\test_bad.py:1: in <module>',
+  '    import module_that_does_not_exist  # noqa',
+  '    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^',
+  "E   ModuleNotFoundError: No module named 'module_that_does_not_exist'",
+];
+export const PYTEST_COLL_Q = crlf([
+  '',
+  ...PYTEST_COLL_ERROR,
+  '=========================== short test summary info ===========================',
+  'ERROR tests/test_bad.py',
+  '!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!',
+  '1 error in 0.10s',
+]);
+export const PYTEST_COLL_CONTINUE_Q = crlf([
+  'F.                                                                       [100%]',
+  ...PYTEST_COLL_ERROR,
+  '================================== FAILURES ===================================',
+  '__________________________________ test_red ___________________________________',
+  '',
+  '    def test_red():',
+  '>       assert 0, "red"',
+  'E       AssertionError: red',
+  'E       assert 0',
+  '',
+  'tests\\test_good.py:2: AssertionError',
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_good.py::test_red - AssertionError: red',
+  'ERROR tests/test_bad.py',
+  '1 failed, 1 passed, 1 error in 0.05s',
+]);
+// python -m pytest -q --sw on the sample of PYTEST_SPACE_Q (stepwise stops at the first red: exit 2), its tail
+export const PYTEST_SW_TAIL = crlf([
+  '=========================== short test summary info ===========================',
+  'FAILED my tests/test_sp.py::test_space - assert 0',
+  '!!!!!!!! Interrupted: Test failed, continuing from this test next run. !!!!!!!!',
+  '1 failed in 0.19s',
+]);
+
+// Round 5 of #38 (the read of round 4, finding 1), recorded live the same way (pytest 9.2.0, Python 3.11, Windows,
+// output to a file, `python -m pytest -p no:cacheprovider`, CI and BUILD_NUMBER unset; the plugin's warning above the
+// output left out, nothing else changed: each checked line by line against its record). A unittest TestCase whose
+// self.subTest(i=1) fails, beside a plain red test: pytest 9 counts the red subtest as failed («2 failed») but prints
+// only its SUBFAILED line, no FAILED line of the test that holds it (its subtests fixture does print one).
+const PYTEST_UNIT_FAILURES = [
+  'F..                                                                   [100%]',
+  '================================== FAILURES ===================================',
+  '_________________________________ test_other __________________________________',
+  '',
+  '    def test_other():',
+  '>       assert 0, "red at the base"',
+  'E       AssertionError: red at the base',
+  'E       assert 0',
+  '',
+  'tests\\test_c.py:2: AssertionError',
+  '________________________ TestUnit.test_unit_sub (i=1) _________________________',
+  '',
+  'self = <test_u.TestUnit testMethod=test_unit_sub>',
+  '',
+  '    def test_unit_sub(self):',
+  '        for i in range(3):',
+  '            with self.subTest(i=i):',
+  '>               self.assertNotEqual(i, 1, "the slice broke this")',
+  'E               AssertionError: 1 == 1 : the slice broke this',
+  '',
+  'tests\\test_u.py:8: AssertionError',
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_c.py::test_other - AssertionError: red at the base',
+  'SUBFAILED(i=1) tests/test_u.py::TestUnit::test_unit_sub - AssertionError: 1 =...',
+];
+// python -m pytest -q
+export const PYTEST_UNIT_Q = crlf([...PYTEST_UNIT_FAILURES, '2 failed, 2 passed, 2 subtests passed in 2.36s']);
+// python -m pytest -qq (no count)
+export const PYTEST_UNIT_QQ = crlf(PYTEST_UNIT_FAILURES);
+
+// Round 5 of #38 (the read of round 4, findings 2 to 4), recorded live the same way (pytest 9.2.0, Python 3.11, Windows,
+// output to a file, `python -m pytest -p no:cacheprovider`; the plugin's warning above the output left out, nothing else
+// changed unless said: each checked line by line against its record). With CI or BUILD_NUMBER set (to anything not
+// empty) pytest takes itself to run on CI and writes each short summary entry's whole message, on as many lines as it
+// has: an `assert 0, "msg"` entry goes on with a line «assert 0». These with CI=true; BUILD_NUMBER=1 instead wrote the
+// same lines (PYTEST_STOP_QQ_CI and PYTEST_SPACE_QQ_CI were recorded both ways). A sample: tests/test_a.py test_a1 and
+// test_a2 red, test_a3 green; tests/test_b.py test_b1 red, test_b2 green.
+const PYTEST_CI_A1 = [
+  '================================== FAILURES ===================================',
+  '___________________________________ test_a1 ___________________________________',
+  '',
+  '    def test_a1():',
+  '>       assert 0, "a1 red"',
+  'E       AssertionError: a1 red',
+  'E       assert 0',
+  '',
+  'tests\\test_a.py:2: AssertionError',
+];
+const PYTEST_CI_A2_B1 = [
+  '___________________________________ test_a2 ___________________________________',
+  '',
+  '    def test_a2():',
+  '>       assert 0, "a2 red"',
+  'E       AssertionError: a2 red',
+  'E       assert 0',
+  '',
+  'tests\\test_a.py:6: AssertionError',
+  '___________________________________ test_b1 ___________________________________',
+  '',
+  '    def test_b1():',
+  '>       assert 0, "b1 red"',
+  'E       AssertionError: b1 red',
+  'E       assert 0',
+  '',
+  'tests\\test_b.py:2: AssertionError',
+];
+// python -m pytest -x -qq: pytest's stop line after the last entry's last line, no count
+export const PYTEST_STOP_QQ_CI = crlf([
+  'F',
+  ...PYTEST_CI_A1,
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_a.py::test_a1 - AssertionError: a1 red',
+  'assert 0',
+  STOP_1,
+]);
+// python -m pytest --maxfail=2 -qq
+export const PYTEST_MAXFAIL2_QQ_CI = crlf([
+  'FF',
+  ...PYTEST_CI_A1,
+  ...PYTEST_CI_A2_B1.slice(0, 8),
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_a.py::test_a1 - AssertionError: a1 red',
+  'assert 0',
+  'FAILED tests/test_a.py::test_a2 - AssertionError: a2 red',
+  'assert 0',
+  '!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 2 failures !!!!!!!!!!!!!!!!!!!!!!!!!!',
+]);
+// python -m pytest -qq and -q: every test ran, every red is named
+const PYTEST_CI_ALL = [
+  'FF.F.                                                                    [100%]',
+  ...PYTEST_CI_A1,
+  ...PYTEST_CI_A2_B1,
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_a.py::test_a1 - AssertionError: a1 red',
+  'assert 0',
+  'FAILED tests/test_a.py::test_a2 - AssertionError: a2 red',
+  'assert 0',
+  'FAILED tests/test_b.py::test_b1 - AssertionError: b1 red',
+  'assert 0',
+];
+export const PYTEST_ALL_QQ_CI = crlf(PYTEST_CI_ALL);
+export const PYTEST_ALL_Q_CI = crlf([...PYTEST_CI_ALL, '3 failed, 2 passed in 0.08s']);
+// python -m pytest -qq on a second sample: a_tests/test_m.py a red whose message has two lines, «b my tests/test_sp.py»
+// red (no reader takes its line), c_tests/test_c.py red
+export const PYTEST_SPACE_QQ_CI = crlf([
+  'FFF                                                                      [100%]',
+  '================================== FAILURES ===================================',
+  '_________________________________ test_multi __________________________________',
+  '',
+  '    def test_multi():',
+  '>       assert 0, "first line\\nsecond line"',
+  'E       AssertionError: first line',
+  'E         second line',
+  'E       assert 0',
+  '',
+  'a_tests\\test_m.py:2: AssertionError',
+  '_________________________________ test_space __________________________________',
+  '',
+  '    def test_space():',
+  '>       assert 0',
+  'E       assert 0',
+  '',
+  'b my tests\\test_sp.py:2: AssertionError',
+  '_________________________________ test_other __________________________________',
+  '',
+  '    def test_other():',
+  '>       assert 0, "red at the base"',
+  'E       AssertionError: red at the base',
+  'E       assert 0',
+  '',
+  'c_tests\\test_c.py:2: AssertionError',
+  '=========================== short test summary info ===========================',
+  'FAILED a_tests/test_m.py::test_multi - AssertionError: first line',
+  '  second line',
+  'assert 0',
+  'FAILED b my tests/test_sp.py::test_space - assert 0',
+  'FAILED c_tests/test_c.py::test_other - AssertionError: red at the base',
+  'assert 0',
+]);
+// python -m pytest -q on a third sample: a red test whose message's third line is a line between rows of «!»
+export const PYTEST_BANG_THIRD_Q_CI = crlf([
+  'F.                                                                       [100%]',
+  '================================== FAILURES ===================================',
+  '_______________________________ test_msg_third ________________________________',
+  '',
+  '    def test_msg_third():',
+  '>       assert 0, "first line\\nsecond line\\n" + BANG',
+  'E       AssertionError: first line',
+  'E         second line',
+  'E         !!!!!!!!!! legacy cache is cold !!!!!!!!!!',
+  'E       assert 0',
+  '',
+  'tests\\test_bang.py:5: AssertionError',
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_bang.py::test_msg_third - AssertionError: first line',
+  '  second line',
+  '  !!!!!!!!!! legacy cache is cold !!!!!!!!!!',
+  'assert 0',
+  '1 failed, 1 passed in 0.18s',
+]);
+// Not on CI (CI and BUILD_NUMBER unset): a warning raised while pytest writes its summary (here by a conftest.py
+// pytest_terminal_summary hook, as a plugin's report may) gets a «warnings summary» section between the short summary
+// and pytest's stop line. python -m pytest -x -qq on the sample of PYTEST_STOP_QQ_CI; the warning's path rewritten to
+// D:\home\dev\final
+export const PYTEST_WARN_AFTER_QQ = crlf([
+  'F',
+  ...PYTEST_CI_A1,
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_a.py::test_a1 - AssertionError: a1 red',
+  '============================== warnings summary ===============================',
+  'conftest.py:6',
+  '  D:\\home\\dev\\final\\conftest.py:6: UserWarning: the report found no data',
+  '    warnings.warn("the report found no data", UserWarning)',
+  '',
+  '-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html',
+  STOP_1,
+]);
+
+// Round 6 of #38 (the read of round 5, finding 2), recorded live the same way (pytest 9.2.0, Python 3.11, Windows,
+// output to a file, `python -m pytest -p no:cacheprovider`, CI and BUILD_NUMBER unset unless said; the plugin's warning
+// above the output left out, nothing else changed: each checked line by line against its record). A red unittest
+// self.subTest whose SUBFAILED line holds another red test's id, tests/test_c.py::test_other (red at the phase base):
+// in its description, followed by « - » (python -m pytest -q and -qq)
+const PYTEST_SUB_DESC = [
+  '.F                                                                      [100%]',
+  '================================== FAILURES ===================================',
+  '_ TestMsg.test_desc_names_other [case tests/test_c.py::test_other - data] (i=1) _',
+  '',
+  'self = <test_umsg.TestMsg testMethod=test_desc_names_other>',
+  '',
+  '    def test_desc_names_other(self):',
+  '        with self.subTest("case tests/test_c.py::test_other - data", i=1):',
+  '>           self.assertTrue(False, "the slice broke this")',
+  'E           AssertionError: False is not true : the slice broke this',
+  '',
+  'tests\\test_umsg.py:8: AssertionError',
+  '_________________________________ test_other __________________________________',
+  '',
+  '    def test_other():',
+  '>       assert 0, "red at the base"',
+  'E       AssertionError: red at the base',
+  'E       assert 0',
+  '',
+  'tests\\test_c.py:2: AssertionError',
+  '=========================== short test summary info ===========================',
+  'SUBFAILED[case tests/test_c.py::test_other - data] (i=1) tests/test_umsg.py::TestMsg::test_desc_names_other',
+  'FAILED tests/test_c.py::test_other - AssertionError: red at the base',
+];
+export const PYTEST_SUB_DESC_Q = crlf([...PYTEST_SUB_DESC, '2 failed, 1 passed in 0.13s']);
+export const PYTEST_SUB_DESC_QQ = crlf(PYTEST_SUB_DESC);
+// at the end of its message's first line, which pytest writes whole on CI (CI=true, python -m pytest -q and -qq)
+const PYTEST_SUB_MSGEND_CI = [
+  '.F                                                                      [100%]',
+  '================================== FAILURES ===================================',
+  '___________________ TestMsg.test_msg_ends_with_other (i=1) ____________________',
+  '',
+  'self = <test_umsg.TestMsg testMethod=test_msg_ends_with_other>',
+  '',
+  '    def test_msg_ends_with_other(self):',
+  '        with self.subTest(i=1):',
+  '>           self.fail("unexpected red in tests/test_c.py::test_other")',
+  'E           AssertionError: unexpected red in tests/test_c.py::test_other',
+  '',
+  'tests\\test_umsg.py:13: AssertionError',
+  '_________________________________ test_other __________________________________',
+  '',
+  '    def test_other():',
+  '>       assert 0, "red at the base"',
+  'E       AssertionError: red at the base',
+  'E       assert 0',
+  '',
+  'tests\\test_c.py:2: AssertionError',
+  '=========================== short test summary info ===========================',
+  'SUBFAILED(i=1) tests/test_umsg.py::TestMsg::test_msg_ends_with_other - AssertionError: unexpected red in tests/test_c.py::test_other',
+  'FAILED tests/test_c.py::test_other - AssertionError: red at the base',
+  'assert 0',
+];
+export const PYTEST_SUB_MSGEND_Q_CI = crlf([...PYTEST_SUB_MSGEND_CI, '2 failed, 1 passed in 0.12s']);
+export const PYTEST_SUB_MSGEND_QQ_CI = crlf(PYTEST_SUB_MSGEND_CI);
+// Two projects, each with its own tests/test_x.py::TestX::test_m (python -m pytest -q in each): in the first a unittest
+// self.subTest of test_m red and tests/test_y.py::test_z red; in the second test_m red by itself. Two test.full entries
+// print the same relative id
+export const PYTEST_SAME_ID_SUB_Q = crlf([
+  '.F                                                                    [100%]',
+  '================================== FAILURES ===================================',
+  '_____________________________ TestX.test_m (i=1) ______________________________',
+  '',
+  'self = <test_x.TestX testMethod=test_m>',
+  '',
+  '    def test_m(self):',
+  '        for i in range(3):',
+  '            with self.subTest(i=i):',
+  '>               self.assertNotEqual(i, 1, "the slice broke this")',
+  'E               AssertionError: 1 == 1 : the slice broke this',
+  '',
+  'tests\\test_x.py:8: AssertionError',
+  '___________________________________ test_z ____________________________________',
+  '',
+  '    def test_z():',
+  '>       assert 0, "red at the base"',
+  'E       AssertionError: red at the base',
+  'E       assert 0',
+  '',
+  'tests\\test_y.py:2: AssertionError',
+  '=========================== short test summary info ===========================',
+  'SUBFAILED(i=1) tests/test_x.py::TestX::test_m - AssertionError: 1 == 1 : the ...',
+  'FAILED tests/test_y.py::test_z - AssertionError: red at the base',
+  '2 failed, 1 passed, 2 subtests passed in 0.09s',
+]);
+export const PYTEST_SAME_ID_RED_Q = crlf([
+  'F                                                                        [100%]',
+  '================================== FAILURES ===================================',
+  '________________________________ TestX.test_m _________________________________',
+  '',
+  'self = <test_x.TestX testMethod=test_m>',
+  '',
+  '    def test_m(self):',
+  '>       self.fail("red at the base")',
+  'E       AssertionError: red at the base',
+  '',
+  'tests\\test_x.py:6: AssertionError',
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_x.py::TestX::test_m - AssertionError: red at the base',
+  '1 failed in 0.10s',
+]);
+
+// Round 7 of #38 (the read of round 6, finding 1), recorded by that read on pytest 8.4.2 with the pytest-subtests plugin
+// 0.15.0 (Python 3.11, Windows, output to a file, `python -m pytest -p no:cacheprovider -qq`, CI, BUILD_NUMBER and
+// PYTEST_ADDOPTS unset; nothing left out or changed: each checked line by line against its record). The plugin's word
+// for a red subtest is SUBFAIL, written after the subtest's description: «(i=1) SUBFAIL <node id> - <message>», never
+// SUBFAILED, and -qq prints no count. tests/test_c.py::test_other is red at the phase base; R6_SLICE=1 (the slice) turns
+// a subtest red. A unittest self.subTest of a test green at the base
+export const PYTEST8_SUB_UNIT_QQ = crlf([
+  'F.                                                                     [100%]',
+  '================================== FAILURES ===================================',
+  '_________________________________ test_other __________________________________',
+  '',
+  '    def test_other():',
+  '>       assert 0, "red at the base"',
+  'E       AssertionError: red at the base',
+  'E       assert 0',
+  '',
+  'tests\\test_c.py:2: AssertionError',
+  '_____________________________ TestW.test_w (i=1) ______________________________',
+  '',
+  'self = <test_w.TestW testMethod=test_w>',
+  '',
+  '    def test_w(self):',
+  '        # green at the base; R6_SLICE=1 (the slice) breaks the subtest i=1',
+  '        for i in range(2):',
+  '            with self.subTest(i=i):',
+  '>               self.assertFalse(SLICE and i == 1, "the slice broke this subtest")',
+  'E               AssertionError: True is not false : the slice broke this subtest',
+  '',
+  'tests\\test_w.py:12: AssertionError',
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_c.py::test_other - AssertionError: red at the base',
+  '(i=1) SUBFAIL tests/test_w.py::TestW::test_w - AssertionError: True is not fa...',
+]);
+// a case of the plugin's subtests fixture in a test green at the base (the plugin writes no FAILED line of its test)
+export const PYTEST8_SUB_FIXTURE_QQ = crlf([
+  'F,,u.                                                                    [100%]',
+  '================================== FAILURES ===================================',
+  '_________________________________ test_other __________________________________',
+  '',
+  '    def test_other():',
+  '>       assert 0, "red at the base"',
+  'E       AssertionError: red at the base',
+  'E       assert 0',
+  '',
+  'tests\\test_c.py:2: AssertionError',
+  "______________________________ test_f (case='c') ______________________________",
+  '',
+  "subtests = SubTests(ihook=<_pytest.config.compat.PathAwareHookProxy object at 0x0000014DC256C690>, suspend_capture_ctx=<bound met...> _state='started' _in_suspended=False> _capture_fixture=None>>, request=<SubRequest 'subtests' for <Function test_f>>)",
+  '',
+  '    def test_f(subtests):',
+  '        # green at the base; R6_SLICE=1 (the slice) breaks the case c',
+  '        for c in ["a", "b", "c"]:',
+  '            with subtests.test(case=c):',
+  '>               assert not (SLICE and c == "c"), "the slice broke case c"',
+  'E               AssertionError: the slice broke case c',
+  "E               assert not (True and 'c' == 'c'",
+  'E                 ',
+  'E                   c)',
+  '',
+  'tests\\test_f.py:10: AssertionError',
+  '------------------------------ Captured log call ------------------------------',
+  '',
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_c.py::test_other - AssertionError: red at the base',
+  "(case='c') SUBFAIL tests/test_f.py::test_f - AssertionError: the slice broke ...",
+]);
+// a unittest test red by itself at the base (no test_other here), whose self.subTest the slice breaks
+export const PYTEST8_SUB_SELF_QQ = crlf([
+  'F                                                                      [100%]',
+  '================================== FAILURES ===================================',
+  '____________________ TestUnit.test_unit_sub_and_self (i=1) ____________________',
+  '',
+  'self = <test_u.TestUnit testMethod=test_unit_sub_and_self>',
+  '',
+  '    def test_unit_sub_and_self(self):',
+  '        # red by itself at the base; R6_SLICE=1 turns a subtest red too',
+  '        for i in range(2):',
+  '            with self.subTest(i=i):',
+  '>               self.assertFalse(SLICE and i == 1, "the slice broke this subtest")',
+  'E               AssertionError: True is not false : the slice broke this subtest',
+  '',
+  'tests\\test_u.py:12: AssertionError',
+  '_______________________ TestUnit.test_unit_sub_and_self _______________________',
+  '',
+  'self = <test_u.TestUnit testMethod=test_unit_sub_and_self>',
+  '',
+  '    def test_unit_sub_and_self(self):',
+  '        # red by itself at the base; R6_SLICE=1 turns a subtest red too',
+  '        for i in range(2):',
+  '            with self.subTest(i=i):',
+  '                self.assertFalse(SLICE and i == 1, "the slice broke this subtest")',
+  '>       self.assertTrue(False, "red at the base")',
+  'E       AssertionError: False is not true : red at the base',
+  '',
+  'tests\\test_u.py:13: AssertionError',
+  '---------------------------- Captured stdout call -----------------------------',
+  ',u',
+  '=========================== short test summary info ===========================',
+  '(i=1) SUBFAIL tests/test_u.py::TestUnit::test_unit_sub_and_self - AssertionEr...',
+  'FAILED tests/test_u.py::TestUnit::test_unit_sub_and_self - AssertionError: Fa...',
+]);
+// Recorded for round 7 the same way on pytest 8.4.2 with pytest-subtests 0.15.0, `-v`: a test whose own name holds the
+// plugin's word, its case [SUBFAIL] red, its case [a SUBFAIL b] green. The machine's paths (the interpreter, the
+// rootdir) rewritten to D:\home\dev, nothing else changed
+export const PYTEST8_NAMES_V = crlf([
+  '============================= test session starts =============================',
+  'platform win32 -- Python 3.11.9, pytest-8.4.2, pluggy-1.7.0 -- D:\\home\\dev\\py\\python.exe',
+  'rootdir: D:\\home\\dev\\names',
+  'configfile: pytest.ini',
+  'plugins: subtests-0.15.0',
+  'collecting ... collected 2 items',
+  '',
+  'tests/test_n.py::test_status[SUBFAIL] FAILED                             [ 50%]',
+  'tests/test_n.py::test_status[a SUBFAIL b] PASSED                         [100%]',
+  '',
+  '================================== FAILURES ===================================',
+  '____________________________ test_status[SUBFAIL] _____________________________',
+  '',
+  "word = 'SUBFAIL'",
+  '',
+  '    @pytest.mark.parametrize("word", ["SUBFAIL", "a SUBFAIL b"])',
+  '    def test_status(word):',
+  '>       assert word != "SUBFAIL", "red at the base"',
+  'E       AssertionError: red at the base',
+  "E       assert 'SUBFAIL' != 'SUBFAIL'",
+  '',
+  'tests\\test_n.py:7: AssertionError',
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_n.py::test_status[SUBFAIL] - AssertionError: red at the base',
+  '========================= 1 failed, 1 passed in 0.28s =========================',
+]);
+
+// Round 7 of #38 (the read of round 6, finding 2), recorded by that read on pytest 9.2.0 (Python 3.11, Windows, output to
+// a file, `python -m pytest -p no:cacheprovider`, CI, BUILD_NUMBER and PYTEST_ADDOPTS unset; the plugin's warning above
+// the output left out, nothing else changed: each checked line by line against its record). One test, two red lines in
+// one short summary. (a) pytest 9 with its subtests plugin switched off (`addopts = -p no:subtests`): each red unittest
+// subtest prints one more FAILED line of the test that holds it, no SUBFAILED line. A table test, case a red at the
+// phase base, R6_SLICE=1 (the slice) breaks case c: -q and -qq after the slice, and -q at the base
+const PYTEST_NOSUB_TABLE = [
+  '..                                                                   [100%]',
+  '================================== FAILURES ===================================',
+  "_______________________ TestTable.test_cases (case='a') _______________________",
+  '',
+  'self = <test_ut.TestTable testMethod=test_cases>',
+  '',
+  '    def test_cases(self):',
+  '        for c in CASES:',
+  '            with self.subTest(case=c):',
+  '>               self.assertNotEqual(c, "a", "known bug in case a")',
+  "E               AssertionError: 'a' == 'a' : known bug in case a",
+  '',
+  'tests\\test_ut.py:14: AssertionError',
+  "_______________________ TestTable.test_cases (case='c') _______________________",
+  '',
+  'self = <test_ut.TestTable testMethod=test_cases>',
+  '',
+  '    def test_cases(self):',
+  '        for c in CASES:',
+  '            with self.subTest(case=c):',
+  '                self.assertNotEqual(c, "a", "known bug in case a")',
+  '>               self.assertFalse(SLICE and c == "c", "the slice broke case c")',
+  'E               AssertionError: True is not false : the slice broke case c',
+  '',
+  'tests\\test_ut.py:15: AssertionError',
+  '=========================== short test summary info ===========================',
+  "FAILED tests/test_ut.py::TestTable::test_cases - AssertionError: 'a' == 'a' :...",
+  'FAILED tests/test_ut.py::TestTable::test_cases - AssertionError: True is not ...',
+];
+export const PYTEST_NOSUB_TABLE_Q = crlf([...PYTEST_NOSUB_TABLE, '2 failed, 4 passed in 0.12s']);
+export const PYTEST_NOSUB_TABLE_QQ = crlf(PYTEST_NOSUB_TABLE);
+export const PYTEST_NOSUB_TABLE_BASE_Q = crlf([
+  ...PYTEST_NOSUB_TABLE.slice(0, 13),
+  '=========================== short test summary info ===========================',
+  "FAILED tests/test_ut.py::TestTable::test_cases - AssertionError: 'a' == 'a' :...",
+  '1 failed, 5 passed in 0.23s',
+]);
+// (b) plain pytest 9, -q: a test red at the phase base whose fixture's teardown the slice breaks: its FAILED line, then
+// an ERROR line of the same test; and -q at the base
+export const PYTEST_TEARDOWN_Q = crlf([
+  'FE.                                                                      [100%]',
+  '=================================== ERRORS ====================================',
+  '_________________________ ERROR at teardown of test_x _________________________',
+  '',
+  '    @pytest.fixture',
+  '    def res():',
+  '        yield 1',
+  "        # R6_SLICE=1 (the slice) breaks the fixture's teardown",
+  '        if SLICE:',
+  '>           raise RuntimeError("the slice broke the teardown")',
+  'E           RuntimeError: the slice broke the teardown',
+  '',
+  'tests\\test_t.py:13: RuntimeError',
+  '================================== FAILURES ===================================',
+  '___________________________________ test_x ____________________________________',
+  '',
+  'res = 1',
+  '',
+  '    def test_x(res):',
+  '>       assert 0, "red at the base"',
+  'E       AssertionError: red at the base',
+  'E       assert 0',
+  '',
+  'tests\\test_t.py:17: AssertionError',
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_t.py::test_x - AssertionError: red at the base',
+  'ERROR tests/test_t.py::test_x - RuntimeError: the slice broke the teardown',
+  '1 failed, 1 passed, 1 error in 0.10s',
+]);
+export const PYTEST_TEARDOWN_BASE_Q = crlf([
+  'F.                                                                       [100%]',
+  '================================== FAILURES ===================================',
+  '___________________________________ test_x ____________________________________',
+  '',
+  'res = 1',
+  '',
+  '    def test_x(res):',
+  '>       assert 0, "red at the base"',
+  'E       AssertionError: red at the base',
+  'E       assert 0',
+  '',
+  'tests\\test_t.py:17: AssertionError',
+  '=========================== short test summary info ===========================',
+  'FAILED tests/test_t.py::test_x - AssertionError: red at the base',
+  '1 failed, 1 passed in 0.10s',
+]);
+
 // vitest run, default reporter: a suite that failed to load, then two failed tests of one file, each with its own error
 // (the first timed out, the second failed an assertion). tree: how the tree names a failed test (the report quotes
 // «× <name> <ms>»; the suite path before it is not known)

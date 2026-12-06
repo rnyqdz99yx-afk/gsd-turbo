@@ -9,6 +9,8 @@ import { tmpDir } from './helpers/tmp.mjs';
 import { distinctTests, lockfileMissing } from '../lib/build.mjs';
 import { planLabels } from '../lib/test-changed.mjs';
 import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingFiles, failingTests, failureSig, failureSigns, fullRun, mergeSlice, mergeSubject, passingTests, redLine, SIG_INPUT_MAX, runMergeTests, testIdFile, wholeRed } from '../lib/build-queue.mjs';
+import * as queue from '../lib/build-queue.mjs';
+import { NODE_PY_NAMED, NODE_PY_NAMED_TAP, NODE_QUOTES_MARK, PYTEST_BANNER_Q, PYTEST_BANNER_QQ, PYTEST_BANNER_S, PYTEST_COLL_CONTINUE_Q, PYTEST_COLL_Q, PYTEST_EDGE_Q, PYTEST_EDGE_RED, PYTEST_EXIT_LONG, PYTEST_EXIT_Q, PYTEST_HANG_Q, PYTEST_HANG_V, PYTEST_MAXFAIL2_Q, PYTEST_ONLY_ALONE, PYTEST_ONLY_FULL, PYTEST_PLAIN, PYTEST_Q, PYTEST_RED, PYTEST_SPACE_Q, PYTEST_SPACE_QQ, PYTEST_STOP_PLAIN, PYTEST_STOP_Q, PYTEST_STOP_QQ, PYTEST_STOP_RN, PYTEST_SUB_Q, PYTEST_SW_TAIL, PYTEST_UNIT_Q, PYTEST_UNIT_QQ, PYTEST_V, PYTEST_STOP_QQ_CI, PYTEST_MAXFAIL2_QQ_CI, PYTEST_ALL_QQ_CI, PYTEST_ALL_Q_CI, PYTEST_SPACE_QQ_CI, PYTEST_BANG_THIRD_Q_CI, PYTEST_WARN_AFTER_QQ, PYTEST_SUB_DESC_Q, PYTEST_SUB_DESC_QQ, PYTEST_SUB_MSGEND_Q_CI, PYTEST_SUB_MSGEND_QQ_CI, PYTEST_SAME_ID_SUB_Q, PYTEST_SAME_ID_RED_Q, PYTEST8_SUB_UNIT_QQ, PYTEST8_SUB_FIXTURE_QQ, PYTEST8_SUB_SELF_QQ, PYTEST8_NAMES_V, PYTEST_NOSUB_TABLE_Q, PYTEST_NOSUB_TABLE_QQ, PYTEST_NOSUB_TABLE_BASE_Q, PYTEST_TEARDOWN_Q, PYTEST_TEARDOWN_BASE_Q, TREE_MARK, VITEST_MERGED, VITEST_RED, vitestRun } from './fixtures/red-runs.mjs';
 
 const PLANS = ['33-01', '33-02', '33-03', '33-04'].map((id) => ({ id, files: [`src/${id}.js`] }));
 const TEST_OF = (name) => `import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { ${name} } from '../src/${name}.js';\ntest('${name}', () => assert.equal(${name}, 1));\n`;
@@ -250,7 +252,8 @@ test('failingTests: node --test, TAP, vitest, jest and pytest failures as ids wi
   assert.deepEqual(failingTests(node), ['old is red', 'test/old.test.js > old is red']);
   assert.deepEqual(failingTests('not ok 3 - tap name\nnot ok 4 - later # TODO not yet\n    not ok 1 - nested one\nok 5 - fine'), ['nested one', 'tap name']);
   const vitest = [' ❯ src/a.test.tsx (3 tests | 1 failed) 7665ms', '     × opens the card 151ms', ' FAIL  src/a.test.tsx > Card > opens the card', ' Test Files  1 failed | 2 passed (3)'].join('\n');
-  assert.deepEqual(failingTests(vitest), ['opens the card', 'src/a.test.tsx > Card > opens the card']);
+  // (a report on vitest 4.1.10) the tree line's bare name and the FAIL line are one test: the id with its file
+  assert.deepEqual(failingTests(vitest), ['src/a.test.tsx > Card > opens the card']);
   assert.deepEqual(failingTests('● Suite › it works\nFAILED tests/test_x.py::test_y - AssertionError: 1 != 2\nERROR tests/test_z.py'), ['Suite › it works', 'tests/test_x.py::test_y', 'tests/test_z.py']);
   assert.deepEqual(failingTests('Error: Cannot find module x\n    at y'), [], 'a crash names no test');
 });
@@ -467,4 +470,359 @@ test('testIdFile: the file of a <file> > <name> id; a name that holds \' > \' it
   assert.deepEqual(testIdFile('a.test.js > hub > reconnects'), { file: 'a.test.js', name: 'hub > reconnects' });
   assert.deepEqual(testIdFile('C:\\w\\t.test.js > a'), { file: 'C:\\w\\t.test.js', name: 'a' });
   for (const id of ['a', 'hub > reconnects', 'v1.2 > upgrade', 'the hub > a.js', '> a']) assert.equal(testIdFile(id), null, id);
+});
+
+// #38 (pytest on 0.11.10: «the 1 red test … name no test file: not run again alone», and a fixer started on a red the
+// rerun alone would have shown to be the machine's). The runs: test/fixtures/red-runs.mjs, recorded.
+// (review of this fix: testIdFile read every id shaped like a pytest node id as one, and a node test named
+// utils.py::parse was counted twice and run alone as the file utils.py) An id alone does not tell its runner: a pytest
+// node id is a name of its own here, never split at a ' > ' inside its brackets; its file is read only where pytest's
+// own line named it (failingFiles).
+test('#38 testIdFile: an id shaped like a pytest node id is a name of its own, never split; a node or vitest id reads as before', () => {
+  for (const id of ['tests/test_x.py::test_name', 'tests/test_sample.py::test_named[two words]', 'tests/test_x.py::TestCart::test_total[a::b > c]', 'utils.py::parse']) assert.equal(testIdFile(id), null, id);
+  // a node --test or vitest id reads as before, its name may hold :: itself
+  assert.deepEqual(testIdFile('test/a.test.js > Parser::parse works'), { file: 'test/a.test.js', name: 'Parser::parse works' });
+  assert.deepEqual(testIdFile('test/names.test.mjs > utils.py::parse'), { file: 'test/names.test.mjs', name: 'utils.py::parse' });
+  for (const id of ['std::vector grows', 'a.b::c', 'tests/test_x.py::', '::test_x', 'my tests/test_x.py::test_a']) assert.equal(testIdFile(id), null, id);
+});
+
+test('#38 a node test named like a pytest node id is read by the node reader only: counted once, its own test file run alone', () => {
+  const root = path.resolve('nd-root');
+  const ids = failingTests(NODE_PY_NAMED, { roots: [root] });
+  assert.deepEqual(ids, ['keeps the parts', 'test/names.test.mjs > keeps the parts', 'test/names.test.mjs > utils.py::parse', 'utils.py::parse']);
+  assert.equal(distinctTests(ids).length, 2);
+  assert.deepEqual(failingFiles(NODE_PY_NAMED, ids, { root }), ['test/names.test.mjs']);
+  // TAP closes the suite with a not ok and its location of its own: three, as before
+  assert.equal(distinctTests(failingTests(NODE_PY_NAMED_TAP, { roots: [root] })).length, 3);
+});
+
+test('#38 pytest: a red test\'s file is read in the directory its entry ran in, and never outside it', () => {
+  const root = path.resolve('py-root');
+  const part = (line) => [line, '1 failed in 0.06s', '[turbo-test] pkg: failed (exit code 1)'].join('\n');
+  const inside = part('FAILED tests/test_x.py::test_x - assert 1 == 2');
+  assert.deepEqual(failingFiles(inside, failingTests(inside), { root }), ['pkg/tests/test_x.py']);
+  // recorded (pytest 9.2.0 in an entry directory pkg, a test of ../shared): pytest names a file outside its rootdir with
+  // the system's separators. Such a file is another entry's, whose runner and configuration are not the ones it failed in
+  const outside = part("FAILED ..\\shared\\tests\\test_s.py::test_s - AssertionError: assert 'shared' ==...");
+  assert.deepEqual(failingTests(outside), ['..\\shared\\tests\\test_s.py::test_s']);
+  assert.equal(failingFiles(outside, failingTests(outside), { root }), null);
+});
+
+test('#38 pytest: the recorded -q, plain and -v runs name each red test once, with its file, and the rerun alone finds it', () => {
+  const root = path.resolve('py-root');
+  for (const [what, run] of [['-q', PYTEST_Q], ['plain', PYTEST_PLAIN], ['-v', PYTEST_V]]) {
+    const ids = failingTests(run, { roots: [root] });
+    // two cases whose ids hold a space are two tests
+    assert.deepEqual(ids, PYTEST_RED, what);
+    assert.deepEqual(failingFiles(run, ids, { root }), ['tests/test_sample.py'], what);
+    assert.equal(distinctTests(ids).length, 5, what);
+    const signs = failureSigns(run, { roots: [root] });
+    assert.equal(signs['tests/test_sample.py::test_raises']?.line, 'ValueError: boom', what);
+    assert.equal(signs['tests/test_sample.py::test_named[two words]']?.line, "AssertionError: assert '...", what);
+  }
+  // -v names the passing tests by their node ids, the same key as the red ones (a base red's excuse is read by it)
+  assert.deepEqual([...passingTests(PYTEST_V)].sort(), ['tests/test_sample.py::test_adds', 'tests/test_sample.py::test_equal[1-1]', 'tests/test_sample.py::test_joins', 'tests/test_sample.py::test_named[one]']);
+});
+
+// A case whose id holds brackets inside its brackets (a real test_parse[List[int]]) was not read at all: a new red test
+// went unseen, and a merge's run could count green.
+test('#38 pytest: a case whose id holds brackets ([[1]], [a]b], [[1, 2]]) is read whole, with its file and its failure line', () => {
+  const root = path.resolve('py-root');
+  const ids = failingTests(PYTEST_EDGE_Q, { roots: [root] });
+  assert.deepEqual(ids, PYTEST_EDGE_RED);
+  assert.deepEqual(failingFiles(PYTEST_EDGE_Q, ids, { root }), ['tests/test_edge.py', 'tests/test_other.py']);
+  assert.equal(distinctTests(ids).length, 11);
+  const signs = failureSigns(PYTEST_EDGE_Q, { roots: [root] });
+  assert.equal(signs['tests/test_edge.py::test_brackets[[1]]']?.line, "AssertionError: assert '[1]' ...");
+  assert.equal(signs['tests/test_edge.py::test_brackets[a]b]']?.line, "AssertionError: assert 'a]b' ...");
+  assert.equal(signs['tests/test_edge.py::test_brackets[[1, 2]]']?.line, "AssertionError: assert '[1...");
+  assert.equal(signs['tests/test_edge.py::test_brackets[x - y]']?.line, "AssertionError: assert 'x -...");
+  // the case pytest -v had started when the time limit ended the run
+  assert.deepEqual(queue.treeTimedOut(`tests/test_edge.py::test_brackets[[1, 2]] ${TREE_MARK}\n`, 124), { started: 'tests/test_edge.py::test_brackets[[1, 2]]' });
+});
+
+// The run alone of a pytest red file (turbo-run test-changed --only, recorded): the build tells a test that stays red
+// there from one that passes by its id, so the run alone must name it as the full run did
+test('#38 pytest: a red file\'s run alone names its red test as the full run named it', () => {
+  const root = path.resolve('py-root');
+  const full = failingTests(PYTEST_ONLY_FULL, { roots: [root] });
+  assert.deepEqual(full, ['tests/test_io.py::test_write', 'tests/test_parse.py::test_parse[List[int]]']);
+  assert.deepEqual(failingFiles(PYTEST_ONLY_FULL, full, { root }), ['tests/test_io.py', 'tests/test_parse.py']);
+  assert.deepEqual(failingTests(PYTEST_ONLY_ALONE, { roots: [root] }), ['tests/test_parse.py::test_parse[List[int]]']);
+  assert.equal(wholeRed(PYTEST_ONLY_ALONE, 1), null);
+  assert.equal(fullRun(PYTEST_ONLY_ALONE, ['']), false, 'a run alone is no full run');
+});
+
+// Round 3 of #38 (the read of round 2, F2 and F3; the runs recorded, test/fixtures/red-runs.mjs). A pytest run that
+// stopped early (-x, --exitfirst, --maxfail, from its command, the configuration's addopts or PYTEST_ADDOPTS alike) never
+// ran the tests after its stop; one whose own count of failed tests and errors is more than the FAILED and ERROR lines
+// read holds a red no reader names (a path with a space). Either is red as a whole: no red test of it is excused, none
+// runs alone, and a run alone or a full run again green after it counts nothing.
+test('#38 round 3: a pytest run that stopped early, or that counts more red tests than its lines name, is red as a whole', () => {
+  for (const run of [PYTEST_STOP_Q, PYTEST_STOP_PLAIN]) {
+    assert.deepEqual(failingTests(run), ['tests/test_a.py::test_flaky']);
+    assert.equal(wholeRed(run, 1), 'pytest stopped early (stopping after 1 failures): the tests after the stop did not run');
+    assert.equal(queue.pytestStop?.(run), 'stopping after 1 failures');
+  }
+  // pytest.exit(returncode=0): an exit 0 is no red, but the run stopped early all the same
+  assert.equal(wholeRed(PYTEST_EXIT_Q, 0), null);
+  assert.equal(queue.pytestStop?.(PYTEST_EXIT_Q), '_pytest.outcomes.Exit: the database is down');
+  // three red tests and an error counted, the one under «my tests/» not read
+  assert.deepEqual(failingTests(PYTEST_SPACE_Q), ['tests/test_a.py::test_a1', 'tests/test_b.py::test_b1', 'tests/test_b.py::test_b2']);
+  assert.equal(wholeRed(PYTEST_SPACE_Q, 1), 'pytest counted 4 failed tests and errors, and its output names 3 of them');
+  // -qq prints no count: nothing to compare (round 4: its unread summary line makes it whole, the test below)
+  // (the read of round 2, F5; docs/reference.md says so) a case whose brackets hold «] - » is cut there: one red line
+  // read, so pytest's count holds, but the id is the case's up to that «]»
+  const cut = "FAILED tests/test_edge.py::test_param[a] - b] - AssertionError: assert 'a] - ...\n1 failed in 0.05s\n";
+  assert.deepEqual(failingTests(cut), ['tests/test_edge.py::test_param[a]']);
+  assert.equal(wholeRed(cut, 1), null);
+  // every recorded run whose lines name all it counts reads as before
+  for (const [what, run] of [['-q', PYTEST_Q], ['plain', PYTEST_PLAIN], ['-v', PYTEST_V], ['edge', PYTEST_EDGE_Q], ['full', PYTEST_ONLY_FULL], ['alone', PYTEST_ONLY_ALONE]]) {
+    assert.equal(wholeRed(run, 1), null, what);
+    assert.equal(queue.pytestStop?.(run), null, what);
+  }
+  // another runner's own lines shaped like pytest's stop line are no stop of pytest's
+  const node = ['✖ a (1ms)', '!!!!!!!! the fixture warns !!!!!!!!', 'ℹ fail 1'].join('\n');
+  assert.equal(wholeRed(node, 1), null);
+  assert.equal(queue.pytestStop?.(node), null);
+});
+
+// Round 4 of #38 (the read of round 3; the runs recorded, test/fixtures/red-runs.mjs). The other way round: a healthy run
+// read as red as a whole loses the base red's excuse, the run alone, the put-off and the run more, and stops a build at
+// its first merge. A test's own line between rows of «!» (its captured output, or inline with -s) is no stop line of
+// pytest's, which pytest writes only next to its count line, or right after its short summary when -qq prints no count;
+// and pytest's own stop line is read however few «!» a long reason leaves it. Round 6 (the read of round 5, findings 1
+// and 2; turbo's developer's ruling for 0.11.12), on purpose: round 4 counted pytest 9's red subtests as read beside
+// their tests' FAILED lines; a run with a red subtest is red as a whole again (the round-6 test below).
+test('#38 round 4: a test\'s own «!!! … !!!» line reads as it is; pytest\'s own stop line wherever pytest writes it; round 6: a red subtest makes the run red as a whole', () => {
+  // finding 1: three red subtests and their two tests, «5 failed», five lines; round 6: red as a whole, its two tests
+  // still named
+  assert.deepEqual(failingTests(PYTEST_SUB_Q), ['tests/test_sub.py::test_msg', 'tests/test_sub.py::test_sub']);
+  assert.equal(wholeRed(PYTEST_SUB_Q, 1), 'pytest counted 5 failed tests and errors, and its output names 2 of them');
+  // finding 2: a red test that prints a line between rows of «!» (captured, inline, and under -qq), and logs an error
+  // whose message starts with «ERROR tests/…::…»: every test ran, its red is named
+  for (const [what, run] of [['-q', PYTEST_BANNER_Q], ['-s', PYTEST_BANNER_S], ['-qq', PYTEST_BANNER_QQ]]) {
+    assert.deepEqual(failingTests(run), ['tests/test_banner.py::test_banner'], what);
+    assert.equal(queue.pytestStop?.(run), null, what);
+    assert.equal(wholeRed(run, 1), null, what);
+  }
+  // two test.full entries: such a line in another runner's part is no stop of pytest's (the read's q4 text)
+  const two = ['✖ adds (1ms)', '!!!!!!!! the fixture warns !!!!!!!!', '[turbo-test] web: failed (exit code 1)', 'F.', 'FAILED tests/test_a.py::test_x - assert 0', '1 failed, 1 passed in 0.02s', '[turbo-test] py: failed (exit code 1)'].join('\n');
+  assert.equal(queue.pytestStop?.(two), null);
+  assert.equal(wholeRed(two, 1), null);
+  // pytest's own stop lines: -x and --maxfail before the count line, -qq -x after the short summary, -x -rN after the last
+  // failure, pytest.exit() after the count line with one «!» each side, an interrupted run (a module that cannot be
+  // imported; stepwise) before the count line
+  for (const [run, words, whole] of [
+    [PYTEST_STOP_Q, 'stopping after 1 failures', 'pytest stopped early (stopping after 1 failures): the tests after the stop did not run'],
+    [PYTEST_MAXFAIL2_Q, 'stopping after 2 failures', 'pytest stopped early (stopping after 2 failures): the tests after the stop did not run'],
+    [PYTEST_STOP_QQ, 'stopping after 1 failures', 'pytest stopped early (stopping after 1 failures): the tests after the stop did not run'],
+    [PYTEST_STOP_RN, 'stopping after 1 failures', 'the output names no failing test'],
+    [PYTEST_EXIT_LONG, '_pytest.outcomes.Exit: the shared database on the integration host is down, so nothing after this can run', 'pytest stopped early (_pytest.outcomes.Exit: the shared database on the integration host is down, so nothing after this can run): the tests after the stop did not run'],
+  ]) {
+    assert.equal(queue.pytestStop?.(run), words, words);
+    assert.equal(wholeRed(run, 1), whole, words);
+  }
+  assert.equal(queue.pytestStop?.(PYTEST_COLL_Q), 'Interrupted: 1 error during collection');
+  assert.equal(wholeRed(PYTEST_COLL_Q, 2), 'the run ended with exit code 2');
+  assert.equal(queue.pytestStop?.(PYTEST_SW_TAIL), 'Interrupted: Test failed, continuing from this test next run.');
+  // a collection error the run went on after: its ERROR line is read, the count holds
+  assert.deepEqual(failingTests(PYTEST_COLL_CONTINUE_Q), ['tests/test_bad.py', 'tests/test_good.py::test_red']);
+  assert.equal(wholeRed(PYTEST_COLL_CONTINUE_Q, 1), null);
+});
+
+// Round 4 of #38 (the read of round 3, finding 3): with -qq pytest prints no count, so a red line of its short summary
+// that no reader takes (a path with a space) went unseen, and with the named reds all red at the phase base the merge
+// counted green. A FAILED or ERROR line of pytest's short summary that no reader takes makes the run red as a whole,
+// count or no count: -qq reads as -q does. Only inside the short summary: a test's captured log line «ERROR    app:…»
+// is none of it.
+test('#38 round 4: a red line of pytest\'s short summary that no reader takes makes the run red as a whole, under -qq too', () => {
+  assert.equal(wholeRed(PYTEST_SPACE_QQ, 1), "pytest's short summary names a red test turbo cannot read (FAILED my tests/test_sp.py::test_space - assert 0)");
+  assert.ok(wholeRed(PYTEST_SPACE_Q, 1), 'the same run under -q is red as a whole too');
+  assert.equal(wholeRed(PYTEST_BANNER_QQ, 1), null, 'a captured log line is no summary line');
+});
+
+// Round 5 of #38 (the read of round 4, finding 1): a SUBFAILED line names a subtest, not a test turbo can excuse or run
+// alone. pytest 9's subtests fixture prints the FAILED line of the test that holds it as well (round 4); a unittest
+// self.subTest does not. Counted as read without its test's own FAILED line, a red unittest subtest beside a test red
+// at the phase base made the merge count green. Such a SUBFAILED line is one turbo cannot read: the run is red as a
+// whole, count or no count. Round 6, on purpose: so is one beside its own test's FAILED line (the test below).
+test('#38 round 5: a SUBFAILED line whose test has no FAILED line of its own is one turbo cannot read: red as a whole, count or no count', () => {
+  for (const run of [PYTEST_UNIT_Q, PYTEST_UNIT_QQ]) assert.deepEqual(failingTests(run), ['tests/test_c.py::test_other']);
+  assert.equal(wholeRed(PYTEST_UNIT_Q, 1), 'pytest counted 2 failed tests and errors, and its output names 1 of them');
+  assert.equal(wholeRed(PYTEST_UNIT_QQ, 1), "pytest's short summary names a red test turbo cannot read (SUBFAILED(i=1) tests/test_u.py::TestUnit::test_unit_sub - AssertionError: 1 =...)");
+  // a FAILED line of another test, or of a test whose id the subtest's merely starts with, or of a path that ends the
+  // same, does not read it
+  const sub = (failed) => ['=========================== short test summary info ===========================', `FAILED ${failed} - contains 1 failed subtest`, 'SUBFAILED(i=1) tests/test_s.py::test_sub[a] - assert 0', ''].join('\n');
+  assert.ok(wholeRed(sub('tests/test_s.py::test_sub'), 1), 'test_sub is not test_sub[a]');
+  assert.ok(wholeRed(sub('s.py::test_sub[a]'), 1), 'a path that ends the same is another file');
+  // round 6, on purpose: neither does its own test's FAILED line
+  assert.equal(wholeRed(sub('tests/test_s.py::test_sub[a]'), 1), "pytest's short summary names a red test turbo cannot read (SUBFAILED(i=1) tests/test_s.py::test_sub[a] - assert 0)");
+});
+
+// Round 6 of #38 (the read of round 5, findings 1 and 2; turbo's developer's ruling for 0.11.12). Pairing a SUBFAILED
+// line with a FAILED line hid a red: a new red subtest of a test already red at the phase base was excused with that
+// test (the failure sign masks the number in «contains N failed subtests», and a unittest test red by itself prints the
+// same FAILED line), and an orphan unittest subtest was paired with another test's FAILED line whose id its description
+// or message holds, or that another test.full entry prints. A SUBFAILED line names a subtest, no test turbo can run
+// alone or compare with the phase base: every one is a line turbo cannot read, and the run is red as a whole.
+test('#38 round 6: every SUBFAILED line is one turbo cannot read: a run with a red subtest is red as a whole, beside any FAILED line', () => {
+  const C = 'tests/test_c.py::test_other';
+  // another red test's id in the subtest's description, followed by « - »
+  assert.deepEqual(failingTests(PYTEST_SUB_DESC_Q), [C]);
+  assert.equal(wholeRed(PYTEST_SUB_DESC_Q, 1), 'pytest counted 2 failed tests and errors, and its output names 1 of them');
+  assert.equal(wholeRed(PYTEST_SUB_DESC_QQ, 1), "pytest's short summary names a red test turbo cannot read (SUBFAILED[case tests/test_c.py::test_other - data] (i=1) tests/test_umsg.py::TestMsg::test_desc_names_other)");
+  // at the end of its message's first line, written whole on CI
+  assert.deepEqual(failingTests(PYTEST_SUB_MSGEND_Q_CI), [C]);
+  assert.equal(wholeRed(PYTEST_SUB_MSGEND_Q_CI, 1), 'pytest counted 2 failed tests and errors, and its output names 1 of them');
+  assert.equal(wholeRed(PYTEST_SUB_MSGEND_QQ_CI, 1), "pytest's short summary names a red test turbo cannot read (SUBFAILED(i=1) tests/test_umsg.py::TestMsg::test_msg_ends_with_other - AssertionError: unexpected red in tests/test_c.py::test_other)");
+  // the same relative id red in another test.full entry, in either order (as lib/test-changed.mjs writes two entries)
+  const entries = (list) => [...list.map(([label]) => `[turbo-test] ${label}: full: test.full`), ...list.flatMap(([label, out]) => [out.replace(/\r?\n$/, ''), `[turbo-test] ${label}: failed (exit code 1)`])].join('\n');
+  for (const run of [entries([['b', PYTEST_SAME_ID_RED_Q], ['a', PYTEST_SAME_ID_SUB_Q]]), entries([['a', PYTEST_SAME_ID_SUB_Q], ['b', PYTEST_SAME_ID_RED_Q]])]) {
+    assert.deepEqual(failingTests(run), ['tests/test_x.py::TestX::test_m', 'tests/test_y.py::test_z']);
+    assert.equal(wholeRed(run, 1), 'pytest counted 3 failed tests and errors, and its output names 2 of them');
+  }
+});
+
+// Round 7 of #38 (the read of round 6, findings 1 and 2; turbo's developer's ruling for round 7), on runs that read
+// recorded. Finding 1: pytest 8's pytest-subtests plugin writes a red subtest as «(i=1) SUBFAIL <node id> - …», not
+// SUBFAILED; under -qq (no count) no rule read it, so beside a test red at the phase base the merge counted green. A
+// short summary's line with that word standing alone is one turbo cannot read. Only there, and only standing alone: a
+// test whose own name holds it, in its -v progress lines, its failure, or its own FAILED line glued to its brackets, is
+// read as before. Finding 2: one test, two red lines in one short summary. pytest 9 with -p no:subtests writes one more
+// FAILED line of the test per red unittest subtest; a test red at the base whose fixture's teardown the slice breaks
+// gets an ERROR line after its FAILED line. Its failure sign is its first line's, the base's, so the new red was excused
+// with the old one. A red line of a node id that the same entry's short summary already named is one turbo cannot
+// read. The cost, on purpose: a test red in its call and again in its teardown is red as a whole, at the base too.
+test('#38 round 7: pytest-subtests\' SUBFAIL line, and a second red line of one test in one summary, are lines turbo cannot read: red as a whole', () => {
+  const C = 'tests/test_c.py::test_other';
+  const cannot = (line) => `pytest's short summary names a red test turbo cannot read (${line})`;
+  // finding 1, -qq: a unittest subTest and a subtests-fixture case beside a test red at the base; a unittest test red
+  // by itself at the base whose subTest the slice breaks
+  for (const [what, run, tests, line] of [
+    ['unittest subTest', PYTEST8_SUB_UNIT_QQ, [C], '(i=1) SUBFAIL tests/test_w.py::TestW::test_w - AssertionError: True is not fa...'],
+    ['subtests fixture', PYTEST8_SUB_FIXTURE_QQ, [C], "(case='c') SUBFAIL tests/test_f.py::test_f - AssertionError: the slice broke ..."],
+    ['a test red by itself', PYTEST8_SUB_SELF_QQ, ['tests/test_u.py::TestUnit::test_unit_sub_and_self'], '(i=1) SUBFAIL tests/test_u.py::TestUnit::test_unit_sub_and_self - AssertionEr...'],
+  ]) {
+    assert.deepEqual(failingTests(run), tests, what);
+    assert.equal(wholeRed(run, 1), cannot(line), what);
+  }
+  // the word in a test's own name ([SUBFAIL] red, [a SUBFAIL b] green, -v) is no subtest's
+  assert.deepEqual(failingTests(PYTEST8_NAMES_V), ['tests/test_n.py::test_status[SUBFAIL]']);
+  assert.equal(wholeRed(PYTEST8_NAMES_V, 1), null);
+  // finding 2: -p no:subtests, -q and -qq; a teardown ERROR line after the FAILED line of the same test, -q
+  const T = 'tests/test_ut.py::TestTable::test_cases';
+  for (const run of [PYTEST_NOSUB_TABLE_Q, PYTEST_NOSUB_TABLE_QQ]) {
+    assert.deepEqual(failingTests(run), [T]);
+    assert.equal(wholeRed(run, 1), cannot(`FAILED ${T} - AssertionError: True is not ...`));
+  }
+  assert.deepEqual(failingTests(PYTEST_TEARDOWN_Q), ['tests/test_t.py::test_x']);
+  assert.equal(wholeRed(PYTEST_TEARDOWN_Q, 1), cannot('ERROR tests/test_t.py::test_x - RuntimeError: the slice broke the teardown'));
+  // one red line per test, as at the base: named, as before
+  assert.deepEqual(failingTests(PYTEST_NOSUB_TABLE_BASE_Q), [T]);
+  assert.equal(wholeRed(PYTEST_NOSUB_TABLE_BASE_Q, 1), null);
+  assert.deepEqual(failingTests(PYTEST_TEARDOWN_BASE_Q), ['tests/test_t.py::test_x']);
+  assert.equal(wholeRed(PYTEST_TEARDOWN_BASE_Q, 1), null);
+  // per entry: the same relative id red once in each of two test.full entries (as lib/test-changed.mjs writes them) is
+  // no second line of one test
+  const entries = (list) => [...list.map(([label]) => `[turbo-test] ${label}: full: test.full`), ...list.flatMap(([label, out]) => [out.replace(/\r?\n$/, ''), `[turbo-test] ${label}: failed (exit code 1)`])].join('\n');
+  const two = entries([['a', PYTEST_SAME_ID_RED_Q], ['b', PYTEST_SAME_ID_RED_Q]]);
+  assert.deepEqual(failingTests(two), ['tests/test_x.py::TestX::test_m']);
+  assert.equal(wholeRed(two, 1), null);
+});
+
+// Round 5 of #38 (the read of round 4, findings 2 and 3). With CI or BUILD_NUMBER set pytest writes a summary entry's
+// whole message, and every `assert x, "msg"` entry goes on with a line of its own («assert 0»). The short summary read
+// as its entry lines alone ended there: under -qq (no count) pytest's stop line after it was missed, and so was a red
+// line no reader takes after it. A warning raised while pytest writes its summary does the same without CI: it comes
+// between the short summary and the stop line. What pytest writes from its short summary to the end of its output (the
+// end of the text, or turbo's «<entry>: failed» line) is read as one: entries, their messages, a section after them,
+// its stop line and its count line.
+test('#38 round 5: pytest\'s short summary runs to the end of its output: its stop line and a red line no reader takes after a message of several lines, or after a section, are read', () => {
+  for (const [run, words] of [[PYTEST_STOP_QQ_CI, 'stopping after 1 failures'], [PYTEST_MAXFAIL2_QQ_CI, 'stopping after 2 failures'], [PYTEST_WARN_AFTER_QQ, 'stopping after 1 failures']]) {
+    assert.equal(queue.pytestStop?.(run), words, words);
+    assert.equal(wholeRed(run, 1), `pytest stopped early (${words}): the tests after the stop did not run`, words);
+  }
+  assert.deepEqual(failingTests(PYTEST_SPACE_QQ_CI), ['a_tests/test_m.py::test_multi', 'c_tests/test_c.py::test_other']);
+  assert.equal(wholeRed(PYTEST_SPACE_QQ_CI, 1), "pytest's short summary names a red test turbo cannot read (FAILED b my tests/test_sp.py::test_space - assert 0)");
+  // every test ran and every red is named: no red as a whole, count or no count
+  for (const run of [PYTEST_ALL_QQ_CI, PYTEST_ALL_Q_CI]) {
+    assert.deepEqual(failingTests(run), ['tests/test_a.py::test_a1', 'tests/test_a.py::test_a2', 'tests/test_b.py::test_b1']);
+    assert.equal(queue.pytestStop?.(run), null);
+    assert.equal(wholeRed(run, 1), null);
+  }
+  // the safe side, on purpose (the read of round 4, finding 4): a line between rows of «!» anywhere in a message that
+  // pytest writes whole (CI, or -vv) is read as pytest's stop line: red as a whole, never green
+  assert.equal(queue.pytestStop?.(PYTEST_BANG_THIRD_Q_CI), 'legacy cache is cold');
+  assert.ok(wholeRed(PYTEST_BANG_THIRD_Q_CI, 1));
+  const SUM = '=========================== short test summary info ===========================';
+  // turbo's «<entry>: failed» line ends a red pytest entry's output: another runner's lines after it are its own
+  const redFirst = ['F', SUM, 'FAILED tests/test_a.py::test_x - AssertionError: x', 'assert 0', '1 failed in 0.02s', '[turbo-test] py: failed (exit code 1)', '✖ adds (1ms)', '!!!!!!!! the fixture warns !!!!!!!!', 'ERROR the fixture warns', '[turbo-test] web: failed (exit code 1)'].join('\n');
+  assert.equal(queue.pytestStop?.(redFirst), null);
+  assert.equal(wholeRed(redFirst, 1), null);
+  // the cost, on purpose: a green pytest entry that wrote a short summary (-ra, a skip) has no line that ends its
+  // output, so a red entry after it is read as part of it: its captured log line «ERROR    app:…» is a red line no
+  // reader takes, and the run is red as a whole
+  const greenFirst = ['.s', SUM, 'SKIPPED [1] tests/test_a.py:4: not on this machine', '1 passed, 1 skipped in 0.02s', 'F', '------------------------------ Captured log call ------------------------------', 'ERROR    app:test_b.py:3 refused', SUM, 'FAILED tests/test_b.py::test_y - assert 0', '1 failed in 0.02s', '[turbo-test] api: failed (exit code 1)'].join('\n');
+  assert.equal(wholeRed(greenFirst, 1), "pytest's short summary names a red test turbo cannot read (ERROR    app:test_b.py:3 refused)");
+});
+// a report on vitest 4.1.10 (default reporter, on 0.11.10): «the 14 red tests after <slice> name no test file: not
+// run again alone»; build.flake_rerun never ran. The run: rebuilt from the report's quotes (test/fixtures/red-runs.mjs).
+test('vitest: the tree line and the FAIL line of one red test are one id with its file, and the rerun alone finds it', () => {
+  const root = path.resolve('vi-root');
+  for (const tree of [(n) => n, (n) => `Card > ${n}`]) {
+    const run = vitestRun({ tree, suites: false });
+    const ids = failingTests(run, { roots: [root] });
+    assert.deepEqual(ids, VITEST_RED, tree('<name>'));
+    assert.deepEqual(failingFiles(run, ids, { root }), ['src/card.test.tsx'], tree('<name>'));
+    assert.equal(distinctTests(ids).length, 2, tree('<name>'));
+  }
+  // a suite that failed to load is named by its FAIL line; the tests of a run, without it, still find their file
+  const run = vitestRun();
+  assert.deepEqual(failingTests(run, { roots: [root] }), ['src/broken.test.ts [ src/broken.test.ts ]', ...VITEST_RED]);
+  assert.deepEqual(failingFiles(run, VITEST_RED, { root }), ['src/card.test.tsx']);
+});
+
+test('vitest: a red test\'s failure line is read from its own block under its FAIL line, never from the error printed above it', () => {
+  const signs = failureSigns(vitestRun());
+  assert.equal(signs['src/card.test.tsx > Card > opens the card']?.line, 'Error: Test timed out in 30000ms.');
+  assert.equal(signs['src/card.test.tsx > Card > closes the card']?.line, "AssertionError: expected 'open' to be 'closed' // Object.is equality");
+  assert.equal(signs['src/broken.test.ts [ src/broken.test.ts ]']?.line, 'Error: Failed to load url ./missing (resolved id: ./missing) in src/broken.test.ts. Does the file exist?');
+  // the headers of tests with one error share it
+  const merged = failureSigns(VITEST_MERGED);
+  assert.equal(merged['src/list.test.ts > List > sorts']?.line, 'AssertionError: expected [ 2, 1 ] to deeply equal [ 1, 2 ]');
+  for (const t of ['connects', 'reconnects']) assert.equal(merged[`src/net.test.ts > Net > ${t}`]?.line, 'Error: connect ECONNREFUSED 10.0.0.1:443', t);
+});
+
+
+// #39 (pytest -q on 0.11.10: «tests red after <slice>: ............................turbo: timed out, process tree ended»,
+// and a fixer on the slice's files). The runs: recorded under lib/tree-timeout.mjs (test/fixtures/red-runs.mjs).
+test('#39 a run the time limit ended: its line is no part of a test id or of the red line, progress dots are no red line; the test it was running', () => {
+  assert.equal(redLine(PYTEST_HANG_Q), TREE_MARK);
+  assert.equal(redLine('[turbo-test] full: TURBO_FULL=1\n............F.                         [ 40%]\n'), '[turbo-test] full: TURBO_FULL=1');
+  for (const run of [PYTEST_HANG_Q, PYTEST_HANG_V]) assert.deepEqual(failingTests(run), []);
+  assert.deepEqual(failingTests(`not ok 1 - hangs${TREE_MARK}\n`), ['hangs']);
+  // the line quoted inside a line (a test's own name or message) is no time limit's: that line stays whole
+  assert.deepEqual(failingTests(`✖ quotes '${TREE_MARK}' (1ms)\n`), [`quotes '${TREE_MARK}'`]);
+  assert.equal(queue.TREE_TIMEOUT_MARK, TREE_MARK);
+  assert.deepEqual(queue.treeTimedOut?.(PYTEST_HANG_Q, 124), { started: null });
+  assert.deepEqual(queue.treeTimedOut?.(PYTEST_HANG_V, 124), { started: 'tests/test_slow.py::test_waits' });
+  assert.equal(queue.treeTimedOut?.(PYTEST_HANG_V, 1), null, 'only with the time limit\'s exit code');
+  assert.equal(queue.treeTimedOut?.(`${TREE_MARK}\n✔ a test printed it (1ms)\n`, 124), null, 'only as the last line the run wrote');
+});
+
+// (review of this fix) the line was split off the end of any line, so a test's own message that ends with it lost it:
+// «AssertionError [ERR_ASSERTION]: turbo: timed out, process tree ended» read as «AssertionError [ERR_ASSERTION]:»
+test('#39 the time limit\'s line is split off only where it ends the run\'s output, never off a test\'s own message', () => {
+  const root = path.resolve('nd-root');
+  const signs = failureSigns(NODE_QUOTES_MARK, { roots: [root] });
+  for (const id of ['quotes the mark', 'test/mark.test.mjs > quotes the mark']) assert.equal(signs[id]?.line, `AssertionError [ERR_ASSERTION]: ${TREE_MARK}`, id);
+  assert.deepEqual(failingTests(NODE_QUOTES_MARK, { roots: [root] }), ['quotes the mark', 'test/mark.test.mjs > quotes the mark']);
+  assert.equal(queue.treeTimedOut(NODE_QUOTES_MARK, 1), null);
+  // the same run, its last line ended by the time limit as it was written: that line alone is split
+  const ended = `${NODE_QUOTES_MARK}✔ pas${TREE_MARK}\n`;
+  assert.equal(failureSigns(ended, { roots: [root] })['quotes the mark']?.line, `AssertionError [ERR_ASSERTION]: ${TREE_MARK}`);
+  assert.equal(redLine(ended), '✖ quotes the mark (0.8875ms)');
+  assert.deepEqual(queue.treeTimedOut(ended, 124), { started: null });
+  assert.equal(redLine(PYTEST_HANG_Q), TREE_MARK);
 });

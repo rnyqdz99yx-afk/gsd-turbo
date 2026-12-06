@@ -310,6 +310,22 @@ test('v0.11.0: the fixer of a red the phase owns works within the files of all i
   assert.ok(!all.includes('slice 05-01'), 'the first slice is not named as the red\'s owner');
 });
 
+// Round 4 of #38 (the read of round 3, finding 4): a run red as a whole does not tell which failures a merge caused or
+// which were red before the phase (a pytest run that stopped early never reached the rest; one whose count is more than
+// its lines name holds a red no reader names). The fixer is told the run is red as a whole and why, never that the tests
+// it names are the slice's and the rest was red before the phase.
+test('#38 round 4: the fixer of a run red as a whole is told so and why, never that the rest was red before the phase', () => {
+  const why = 'pytest stopped early (stopping after 1 failures): the tests after the stop did not run';
+  const red = { findingsPath: '.planning/turbo/run/tests-retest-1.log', diffRange: undefined, redSlice: '05-01', redTests: ['tests/test_a.py::test_first_red'], allowedFiles: ['src/a.js'], redWhole: why };
+  const p = rolePrompt('fixer', fixerCtx(red));
+  assert.ok(p.includes(`The test run after the merge of slice 05-01 is red as a whole (${why}), so it does not tell which failures that merge caused or which were red before this phase: look into every failure in the output before you change code. The red tests it names: "tests/test_a.py::test_first_red".`), p);
+  assert.ok(!p.includes('turned these tests red'), p);
+  assert.ok(!p.includes('were red before this phase: leave them alone'), p);
+  assert.ok(p.includes('Change only the files of slice 05-01: src/a.js.'), p);
+  const phase = rolePrompt('fixer', fixerCtx({ ...red, redPhase: true, redTests: [], redWhole: 'the output names no failing test' }));
+  assert.ok(phase.includes('The test run of the phase\'s slices, merged together, is red as a whole (the output names no failing test), so it does not tell which failures those slices caused or which were red before this phase: look into every failure in the output before you change code.'), phase);
+});
+
 // #25: a file outside the slice the owner allowed an earlier fixer of the phase is the next fixer's to change too
 test('v0.11.7: the fixer is told the files outside its slice the owner allowed earlier in the phase', () => {
   const red = { findingsPath: '.planning/turbo/run/tests-retest-1.log', diffRange: undefined, redSlice: '05-02', redTests: ['test/registry.test.js > every source is registered'], allowedFiles: ['src/b.js'], ownerFiles: ['test/registry.test.js'] };

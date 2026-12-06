@@ -12,6 +12,29 @@ export function tmpDir(prefix = 't') {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `turbo-${prefix}-`)));
 }
 
+// One test's own temp root: os.tmpdir() (TEMP, TMP and TMPDIR, which the test's children inherit) and CLAUDE_CONFIG_DIR
+// point into it, so every tmpDir, every child's temp file and the fake claude's home land there. restore() puts the
+// environment back and removes the root whole; call it after the test's build is released (t.after hooks run in the
+// order they were added).
+export function sandboxTmp() {
+  const keys = ['TMPDIR', 'TEMP', 'TMP', 'CLAUDE_CONFIG_DIR'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-sandbox-')));
+  for (const k of ['TMPDIR', 'TEMP', 'TMP']) process.env[k] = dir;
+  process.env.CLAUDE_CONFIG_DIR = path.join(dir, 'claude-home');
+  fs.mkdirSync(process.env.CLAUDE_CONFIG_DIR);
+  return {
+    dir,
+    restore() {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    },
+  };
+}
+
 // A repository unaffected by the developer's git config: the helper's own calls see no global or
 // system config (hooks, templates, autocrlf), and the local settings below override the global
 // ones for every later git call in the tests too. A missing GIT_CONFIG_GLOBAL file reads as empty

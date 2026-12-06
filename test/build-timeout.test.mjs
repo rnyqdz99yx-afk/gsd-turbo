@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { tmpDir } from './helpers/tmp.mjs';
+import { sandboxTmp, tmpDir } from './helpers/tmp.mjs';
 import { adoptRound, haltQuestion, openBuild, runStep } from '../lib/build.mjs';
 import * as queue from '../lib/build-queue.mjs';
 import { laneQuestion, readQuestions } from '../lib/questions.mjs';
@@ -75,10 +75,12 @@ test('the card of a test run the time limit ended twice: plain words in both lan
 
 // A build of one slice 05-01 whose test.full (node slow-tests.cjs) goes, run by run, as `runs` says: 'hang' (`shape`:
 // pytest's -q dots, or the node id -v prints before a result; then the time limit's line, exit 124), 'red' (RED_TEST
-// fails, its output names no test file, exit 1), 'green' (and every run after the list). hangs: the first runs hang.
-// The phase base is recorded green (no base run). fixes: the fixer's work (by default it changes the slice's file).
+// fails, its output names no test file, exit 1), 'whole' (a crash: exit 1, its output names no test), 'green' (and
+// every run after the list). hangs: the first runs hang. The phase base is recorded green (no base run). fixes: the
+// fixer's work (by default it changes the slice's file). sandbox: a sandboxTmp the test made first, restored after the
+// build is released.
 const RED_TEST = 'a returns what its test expects';
-async function slowSlice(t, { hangs = 0, shape = '............................', runs = Array(hangs).fill('hang'), fixes = [{ files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: 'fix(05): the red test', result: 'fixed' }] } = {}) {
+async function slowSlice(t, { hangs = 0, shape = '............................', runs = Array(hangs).fill('hang'), fixes = [{ files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: 'fix(05): the red test', result: 'fixed' }], sandbox = null } = {}) {
   const counter = path.join(tmpDir('runs'), 'count').replace(/\\/g, '/');
   const r = await buildRig({
     project: { config: { test: { full: 'node slow-tests.cjs' } } },
@@ -100,13 +102,19 @@ async function slowSlice(t, { hangs = 0, shape = '............................',
     "} else if (run === 'red') {",
     `  process.stdout.write(${JSON.stringify(`✖ ${RED_TEST} (1.2ms)\nℹ tests 5\nℹ fail 1\n`)});`,
     '  process.exitCode = 1;',
+    "} else if (run === 'whole') {",
+    "  process.stdout.write('TypeError: config.load is not a function\\n');",
+    '  process.exitCode = 1;',
     "} else process.stdout.write('5 passed in 0.10s\\n');",
     '',
   ].join('\n'));
   r.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js'] }));
   r.commit('docs: plans');
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
-  t.after(() => end(ctx));
+  t.after(() => {
+    end(ctx);
+    sandbox?.restore();
+  });
   ctx.state.base = r.git('rev-parse', 'HEAD');
   ctx.state.baseRed = { sha: ctx.state.base, green: true, tests: [], known: true, why: null, log: null, at: '2026-12-01T00:00:00.000Z' };
   adoptRound(ctx, { round: 0 });
@@ -125,6 +133,8 @@ test('a merge whose test run the time limit ended: logged as a timeout, no fixer
   assert.match(text, /: the last test run ran out of time and was ended: it names no red test, so no fixer; the tests run again$/m);
   assert.match(text, /: the retest is green$/m);
   assert.deepEqual(readQuestions(r.root, '5'), [], 'no card');
+  // round 4 of #38: a run the time limit ended says so itself, never «red as a whole» for the run alone it skips
+  assert.doesNotMatch(text, /is not run again alone/);
 });
 
 test('a merge whose test run the time limit ended twice: no fixer, the card names the time limit and the test that was running', LIMIT, async (t) => {
@@ -191,6 +201,20 @@ test('a retest after a fixer that changed nothing, ended by the time limit: one 
   assert.equal(runs(), 3, 'the merge\'s run, the retest after the fixer, one run more');
   assert.deepEqual(seen.map((q) => q.question), [TIMEOUT_Q.en]);
   assert.match(r.lines.join('\n'), /: the fixer changed nothing, yet the red is not the one before \(1 red test\(s\) before, a run red as a whole now\): the same code gave two results, so one run more before the owner is asked$/m);
+});
+
+// The read of round 2, F4: that run more is the rule for a red that moved. A red before the fixer that was itself red as
+// a whole and named no test (a crash) is the same red as a run the time limit ended, which names none either: the time
+// limit's card at once, no run more (docs/reference.md says so)
+test('a retest after a fixer that changed nothing, ended by the time limit, after a red as a whole that named no test: the time limit\'s card at once', LIMIT, async (t) => {
+  const sandbox = sandboxTmp();
+  const { r, ctx, runs } = await slowSlice(t, { runs: ['whole', 'hang'], fixes: [{ files: {}, result: 'nothing to change' }], sandbox });
+  const seen = answerAll(t, r.root, 2);
+  assert.equal(await runStep(ctx, 'build'), 'stopped', r.lines.join('\n'));
+  assert.equal(fixers(r).length, 1);
+  assert.equal(runs(), 2, 'the merge\'s run and the retest after the fixer: no run more');
+  assert.deepEqual(seen.map((q) => q.question), [TIMEOUT_Q.en]);
+  assert.doesNotMatch(r.lines.join('\n'), /one run more before the owner is asked/);
 });
 
 // a red put off before (as a restart finds it in the build state) that the merge's red joins: with no slice left to

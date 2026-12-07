@@ -161,6 +161,12 @@ test('attest: a failing check writes nothing and shows the command; every refusa
   await refused(['4', ...ok], /test 4 is a live check \(class C\)/);
   await refused(['5', ...ok], /test 5 does not name REQUIREMENTS\.md: attest is for a row whose work is in that file/);
   await refused(['9', ...ok], /no test 9 in the UAT file/);
+  // git grep -e takes each line of a pattern as one more alternative: «all must hold» would not hold
+  await refused(['1', '--commit', fix, '--file', REQS, '--grep', 'REQ-9\nREQ-1'], /--grep must be one line: git grep reads each line of a pattern as one more alternative/);
+  // no lane slot holds the phase: the main checkout is searched, and the refusal says so
+  const none = await l.run(l.p.root, 'attest', '7', '1', ...ok);
+  assert.equal(none.code, 1);
+  assert.match(none.last, /no directory of phase 7 in .+ \(no lane slot holds an active job of phase 7, so the main checkout was searched\)/);
   // the lane works, or its build runs: never under it
   writeLaneStatus(l.p.root, '3', 'running', { reason: 'step uat' });
   await refused(['1', ...ok], /phase 3's lane is running: attest once it has stopped \(turbo-run status\)/);

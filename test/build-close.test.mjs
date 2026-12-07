@@ -12,7 +12,7 @@ import { BUILD_STEPS, haltQuestion, openBuild, runBuild, runStep, setStep } from
 import { readQuestions, askOwner } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
-import { parseUat } from '../lib/uat.mjs';
+import { applyUatResults, parseUat } from '../lib/uat.mjs';
 import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { mergeFile } from '../lib/merge.mjs';
@@ -398,6 +398,80 @@ async function slotRig(t, { integrate = null, turbo = {}, script = {}, gsd: gsdF
   t.after(() => ctx.release());
   return { p, r, ctx, turbo: rec, git };
 }
+
+// turbo-run uat attest end to end (live run 2026-12-07): the uat step ended «verification human_needed after UAT» on an
+// issue row whose work is an edit of REQUIREMENTS.md (a lane's copy of it is main's from when the lane started, and
+// integrate takes main's), next to the owner's live rows deferred, its gap rounds used. The controller does the work on
+// main and attests the row from the main checkout; the resume goes through uat with no gap round and no turbo-uat run,
+// GSD's uat-passed passes, and the phase closes ready to merge.
+test('uat attest end to end: the controller\'s work on main and its attest let the resumed build pass uat and close, no gap round, no turbo-uat run', async (t) => {
+  const REQS = '.planning/REQUIREMENTS.md';
+  const box = {};
+  const real = async (args) => {
+    const lines = [];
+    const code = await runPhaseCommand('uat', args.slice(1), { root: box.slot, out: (l) => lines.push(l), err: (l) => lines.push(l) });
+    return { code, out: lines.join('\n') };
+  };
+  // turbo-run uat as it runs in the lane's slot; every other turbo-run call (the test runs) green
+  const turbo = async (args) => (args[0] === 'uat' ? real(args) : { code: 0, out: '' });
+  // gsd-tools: the slot's fake core (its UAT predicate, uat.complete-session, frontmatter.set); the rig's own calls
+  // before the slot is known get what slotRig's stub gives
+  const gsd = (args, { json = true } = {}) => {
+    if (!box.slot) return args[0] === 'init' ? { phase_name: 'Demo Feature', padded_phase: '05' } : '{"committed":false,"reason":"nothing_to_commit"}';
+    return json ? runGsdJson(gsdCoreDir(box.slot), args, { cwd: box.slot }) : gsdText(gsdCoreDir(box.slot), box.slot, args);
+  };
+  const a = await slotRig(t, { gsd, files: { [REQS]: '# Requirements\n\n- [ ] REQ-1 the report lists every order\n' }, deps: { turbo } });
+  const { p } = a;
+  box.slot = p.slot;
+  // the controller's checkout finds the lane's slot where the project's config puts the slots
+  p.writeMain('.planning/turbo/config.json', `${JSON.stringify({ max_lanes: 1, lanes: { dir: p.config.lanes.dir } })}\n`);
+  p.commitMain('chore: the slots folder');
+  // the lane as the stop left it: the report human_needed, row 1 an issue against the lane's own copy, rows 2 and 3 the
+  // owner's live checks deferred
+  const rows = [
+    '### 1. Controller: add REQ-9 to .planning/REQUIREMENTS.md and reword REQ-1', 'expected: REQ-9 is defined', 'result: [pending]', '',
+    '### 2. The owner checks the export on the live site', 'expected: the export works there', 'result: skipped', 'reason: "Deferred follow-up: the owner\'s live check, after the merge"', 'source: turbo-uat', 'class: C', '',
+    '### 3. The owner signs the release notes', 'expected: they are signed', 'result: skipped', 'reason: "Deferred follow-up: deferred at the sign-off card, not signed"', 'source: turbo-uat', 'class: D', '',
+  ];
+  const uat = ['---', 'status: testing', 'phase: 05-demo', '---', '', '## Tests', '', ...rows, '## Summary', '', '## Gaps', ''].join('\n');
+  const issue = applyUatResults(uat, [{ test: 1, result: 'issue', class: 'A', harness: 'static', reported: 'REQ-9 is absent from .planning/REQUIREMENTS.md', severity: 'minor', checks: ['git grep REQ-9 in .planning/REQUIREMENTS.md at HEAD'] }], { head: p.inSlot('rev-parse', 'HEAD'), phase: '5' });
+  p.writeSlot(`${REL}/05-UAT.md`, issue);
+  p.writeSlot(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
+  p.commitSlot('test(phase-5): UAT; verification');
+  const ctx = a.ctx;
+  for (const s of BUILD_STEPS.slice(0, BUILD_STEPS.indexOf('uat'))) setStep(ctx.state, s, { state: 'done' });
+  setStep(ctx.state, 'uat', { state: 'running' });
+  ctx.state.step = 'uat';
+  ctx.state.gapRounds = 1;
+  ctx.save();
+  ctx.release();
+  writeLaneStatus(p.root, '5', 'failed', { reason: 'verification human_needed after UAT' });
+
+  // the controller: the work on main, then the attest from the main checkout
+  p.writeMain(REQS, '# Requirements\n\n- [ ] REQ-1 the report lists every order by its date\n- [ ] REQ-9 the export writes a CSV file\n');
+  const fix = p.commitMain('docs: define REQ-9 and reword REQ-1');
+  const lines = [];
+  const code = await runPhaseCommand('uat', ['attest', '5', '1', '--commit', fix, '--file', REQS, '--grep', 'REQ-9 the export writes a CSV file'], { root: p.root, out: (l) => lines.push(l), err: (l) => lines.push(l), deps: { slotGit: a.git, env: ISOLATED } });
+  assert.equal(code, 0, lines.join('\n'));
+  const row = () => parseUat(fs.readFileSync(path.join(p.slot, ...`${REL}/05-UAT.md`.split('/')), 'utf8')).tests[0];
+  assert.deepEqual([row().result, row().fields.source], ['pass', 'controller']);
+
+  // turbo-run resume: the build goes on at uat
+  const out = await runBuild({ root: p.slot, phase: '5', resume: true, deps: { ...a.r.deps, gsd, turbo, integrate: (root, phase) => integrateMain(root, phase, { git: a.git }) } });
+  assert.deepEqual([out.outcome, out.step], ['closed', 'close'], JSON.stringify(out));
+  assert.equal(readLaneStatus(p.root, '5').status, 'ready');
+  // no turbo-uat run and no gap round: the attested row stands as the controller left it
+  assert.equal(a.r.f.calls().some((c) => c.argv.includes('turbo-uat') || c.stdin.startsWith('You are the slicer')), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(runDir(p.slot), 'build-p5.json'), 'utf8')).gapRounds, 1);
+  assert.deepEqual([row().result, row().fields.source, row().fields.main], ['pass', 'controller', fix]);
+  assert.match(fs.readFileSync(path.join(p.slot, ...`${REL}/05-VERIFICATION.md`.split('/')), 'utf8'), /^status: passed$/m);
+  // the uat step ran (GSD's predicate passed it and its report reads passed), then the tests and the close
+  const log = fs.readFileSync(path.join(logsDir(p.slot), 'supervisor.log'), 'utf8');
+  for (const l of ['phase 5 build: resumes at step uat', 'phase 5 build: step uat done', 'phase 5 build: step close done']) assert.ok(log.includes(l), `${l}\n${log}`);
+  assert.ok(p.inSlot('log', '--format=%s').split('\n').includes('docs(phase-5): verification passed after UAT'));
+  // the lane took main's copy of the file in at its close
+  assert.match(fs.readFileSync(path.join(p.slot, ...REQS.split('/')), 'utf8'), /REQ-9 the export writes a CSV file/);
+});
 
 // #11: a phase merged into main changed a lockfile while this lane ran; the lane's close took in the main branch and
 // ran the full suite on the slot's old node_modules: the other phase's tests went red and a «red» card followed. A

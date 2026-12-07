@@ -224,6 +224,38 @@ test('attest: only a row of main\'s file that turbo-uat classified, only a lane 
   assert.equal(l.p.inSlot('rev-parse', 'HEAD'), slotHead);
 });
 
+// review of round 2 (G-10): main's copy now is the one the lane takes in at its close; a commit whose work main has since
+// lost proves nothing about the phase that merges
+test('attest: the attested text must still hold at main\'s head; a commit whose work main has since lost is refused', async (t) => {
+  const l = lane(t);
+  l.p.writeMain(REQS, DONE);
+  const x = l.p.commitMain('docs: define REQ-9, drop REQ-3');
+  // a later commit on main takes the work back: REQ-9 gone, the old REQ-3 back
+  l.p.writeMain(REQS, STALE);
+  const y = l.p.commitMain('docs: revert the requirements');
+  const untouched = l.uat();
+  const lost = await l.attest('1', '--commit', x, '--file', REQS, '--grep', ADDED);
+  assert.equal(lost.code, 1, lost.all);
+  assert.match(lost.last, new RegExp(`test 1 is not attested: ${JSON.stringify(ADDED).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} is in \\.planning/REQUIREMENTS\\.md at ${x.slice(0, 12)} but no longer at main's head ${y.slice(0, 12)}: main has lost the work since; nothing was written`));
+  const back = await l.attest('1', '--commit', x, '--file', REQS, '--grep-absent', GONE);
+  assert.equal(back.code, 1, back.all);
+  assert.match(back.last, new RegExp(`is gone from \\.planning/REQUIREMENTS\\.md at ${x.slice(0, 12)} but back at main's head ${y.slice(0, 12)}: main has lost the work since`));
+  assert.equal(l.uat(), untouched);
+  // main moved on, the work kept: the older commit is attested, and the evidence says what main's head holds
+  l.p.writeMain(REQS, `${DONE}- [ ] REQ-11 a later requirement\n`);
+  const z = l.p.commitMain('docs: the work again, and one more');
+  l.p.writeMain('docs/notes.md', 'notes\n');
+  l.p.commitMain('docs: notes');
+  const ok = await l.attest('1', '--commit', z, '--file', REQS, '--grep', ADDED, '--grep-absent', GONE);
+  assert.equal(ok.code, 0, ok.all);
+  const ev = /evidence:\n {2}- (\S+) sha256:/.exec(l.uat())[1];
+  const text = fs.readFileSync(path.join(l.p.root, ...ev.split('/')), 'utf8');
+  const head = l.p.inMain('rev-parse', 'HEAD');
+  assert.ok(text.includes(`main: main at ${head}`), text);
+  assert.ok(text.includes(`$ git grep -n --text -F -e ${JSON.stringify(ADDED)} ${head} -- ${REQS}`), text);
+  assert.ok(text.includes(`at main's head ${head.slice(0, 12)}: present`) && text.includes(`at main's head ${head.slice(0, 12)}: absent`), text);
+});
+
 test('attest: a lean lane that failed at its uat step is attested too; a commit GSD\'s policy skips leaves the row written, a commit that fails leaves nothing', async (t) => {
   // the lean path: no build state, the lane's next step uat
   const l = lane(t);

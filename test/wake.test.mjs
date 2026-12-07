@@ -103,6 +103,36 @@ test('#8: the probe reads the usage limit that ended a lane session\'s turn: Cla
   assert.equal(probe.limit('ffffffff', since), null);
 });
 
+// #40 (Claude Code 2.1.337): a prep session reached the usage limit and got a grace allowance instead of a stop. Claude
+// Code wrote a meta user entry with usageLimitNote wrap_up; the session wrapped up in its own words, recorded failed and
+// ended its turn, so its last entry was its own and probe.limit read no stop.
+test('#40: the probe reads Claude Code\'s usage-limit wrap-up note in a lane session after a time, far back in a long transcript too; never text a session wrote or quoted', () => {
+  const base = tmpDir('limit-note');
+  const root = path.join(base, 'app');
+  fs.mkdirSync(root);
+  const home = path.join(base, 'home');
+  const dir = projectDirFor(home, root);
+  writeJob(home, JOB, { sessionId: SID, cwd: root });
+  const GRACE = "[Usage limit reached; a short grace allowance remains, then this turn is cut off without warning. Judge what's left.]";
+  const note = (ts, extra = {}) => ({ ...entry.user(GRACE, ts), isMeta: true, turnCompanion: true, usageLimitNote: 'wrap_up', ...extra });
+  const wrapUp = [entry.assistant({ ts: at('10:22'), text: 'The usage limit was reached: the context is committed, the prologue did not run.' })];
+  const probe = createLaneProbe(root, { CLAUDE_CONFIG_DIR: home });
+  const since = Date.parse(at('10:15'));
+  writeSession(dir, SID, [entry.assistant({ ts: at('10:00'), text: 'working' }), note(at('10:20')), ...wrapUp]);
+  assert.deepEqual(probe.limitNote(JOB, since), { note: 'wrap_up', atMs: Date.parse(at('10:20')) });
+  assert.equal(probe.limitNote(JOB, Date.parse(at('10:20'))), null, 'a note from before the lane\'s last launch or resume is spent');
+  // the session wrote a lot after the note: the note lies further back than one tail window
+  const bulk = Array.from({ length: 40 }, (_, i) => entry.assistant({ ts: at('10:21'), text: `${i} ${'x'.repeat(10000)}` }));
+  writeSession(dir, SID, [entry.assistant({ ts: at('10:00'), text: 'working' }), note(at('10:20')), ...bulk, ...wrapUp]);
+  assert.deepEqual(probe.limitNote(JOB, since), { note: 'wrap_up', atMs: Date.parse(at('10:20')) });
+  // the grace words written or quoted by the session, a subagent's entry, another note kind, or no transcript: no note
+  writeSession(dir, SID, [entry.assistant({ ts: at('10:20'), text: GRACE }), entry.toolResult('toolu_01CCCCCCCCCCCCCCCCCCCCCC', GRACE, at('10:21')), entry.user(GRACE, at('10:21'))]);
+  assert.equal(probe.limitNote(JOB, since), null);
+  writeSession(dir, SID, [note(at('10:20'), { isSidechain: true }), note(at('10:21'), { usageLimitNote: 'approaching' })]);
+  assert.equal(probe.limitNote(JOB, since), null);
+  assert.equal(probe.limitNote('ffffffff', since), null);
+});
+
 test('v0.3.3: a wake for checkpoint answers and the lane\'s own question names both; a new full session takes the lane\'s own one itself', () => {
   const p = answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'], lane: [{ id: 'ask-2', option: 1, label: 'Go -on' }] });
   assert.match(p, /^The owner answered the questions phase 32 stopped for: 32-09-t2\. Deliver them first: .* The owner answered the question you asked at your stop: ask-2 \(option 1, Go -on\)\. .*--delivered ask-2 --path lane\. Then go on with the turbo-phase skill for phase 32 /);

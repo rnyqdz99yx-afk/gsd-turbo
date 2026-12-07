@@ -20,6 +20,7 @@ import { loadPhases, normalizePhaseId, readVersion, versionClass } from '../lib/
 import { NOT_READ_AT_START, SESSION_START_HEAD, briefText, capPage, phasesKey, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
 import { closeRefused, heldAfterMerge, mergeSettled, mergeState } from '../lib/merge.mjs';
+import { allowedFor } from '../lib/prep.mjs';
 import { doctor } from '../lib/doctor.mjs';
 import { runDaemon, resumableLane, resumableLanes, sweepLeftoverTmp } from '../lib/supervisor.mjs';
 import { comparePhase, inRange, isFinished, rangeLabel } from '../lib/scheduler.mjs';
@@ -626,6 +627,8 @@ function slotDeps(root, config, { salvageDone = null } = {}) {
       background: (o) => launchInstall({ root, ...o, script: SELF, logFile: path.join(logsDir(root), `install-slot${o.k}.log`) }),
       failedInstall: (shas) => failedInstallFor(slotPaths(root, config), shas),
       ...(salvageDone ? { salvageDone } : {}),
+      // #40: a failed prep or annotate job's commits within what it may change are kept aside, not left to block the slot
+      jobAllowed: allowedFor,
     }),
     installState: (k) => installState(slotPath(root, config, k)),
     release: (k, outcome) => releaseSlot(root, k, { outcome, config }),

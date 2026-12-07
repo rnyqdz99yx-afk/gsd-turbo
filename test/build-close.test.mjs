@@ -208,7 +208,11 @@ test('uat: a stop past the gap rounds names the open UAT rows and, for an issue,
       x.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/05-01.js'], reqs: ['DEMO-01', 'DEMO-02'] }));
       x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
       x.write(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
-      x.write(`${REL}/05-UAT.md`, uatFile([[1, 'Controller: add REQ-9 to .planning/REQUIREMENTS.md', 'issue'], [2, 'the greeting shows', 'pass']]));
+      // row 1: an issue turbo-uat reported in REQUIREMENTS.md; row 2: a lane issue on a row that only cites it
+      x.write(`${REL}/05-UAT.md`, ['---', 'status: testing', 'phase: 05-demo', '---', '', '## Tests', '',
+        '### 1. Controller: add REQ-9 to .planning/REQUIREMENTS.md', 'expected: REQ-9 is defined', 'result: issue', 'reported: "REQ-9 is absent from .planning/REQUIREMENTS.md"', 'source: turbo-uat', 'class: A', '',
+        '### 2. The export writes a CSV file (REQ-9 in .planning/REQUIREMENTS.md)', 'expected: a CSV file is written', 'result: issue', 'reported: "no writeCsv in src/"', 'source: turbo-uat', 'class: A', '',
+        '### 3. the greeting shows', 'expected: it works', 'result: pass', '', '## Summary', ''].join('\n'));
       x.commit('docs: plan, v and uat');
     },
     turbo: { 'uat plan': json({ items: [] }), 'uat owner-request': json({ needsOwner: false, sign: [] }) },
@@ -217,7 +221,7 @@ test('uat: a stop past the gap rounds names the open UAT rows and, for an issue,
   u.ctx.save();
   answerNext(t, u.root, '5', 2);
   await assert.rejects(runStep(u.ctx, 'uat'), (e) => {
-    assert.equal(e.message, 'verification human_needed after UAT: UAT rows still open: 1 (issue). A row whose work is an edit of .planning/STATE.md, .planning/ROADMAP.md or .planning/REQUIREMENTS.md is the controller\'s: do it on the main branch, then turbo-run uat attest 5 <row> --commit <sha> --file <file> --grep <pattern> from the main checkout, then turbo-run resume 5');
+    assert.equal(e.message, 'verification human_needed after UAT: UAT rows still open: 1 (issue), 2 (issue). Row 1 reports an issue in a shared planning file (.planning/STATE.md, .planning/ROADMAP.md or .planning/REQUIREMENTS.md), which no lane can edit: the controller does that work on the main branch, then turbo-run uat attest 5 <row> --commit <sha> --file <file> --grep <added text> --grep-absent <removed text> from the main checkout, then turbo-run resume 5 --start');
     return true;
   });
 });

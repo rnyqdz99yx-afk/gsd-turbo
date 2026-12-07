@@ -32,6 +32,7 @@ The run's questions are in `turbo-run questions --open --json`; `/turbo-autonomo
 
 - A lane lacks a fact (the main branch already holds a fix, an outside constraint): `turbo-run note <phase> '<text>'`.
 - A phase that waits for the user should not hold the others: `turbo-run park <phase>`.
+- A UAT row whose work is an edit of a shared planning file (`.planning/STATE.md`, `ROADMAP.md`, `REQUIREMENTS.md`: a lane's copy of them is main's from when it started, and its edits of them are dropped) is yours: do the work on the main branch and commit it (not while the phase's lane is at its close step), then from the main checkout `turbo-run uat attest <phase> <row> --commit <sha> --file <file> --grep <pattern>` (a concrete check turbo runs against main; it records the row passed, `source: controller`, and refuses anything else), then `turbo-run resume <phase>`. Never sign, defer or edit such a row by hand.
 - The usage limit was renewed before the named time (a session waits for it): `turbo-run limit-reset`, not a stop and start.
 - A crash or a dead supervisor: `turbo-run status`, then `/turbo-autonomous` (or `/turbo-autonomous resume <phase>`).
 - Before you put anything on the user's list, check that it physically needs them: their account or 2FA, money, a device, a signature, a legal or product decision. A card that calls technical work "your session" or "your acceptance" is your work: do it, or say when you will and why not earlier.

@@ -256,6 +256,29 @@ test('attest: the attested text must still hold at main\'s head; a commit whose 
   assert.ok(text.includes(`at main's head ${head.slice(0, 12)}: present`) && text.includes(`at main's head ${head.slice(0, 12)}: absent`), text);
 });
 
+// review of round 2 (G-6): GSD's commit stages the file before git runs the hooks; a hook that refuses left the
+// attested row staged though the working file was put back
+test('attest: a commit a pre-commit hook refuses leaves nothing behind: the working file, the index and the evidence as they were', async (t) => {
+  const l = lane(t);
+  l.p.writeMain(REQS, DONE);
+  const fix = l.p.commitMain('docs: define REQ-9, drop REQ-3');
+  const hooks = path.join(path.dirname(path.dirname(l.p.slot)), 'hooks');
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.writeFileSync(path.join(hooks, 'pre-commit'), '#!/bin/sh\necho "refused by the project\'s hook" >&2\nexit 1\n');
+  fs.chmodSync(path.join(hooks, 'pre-commit'), 0o755);
+  l.p.inSlot('config', 'core.hooksPath', hooks);
+  const before = l.uat();
+  const head = l.p.inSlot('rev-parse', 'HEAD');
+  const evDir = path.join(runDir(l.p.root), 'evidence', 'p3');
+  const r = await l.attest('1', '--commit', fix, '--file', REQS, '--grep', ADDED, '--grep-absent', GONE);
+  assert.equal(r.code, 1, r.all);
+  assert.equal(l.uat(), before);
+  assert.equal(l.p.inSlot('rev-parse', 'HEAD'), head);
+  assert.equal(l.p.inSlot('diff', '--cached', '--name-only'), '', 'the attested row is not left staged');
+  assert.equal(l.p.inSlot('status', '--porcelain', '--untracked-files=no'), '');
+  assert.deepEqual(fs.existsSync(evDir) ? fs.readdirSync(evDir).filter((f) => f.includes('attest')) : [], []);
+});
+
 test('attest: a lean lane that failed at its uat step is attested too; a commit GSD\'s policy skips leaves the row written, a commit that fails leaves nothing', async (t) => {
   // the lean path: no build state, the lane's next step uat
   const l = lane(t);

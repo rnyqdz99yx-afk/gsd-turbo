@@ -278,6 +278,24 @@ test('attest: the before side is the copy the lane last took in from main (its f
   assert.ok(fs.readFileSync(path.join(l.p.root, ...ev.split('/')), 'utf8').includes(`base: ${m1} (the commit of main the lane last took in, turbo-run integrate)`));
 });
 
+// review of round 2 (G-3): git grep at a commit that lacks the file finds nothing, which read as «absent at the base»:
+// every --grep counted as a change
+test('attest: a file that did not exist when the lane started is refused: no check can show a change in it', async (t) => {
+  const l = lane(t);
+  // the lane's job cut from main's first commit, before the planning files existed
+  const first = l.p.inMain('rev-list', '--max-parents=0', 'HEAD');
+  const rec = slotRecordFile(l.p.slot);
+  const r0 = JSON.parse(fs.readFileSync(rec, 'utf8'));
+  fs.writeFileSync(rec, JSON.stringify({ ...r0, job: { ...r0.job, base: { ...r0.job.base, sha: first } } }));
+  l.p.writeMain(REQS, DONE);
+  const fix = l.p.commitMain('docs: define REQ-9');
+  const untouched = l.uat();
+  const r = await l.attest('1', '--commit', fix, '--file', REQS, '--grep', ADDED);
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.last, new RegExp(`\\.planning/REQUIREMENTS\\.md did not exist when the lane started \\(${first.slice(0, 12)}, the commit of main the lane's job was cut from\\): attest cannot show a change`));
+  assert.equal(l.uat(), untouched);
+});
+
 // review of round 2 (G-6): GSD's commit stages the file before git runs the hooks; a hook that refuses left the
 // attested row staged though the working file was put back
 test('attest: a commit a pre-commit hook refuses leaves nothing behind: the working file, the index and the evidence as they were', async (t) => {

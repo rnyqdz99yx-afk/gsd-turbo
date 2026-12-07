@@ -14,6 +14,7 @@ import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { runDir, slotRecordFile } from '../lib/paths.mjs';
 import { STEPS, completeStep } from '../lib/phase-progress.mjs';
 import { attestRow } from '../lib/uat-attest.mjs';
+import { integrateMain } from '../lib/integrate.mjs';
 
 // turbo-run uat attest: a UAT row whose work is an edit of a shared planning file (STATE.md, ROADMAP.md,
 // REQUIREMENTS.md: main's copy wins when a lane takes in main, so no lane role can do it) is the controller's. Once the
@@ -254,6 +255,27 @@ test('attest: the attested text must still hold at main\'s head; a commit whose 
   assert.ok(text.includes(`main: main at ${head}`), text);
   assert.ok(text.includes(`$ git grep -n --text -F -e ${JSON.stringify(ADDED)} ${head} -- ${REQS}`), text);
   assert.ok(text.includes(`at main's head ${head.slice(0, 12)}: present`) && text.includes(`at main's head ${head.slice(0, 12)}: absent`), text);
+});
+
+// review of round 2 (G-1): a lane that took in main before its UAT ran held main's copy of that time; text it already had
+// then is no work of the controller's
+test('attest: the before side is the copy the lane last took in from main (its finished integrate), else the commit its job was cut from', async (t) => {
+  const l = lane(t);
+  l.p.writeMain(REQS, `${STALE}- [ ] REQ-7 an unrelated requirement\n`);
+  const m1 = l.p.commitMain('docs: REQ-7 from another phase');
+  const r = integrateMain(l.p.slot, '3', { git: l.p.git });
+  assert.deepEqual([r.state, r.base], ['merged', m1]);
+  l.p.writeMain(REQS, `${DONE}- [ ] REQ-7 an unrelated requirement\n`);
+  const fix = l.p.commitMain('docs: define REQ-9, drop REQ-3');
+  const untouched = l.uat();
+  const old = await l.attest('1', '--commit', fix, '--file', REQS, '--grep', 'REQ-7 an unrelated requirement');
+  assert.equal(old.code, 1, old.all);
+  assert.match(old.last, new RegExp(`"REQ-7 an unrelated requirement" was already in \\.planning/REQUIREMENTS\\.md at the lane's base ${m1.slice(0, 12)}`));
+  assert.equal(l.uat(), untouched);
+  const ok = await l.attest('1', '--commit', fix, '--file', REQS, '--grep', ADDED, '--grep-absent', GONE);
+  assert.equal(ok.code, 0, ok.all);
+  const ev = /evidence:\n {2}- (\S+) sha256:/.exec(l.uat())[1];
+  assert.ok(fs.readFileSync(path.join(l.p.root, ...ev.split('/')), 'utf8').includes(`base: ${m1} (the commit of main the lane last took in, turbo-run integrate)`));
 });
 
 // review of round 2 (G-6): GSD's commit stages the file before git runs the hooks; a hook that refuses left the

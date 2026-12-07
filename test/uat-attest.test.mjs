@@ -2,59 +2,73 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ISOLATED, gitIn } from './helpers/slots.mjs';
+import { ISOLATED } from './helpers/slots.mjs';
 import { laneProject } from './helpers/lane-merge.mjs';
+import { fakeGsdCore } from './helpers/fake-gsd.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { applyUatResults, parseUat, retestRows } from '../lib/uat.mjs';
 import { writeLaneStatus } from '../lib/run-status.mjs';
 import { runnerFile } from '../lib/build-lane.mjs';
+import { buildStateFile } from '../lib/build-queue.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
-import { slotRecordFile } from '../lib/paths.mjs';
+import { runDir, slotRecordFile } from '../lib/paths.mjs';
 
 // turbo-run uat attest: a UAT row whose work is an edit of a shared planning file (STATE.md, ROADMAP.md,
 // REQUIREMENTS.md: main's copy wins when a lane takes in main, so no lane role can do it) is the controller's. Once the
-// work is on the main branch, the controller states a check and turbo runs it, git grep at a commit main holds, and
-// records the row passed, source controller, with the check as evidence. Nothing is guessed.
+// work is on the main branch, the controller states the check and turbo runs it: each pattern must CHANGE between the
+// copy the lane started from (its job's base on main) and the attested commit. Nothing is guessed.
 const REQS = '.planning/REQUIREMENTS.md';
-const STALE = '# Requirements\n\n- [ ] REQ-1 the report lists every order\n';
+const STALE = '# Requirements\n\n- [ ] REQ-1 the report lists every order\n- [ ] REQ-3 the export is a flat text dump\n';
 const DONE = '# Requirements\n\n- [ ] REQ-1 the report lists every order by its date\n- [ ] REQ-9 the export writes a "CSV" file\n';
 const DIR = '.planning/phases/03-demo';
 const UAT_REL = `${DIR}/03-UAT.md`;
-const ROW = 'Controller: add REQ-9 to .planning/REQUIREMENTS.md and reword REQ-1; the plan leaves this edit to the controller';
+const ROW = 'Controller: add REQ-9 to .planning/REQUIREMENTS.md and drop REQ-3; the plan leaves this edit to the controller';
+const ADDED = 'REQ-9 the export writes a "CSV" file';
+const GONE = 'REQ-3 the export is a flat text dump';
 const rows = [
-  [1, ROW, 'REQ-9 is defined; REQ-1 no longer contradicts the shipped behaviour'],
+  [1, ROW, 'REQ-9 is defined; REQ-3 is gone'],
   [2, 'The owner signs the release notes', 'the release notes are signed'],
   [3, 'The settings page shows the saved value', 'the value is shown'],
   [4, 'The production site lists REQUIREMENTS.md items to the visitors', 'the items are listed'],
-  [5, 'The export page lists REQ-9', 'the list shows it'],
+  [5, 'The export page lists REQ-9 of .planning/REQUIREMENTS.md', 'the list shows it'],
+  [6, 'The export writes a CSV file (REQ-9 in .planning/REQUIREMENTS.md)', 'a CSV file is written'],
 ];
 const uatText = (list) => [
   '---', 'status: testing', 'phase: 03-demo', 'source: [03-VERIFICATION.md]', 'started: 2026-01-01T00:00:00Z', 'updated: 2026-01-01T00:00:00Z', '---', '',
   '## Tests', '',
   ...list.flatMap(([n, name, expected]) => [`### ${n}. ${name}`, `expected: ${expected}`, 'result: [pending]', '']),
-  '## Summary', '', `total: ${list.length}`, 'passed: 0', 'issues: 0', `pending: ${list.length}`, 'skipped: 0', 'blocked: 0', '',
+  // a row turbo-uat put back to pending for a re-test, class A as it recorded it
+  '### 7. Controller: reword REQ-1 in .planning/REQUIREMENTS.md', 'expected: REQ-1 names the date', 'result: [pending]', 'retest: "gap round 1: was an issue: REQ-1 has no date"', 'source: turbo-uat', 'class: A', '',
+  '## Summary', '', `total: ${list.length + 1}`, 'passed: 0', 'issues: 0', `pending: ${list.length + 1}`, 'skipped: 0', 'blocked: 0', '',
   '## Gaps', '',
 ].join('\n');
 
-// The lane of phase 3 in its slot, with the UAT row recorded as the uat step records it today: turbo-uat searched the
-// lane's own copy of REQUIREMENTS.md, the one main had when the lane started, and found an issue. Row 3 passed.
+// The lane of phase 3 in its slot, stopped at its uat step as the live run stopped: the row recorded by turbo-uat as an
+// issue against the lane's own copy of REQUIREMENTS.md (main's from when the lane started).
 function lane(t) {
   const p = laneProject({ files: { [REQS]: STALE } });
   t.after(() => {
     for (const d of [p.root, path.dirname(path.dirname(p.slot))]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
+  fakeGsdCore(p.slot);
   // the controller's checkout finds the lane's slot where the project's config puts the slots
   p.writeMain('.planning/turbo/config.json', `${JSON.stringify({ max_lanes: 1, lanes: { dir: p.config.lanes.dir } })}\n`);
   p.commitMain('chore: the slots folder');
+  const base = JSON.parse(fs.readFileSync(slotRecordFile(p.slot), 'utf8')).job.base.sha;
   const head = p.inSlot('rev-parse', 'HEAD');
   const ev = [{ file: '.planning/turbo/run/evidence/p3/t.txt', sha256: 'ab'.repeat(32) }];
   const recorded = applyUatResults(uatText(rows), [
-    { test: 1, result: 'issue', class: 'A', harness: 'static', reported: 'REQ-9 is absent from .planning/REQUIREMENTS.md', severity: 'minor', checks: ['git grep REQ-9 in .planning/REQUIREMENTS.md at HEAD'] },
+    { test: 1, result: 'issue', class: 'A', harness: 'static', reported: 'REQ-9 is absent from .planning/REQUIREMENTS.md and REQ-3 is still there', severity: 'minor', checks: ['git grep REQ-9 in .planning/REQUIREMENTS.md at HEAD'] },
     { test: 2, result: 'owner', class: 'D' },
     { test: 3, result: 'pass', class: 'A', harness: 'playwright-script', evidence: ev },
+    { test: 4, result: 'issue', class: 'C', reported: 'the production site lists no REQUIREMENTS.md items', severity: 'major' },
+    { test: 6, result: 'issue', class: 'A', harness: 'static', reported: 'no writeCsv in src/', severity: 'major', checks: ['git grep -n writeCsv HEAD -- src/'] },
   ], { head, phase: '3' });
   p.writeSlot(UAT_REL, recorded);
   p.commitSlot('test(phase-3): UAT');
+  // stopped at its uat step: the build's state and the lane's status
+  writeJsonAtomic(buildStateFile(runDir(p.root), '3'), { phase: '3', step: 'uat', steps: { uat: { state: 'running' } } });
+  writeLaneStatus(p.root, '3', 'failed', { reason: 'verification human_needed after UAT' });
   const lines = [];
   const run = async (root, ...a) => {
     const code = await runPhaseCommand('uat', a, { root, out: (l) => lines.push(l), err: (l) => lines.push(l), deps: { slotGit: p.git, env: ISOLATED } });
@@ -63,118 +77,141 @@ function lane(t) {
   const uat = () => fs.readFileSync(path.join(p.slot, ...UAT_REL.split('/')), 'utf8');
   const row = (n) => parseUat(uat()).tests.find((x) => x.number === n);
   const attest = (...a) => run(p.root, 'attest', '3', ...a);
-  return { p, run, uat, row, attest };
+  return { p, base, run, uat, row, attest };
 }
 
-test('attest: the controller\'s check of main\'s copy passes the row, source controller, with the check as evidence, committed in the lane', async (t) => {
+test('attest: one call states the whole check of a row, the added text and the removed one, each changed since the lane\'s base; the row passes, source controller, committed in the lane through GSD', async (t) => {
   const l = lane(t);
   l.p.writeMain(REQS, DONE);
-  const fix = l.p.commitMain('docs: define REQ-9 and reword REQ-1');
+  const fix = l.p.commitMain('docs: define REQ-9, drop REQ-3');
   const before = l.p.inSlot('rev-parse', 'HEAD');
-  const r = await l.attest('1', '--commit', fix, '--file', REQS, '--grep', 'REQ-9 the export writes a "CSV" file', '--grep', 'REQ-1 the report lists every order by its date');
+  const r = await l.attest('1', '--commit', fix, '--file', REQS, '--grep', ADDED, '--grep-absent', GONE);
   assert.equal(r.code, 0, r.all);
+  assert.match(r.last, new RegExp(`then turbo-run resume 3 --start$`));
   const row = l.row(1);
   assert.deepEqual([row.result, row.fields.source, row.fields.class, row.fields.harness, row.fields.main], ['pass', 'controller', 'A', 'static', fix]);
   assert.equal(row.fields.head, before);
-  assert.match(row.fields.checks, new RegExp(`^git grep -n -I -F -e "REQ-9 the export writes a \\\\"CSV\\\\" file" ${fix} -- \\.planning/REQUIREMENTS\\.md; git grep -n -I -F -e "REQ-1 the report lists every order by its date" ${fix} -- \\.planning/REQUIREMENTS\\.md$`));
   assert.match(row.fields.attested, /^\d{4}-\d\d-\d\dT[\d:.]+Z by the controller \(turbo-run uat attest\)$/);
-  // the evidence: the commit, the file, the patterns, each command and its output with its sha256, when
+  // each pattern, at the commit and at the lane's base
+  const grep = (p, at) => `git grep -n --text -F -e ${JSON.stringify(p)} ${at} -- ${REQS}`;
+  assert.equal(row.fields.checks, [grep(ADDED, fix), grep(ADDED, l.base), grep(GONE, fix), grep(GONE, l.base)].join('; '));
   const m = /evidence:\n {2}- (\S+) sha256:([0-9a-f]{64})/.exec(l.uat());
-  assert.ok(m, l.uat());
   const text = fs.readFileSync(path.join(l.p.root, ...m[1].split('/')), 'utf8');
-  for (const s of [`commit: ${fix}`, `file: ${REQS}`, 'expect: present (fixed strings)', `$ git grep -n -I -F -e "REQ-9 the export writes a \\"CSV\\" file" ${fix} -- ${REQS}`, `${fix}:${REQS}:4:- [ ] REQ-9 the export writes a "CSV" file`, 'output sha256: ']) assert.ok(text.includes(s), `${s}\n---\n${text}`);
-  // its gap is resolved by the controller; nothing else of the file changed
+  for (const s of [`commit: ${fix}`, `base: ${l.base} (the commit of main the lane's job was cut from)`, `file: ${REQS}`, `present: ${JSON.stringify(ADDED)}`, `absent: ${JSON.stringify(GONE)}`, `$ ${grep(ADDED, fix)}`, `${fix}:${REQS}:4:- [ ] ${ADDED}`, `$ ${grep(GONE, l.base)}`, `${l.base}:${REQS}:4:- [ ] ${GONE}`, 'output sha256: ']) assert.ok(text.includes(s), `${s}\n---\n${text}`);
   assert.match(l.uat(), /- gap_id: G-3-1\n(?: {2}.+\n)* {2}status: resolved\n(?: {2}.+\n)* {2}resolved_by: controller\n/);
-  assert.deepEqual(parseUat(l.uat()).tests.map((x) => x.result), ['pass', 'pending', 'pass', 'pending', 'pending']);
-  // committed in the lane, that file alone; the lane's tree is clean
+  // committed in the lane through GSD's commit, that file alone; the lane's tree is clean
   assert.equal(l.p.inSlot('log', '-1', '--format=%s'), `test(phase-3): UAT row 1 attested by the controller: ${REQS} at ${fix.slice(0, 12)} (turbo-run uat attest)`);
   assert.deepEqual(l.p.inSlot('diff', '--name-only', 'HEAD~1', 'HEAD').split('\n'), [UAT_REL]);
   assert.equal(l.p.inSlot('status', '--porcelain', '--untracked-files=no'), '');
-  // nothing of turbo-uat's puts it back: the plan has no item for it, a gap round's re-test leaves it, a record is refused
-  const plan = JSON.parse((await l.run(l.p.slot, 'plan', '3')).last);
-  assert.deepEqual(plan.items.map((i) => i.test).filter((n) => n === 1), []);
+  // a row is attested once; nothing of turbo-uat's puts it back
+  const again = await l.attest('1', '--commit', fix, '--file', REQS, '--grep', ADDED);
+  assert.equal(again.code, 1);
+  assert.match(again.last, /test 1 is pass, not an issue or pending: only those are attested/);
+  assert.deepEqual(JSON.parse((await l.run(l.p.slot, 'plan', '3')).last).items.filter((i) => i.test === 1), []);
   assert.equal(parseUat(retestRows(l.uat(), { round: 2 }).text).tests[0].result, 'pass');
-  const res = path.join(l.p.slot, '.planning', 'turbo', 'run', 'r.json');
-  fs.mkdirSync(path.dirname(res), { recursive: true });
-  fs.writeFileSync(res, JSON.stringify([{ test: 1, result: 'issue', class: 'A', reported: 'x' }]));
-  const rec = await l.run(l.p.slot, 'record', '3', '--results', res);
-  assert.equal(rec.code, 1);
-  assert.match(rec.last, /test 1 already has a result that turbo-uat did not write \(pass\)/);
-  // --regex and --absent
+  // a pending row turbo-uat classified A (put back for a re-test) is attested too
+  const r7 = await l.attest('7', '--commit', fix, '--file', REQS, '--grep', 'REQ-1 the report lists every order by its date');
+  assert.equal(r7.code, 0, r7.all);
+  assert.deepEqual([l.row(7).result, l.row(7).fields.source, l.row(7).fields.class], ['pass', 'controller', 'A']);
+  // --regex
   const l2 = lane(t);
   l2.p.writeMain(REQS, DONE);
   const fix2 = l2.p.commitMain('docs: define REQ-9');
-  // --absent holds for every pattern: one that is there fails it
-  const r2 = await l2.attest('1', '--commit', fix2, '--file', REQS, '--absent', '--grep', 'never moves', '--grep', 'REQ-9');
-  assert.equal(r2.code, 1, r2.all);
-  const r3 = await l2.attest('1', '--commit', fix2, '--file', REQS, '--absent', '--grep', 'never moves', '--grep', 'a tip');
-  assert.equal(r3.code, 0, r3.all);
-  assert.match(l2.row(1).fields.checks, /^git grep -n -I -F -e "never moves" [0-9a-f]{40} -- \.planning\/REQUIREMENTS\.md; git grep/);
-  const l3 = lane(t);
-  l3.p.writeMain(REQS, DONE);
-  const fix3 = l3.p.commitMain('docs: define REQ-9');
-  const r4 = await l3.attest('1', '--commit', fix3, '--file', REQS, '--regex', '--grep', 'REQ-9 .* "CSV"');
-  assert.equal(r4.code, 0, r4.all);
-  assert.match(l3.row(1).fields.checks, /^git grep -n -I -E -e "REQ-9 \.\* \\"CSV\\"" /);
+  const r2 = await l2.attest('1', '--commit', fix2, '--file', REQS, '--regex', '--grep', 'REQ-9 .* "CSV"');
+  assert.equal(r2.code, 0, r2.all);
+  assert.match(l2.row(1).fields.checks, /^git grep -n --text -E -e "REQ-9 \.\* \\"CSV\\"" /);
 });
 
-test('attest: a failing check writes nothing and shows the command; every refusal changes nothing', async (t) => {
+test('attest: a check must show the work; true but empty, broad or never-present patterns are refused, and so is the binary-file trap', async (t) => {
   const l = lane(t);
-  const stale = l.p.inMain('rev-parse', 'HEAD');
+  l.p.writeMain(REQS, DONE);
+  const fix = l.p.commitMain('docs: define REQ-9, drop REQ-3');
+  const untouched = l.uat();
+  const slotHead = l.p.inSlot('rev-parse', 'HEAD');
+  const refused = async (args, re) => {
+    const r = await l.attest('1', '--commit', fix, '--file', REQS, ...args);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.all, re);
+    assert.equal(l.uat(), untouched);
+    assert.equal(l.p.inSlot('rev-parse', 'HEAD'), slotHead);
+  };
+  await refused(['--regex', '--grep', '.*'], /--regex pattern "\.\*" matches an empty line: it says nothing of the file/);
+  await refused(['--regex', '--grep', '^'], /--regex pattern "\^" matches an empty line/);
+  await refused(['--grep', 'R'], new RegExp(`test 1 is not attested: R was already in \\.planning/REQUIREMENTS\\.md at the lane's base ${l.base.slice(0, 12)}: the check does not show the work; nothing was written`));
+  await refused(['--grep', 'REQ-'], /REQ- was already in .* at the lane's base/);
+  await refused(['--grep-absent', 'zz-never-written-zz'], new RegExp(`test 1 is not attested: zz-never-written-zz was not in \\.planning/REQUIREMENTS\\.md at the lane's base ${l.base.slice(0, 12)} either: the check does not show the work`));
+  await refused(['--grep', ADDED, '--grep-absent', 'REQ-1 the report lists every order'], /test 1 is not attested: "REQ-1 the report lists every order" is still in \.planning\/REQUIREMENTS\.md at [0-9a-f]{12}/);
+  await refused(['--grep', 'REQ-10 not written'], /test 1 is not attested: "REQ-10 not written" was not found in \.planning\/REQUIREMENTS\.md at [0-9a-f]{12}/);
+  // the global --absent is gone: each pattern has its own polarity
+  const old = await l.attest('1', '--commit', fix, '--file', REQS, '--absent', '--grep', GONE);
+  assert.equal(old.code, 1);
+  assert.match(old.last, /--absent is gone: give each pattern that must not be there as --grep-absent <pattern>, and each that must be there as --grep <pattern>/);
+  // the commit must be after the lane's base: the base itself shows no work
+  const atBase = await l.attest('1', '--commit', l.base, '--file', REQS, '--grep', ADDED);
+  assert.equal(atBase.code, 1);
+  assert.match(atBase.last, new RegExp(`--commit ${l.base.slice(0, 12)} is not after the commit of main the lane's job was cut from \\(${l.base.slice(0, 12)}\\)`));
+
+  // a file git takes for binary is searched as text: the old wording still there is never read as gone
+  for (const setup of [
+    (x) => x.p.writeMain(REQS, `${DONE.replace('REQ-9', 'REQ-9 kept')}- [ ] ${GONE}\n\u0000\n`),
+    (x) => { x.p.writeMain('.gitattributes', `${REQS} binary\n`); x.p.writeMain(REQS, `${DONE}- [ ] ${GONE}\n`); },
+  ]) {
+    const b = lane(t);
+    setup(b);
+    const c = b.p.commitMain('docs: a file git takes for binary');
+    const r = await b.attest('1', '--commit', c, '--file', REQS, '--grep-absent', GONE);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.last, /is still in \.planning\/REQUIREMENTS\.md at/);
+    assert.equal(b.row(1).result, 'issue');
+  }
+});
+
+test('attest: only a row of main\'s file that turbo-uat classified, only a lane stopped at its uat step; every refusal changes nothing', async (t) => {
+  const l = lane(t);
+  l.p.writeMain(REQS, DONE);
+  const fix = l.p.commitMain('docs: define REQ-9, drop REQ-3');
   const untouched = l.uat();
   const slotHead = l.p.inSlot('rev-parse', 'HEAD');
   const same = () => {
     assert.equal(l.uat(), untouched);
     assert.equal(l.p.inSlot('rev-parse', 'HEAD'), slotHead);
   };
-  // the work is not on main yet: the check fails, the command is shown
-  const miss = await l.attest('1', '--commit', stale, '--file', REQS, '--grep', 'REQ-9');
-  assert.equal(miss.code, 1);
-  assert.match(miss.all, new RegExp(`\\$ git grep -n -I -F -e REQ-9 ${stale} -- \\.planning/REQUIREMENTS\\.md\\n`));
-  assert.match(miss.last, /test 1 is not attested: REQ-9 was not found in \.planning\/REQUIREMENTS\.md at [0-9a-f]{12}; nothing was written/);
-  same();
-  const found = await l.attest('1', '--commit', stale, '--file', REQS, '--absent', '--grep', 'REQ-1');
-  assert.equal(found.code, 1);
-  assert.match(found.last, /test 1 is not attested: REQ-1 was found in \.planning\/REQUIREMENTS\.md at [0-9a-f]{12} \(--absent\); nothing was written/);
-  same();
-  l.p.writeMain(REQS, DONE);
-  const fix = l.p.commitMain('docs: define REQ-9');
   const refused = async (args, re, root = l.p.root) => {
     const r = await l.run(root, 'attest', '3', ...args);
     assert.notEqual(r.code, 0, r.all);
     assert.match(r.all, re);
     same();
   };
-  const ok = ['--commit', fix, '--file', REQS, '--grep', 'REQ-9'];
+  const ok = ['--commit', fix, '--file', REQS, '--grep', ADDED];
   await refused(['1', ...ok], /run turbo-run uat attest from the main checkout, never in a lane's slot/, l.p.slot);
   await refused(['1', '--commit', fix, '--file', 'src/app.js', '--grep', 'x'], /--file must be one of \.planning\/STATE\.md, \.planning\/ROADMAP\.md, \.planning\/REQUIREMENTS\.md/);
   await refused(['1', '--commit', fix, '--file', REQS], /usage: turbo-run uat attest <phase> <row> --commit <sha> --file/);
-  await refused(['1', '--commit', 'nope', '--file', REQS, '--grep', 'REQ-9'], /--commit nope is no commit of this checkout/);
-  // a commit main does not hold: a side branch of the main checkout
+  await refused(['1', '--commit', fix, '--file', REQS, '--grep', 'REQ-9\nREQ-1'], /--grep must be one line/);
+  await refused(['1', '--commit', 'nope', '--file', REQS, '--grep', ADDED], /--commit nope is no commit of this checkout/);
   l.p.inMain('checkout', '-q', '-b', 'side');
   l.p.writeMain(REQS, `${DONE}- [ ] REQ-10 side\n`);
   const side = l.p.commitMain('docs: side');
   l.p.inMain('checkout', '-q', 'main');
   await refused(['1', '--commit', side, '--file', REQS, '--grep', 'REQ-10'], new RegExp(`--commit ${side.slice(0, 12)} is not on the main branch main \\(its head ${fix.slice(0, 12)}\\)`));
+  // the rows
   await refused(['3', ...ok], /test 3 is pass, not an issue or pending: only those are attested/);
-  await refused(['2', '--commit', fix, '--file', REQS, '--grep', 'REQ-9'], /test 2 is a row for the owner \(class D\)/);
+  await refused(['2', ...ok], /test 2 is a row for the owner \(class D\)/);
   await refused(['4', ...ok], /test 4 is a live check \(class C\)/);
-  await refused(['5', ...ok], /test 5 does not name REQUIREMENTS\.md: attest is for a row whose work is in that file/);
+  await refused(['5', ...ok], /test 5 was never classified by turbo-uat: attest only a row turbo-uat recorded, class A or B/);
+  await refused(['6', ...ok], /test 6's issue is not about REQUIREMENTS\.md: what turbo-uat reported \(no writeCsv in src\/\) does not name it; attest is for an issue in that file/);
   await refused(['9', ...ok], /no test 9 in the UAT file/);
-  // git grep -e takes each line of a pattern as one more alternative: «all must hold» would not hold
-  await refused(['1', '--commit', fix, '--file', REQS, '--grep', 'REQ-9\nREQ-1'], /--grep must be one line: git grep reads each line of a pattern as one more alternative/);
-  // no lane slot holds the phase: the main checkout is searched, and the refusal says so
-  const none = await l.run(l.p.root, 'attest', '7', '1', ...ok);
-  assert.equal(none.code, 1);
-  assert.match(none.last, /no directory of phase 7 in .+ \(no lane slot holds an active job of phase 7, so the main checkout was searched\)/);
-  // the lane works, or its build runs: never under it
-  writeLaneStatus(l.p.root, '3', 'running', { reason: 'step uat' });
-  await refused(['1', ...ok], /phase 3's lane is running: attest once it has stopped \(turbo-run status\)/);
-  writeLaneStatus(l.p.root, '3', 'failed', { reason: 'verification human_needed after UAT' });
+  // the lane: stopped at its uat step, nothing else
+  for (const status of ['running', 'paused-context', 'ready', 'done']) {
+    writeLaneStatus(l.p.root, '3', status, { reason: 'x' });
+    await refused(['1', ...ok], new RegExp(`phase 3's lane is ${status}: attest only while it stands stopped at its uat step \\(turbo-run status\\)`));
+  }
+  writeLaneStatus(l.p.root, '3', 'failed', { reason: 'the tests are red' });
+  writeJsonAtomic(buildStateFile(runDir(l.p.root), '3'), { phase: '3', step: 'tests', steps: {} });
+  await refused(['1', ...ok], /phase 3's lane stands stopped at its tests step, not at uat/);
+  writeJsonAtomic(buildStateFile(runDir(l.p.root), '3'), { phase: '3', step: 'uat', steps: { uat: { state: 'running' } } });
   writeJsonAtomic(runnerFile(l.p.root, '3'), { pid: process.pid, token: 'x', startedAt: new Date().toISOString(), beat: new Date().toISOString() });
   await refused(['1', ...ok], /phase 3's build runs \(pid \d+\): attest once it has stopped/);
   fs.rmSync(runnerFile(l.p.root, '3'), { force: true });
-  // the lane's UAT file has edits nobody committed: they are never swept into the controller's commit
   fs.appendFileSync(path.join(l.p.slot, ...UAT_REL.split('/')), '\n');
   const dirty = await l.attest('1', ...ok);
   assert.equal(dirty.code, 1);
@@ -182,19 +219,16 @@ test('attest: a failing check writes nothing and shows the command; every refusa
   assert.equal(l.p.inSlot('rev-parse', 'HEAD'), slotHead);
 });
 
-test('attest in checkout mode: no lane slot, the phase\'s UAT file in the main checkout itself', async (t) => {
+test('attest is for a phase a lane built: with no lane slot holding a job of the phase it refuses, never the main checkout\'s own branch', async (t) => {
   const l = lane(t);
-  l.p.writeMain(UAT_REL, fs.readFileSync(path.join(l.p.slot, ...UAT_REL.split('/')), 'utf8'));
+  l.p.writeMain(UAT_REL, l.uat());
   l.p.writeMain(REQS, DONE);
-  const fix = l.p.commitMain('docs: define REQ-9; the phase in this checkout');
-  // the slot's job ends: the phase runs in the checkout
+  const fix = l.p.commitMain('docs: define REQ-9; the UAT file in the main checkout too');
   const rec = slotRecordFile(l.p.slot);
   fs.writeFileSync(rec, JSON.stringify({ ...JSON.parse(fs.readFileSync(rec, 'utf8')), job: null }));
-  const r = await l.attest('1', '--commit', fix, '--file', REQS, '--grep', 'REQ-9');
-  assert.equal(r.code, 0, r.all);
-  const row = parseUat(fs.readFileSync(path.join(l.p.root, ...UAT_REL.split('/')), 'utf8')).tests[0];
-  assert.deepEqual([row.result, row.fields.source, row.fields.main], ['pass', 'controller', fix]);
-  assert.match(l.p.inMain('log', '-1', '--format=%s'), /^test\(phase-3\): UAT row 1 attested by the controller/);
-  assert.equal(l.p.inMain('status', '--porcelain', '--untracked-files=no'), '');
-  assert.equal(gitIn(l.p.root, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  const r = await l.attest('1', '--commit', fix, '--file', REQS, '--grep', ADDED);
+  assert.equal(r.code, 1);
+  assert.match(r.last, /attest is for a phase a lane built: no lane slot holds a job of phase 3/);
+  assert.equal(parseUat(fs.readFileSync(path.join(l.p.root, ...UAT_REL.split('/')), 'utf8')).tests[0].result, 'issue');
+  assert.equal(l.p.inMain('log', '-1', '--format=%s'), 'docs: define REQ-9; the UAT file in the main checkout too');
 });

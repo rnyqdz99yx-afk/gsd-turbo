@@ -12,6 +12,8 @@ import { runnerFile } from '../lib/build-lane.mjs';
 import { buildStateFile } from '../lib/build-queue.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { runDir, slotRecordFile } from '../lib/paths.mjs';
+import { STEPS, completeStep } from '../lib/phase-progress.mjs';
+import { attestRow } from '../lib/uat-attest.mjs';
 
 // turbo-run uat attest: a UAT row whose work is an edit of a shared planning file (STATE.md, ROADMAP.md,
 // REQUIREMENTS.md: main's copy wins when a lane takes in main, so no lane role can do it) is the controller's. Once the
@@ -201,10 +203,13 @@ test('attest: only a row of main\'s file that turbo-uat classified, only a lane 
   await refused(['6', ...ok], /test 6's issue is not about REQUIREMENTS\.md: what turbo-uat reported \(no writeCsv in src\/\) does not name it; attest is for an issue in that file/);
   await refused(['9', ...ok], /no test 9 in the UAT file/);
   // the lane: stopped at its uat step, nothing else
-  for (const status of ['running', 'paused-context', 'ready', 'done']) {
+  // a lane waiting for the owner is no stop: an answer wakes its session
+  for (const status of ['running', 'paused-context', 'ready', 'done', 'needs-owner']) {
     writeLaneStatus(l.p.root, '3', status, { reason: 'x' });
     await refused(['1', ...ok], new RegExp(`phase 3's lane is ${status}: attest only while it stands stopped at its uat step \\(turbo-run status\\)`));
   }
+  fs.rmSync(path.join(runDir(l.p.root), 'p3.json'), { force: true });
+  await refused(['1', ...ok], /phase 3's lane is without a recorded stop: attest only while it stands stopped at its uat step/);
   writeLaneStatus(l.p.root, '3', 'failed', { reason: 'the tests are red' });
   writeJsonAtomic(buildStateFile(runDir(l.p.root), '3'), { phase: '3', step: 'tests', steps: {} });
   await refused(['1', ...ok], /phase 3's lane stands stopped at its tests step, not at uat/);
@@ -217,6 +222,37 @@ test('attest: only a row of main\'s file that turbo-uat classified, only a lane 
   assert.equal(dirty.code, 1);
   assert.match(dirty.last, /the UAT file .*03-UAT\.md has changes nobody committed in .*: commit or discard them first; nothing was written/);
   assert.equal(l.p.inSlot('rev-parse', 'HEAD'), slotHead);
+});
+
+test('attest: a lean lane that failed at its uat step is attested too; a commit GSD\'s policy skips leaves the row written, a commit that fails leaves nothing', async (t) => {
+  // the lean path: no build state, the lane's next step uat
+  const l = lane(t);
+  fs.rmSync(buildStateFile(runDir(l.p.root), '3'), { force: true });
+  for (const s of STEPS.slice(0, STEPS.indexOf('uat'))) completeStep(l.p.root, '3', s);
+  l.p.writeMain(REQS, DONE);
+  const fix = l.p.commitMain('docs: define REQ-9, drop REQ-3');
+  const r = await l.attest('1', '--commit', fix, '--file', REQS, '--grep', ADDED, '--grep-absent', GONE);
+  assert.equal(r.code, 0, r.all);
+  assert.equal(l.row(1).fields.source, 'controller');
+  // GSD's commit, its answer as gsd-tools gives it: skipped by its commit_docs policy, or failing
+  const m = lane(t);
+  m.p.writeMain(REQS, DONE);
+  const fix2 = m.p.commitMain('docs: define REQ-9, drop REQ-3');
+  const head = m.p.inSlot('rev-parse', 'HEAD');
+  const args = { root: m.p.root, phase: '3', test: '1', commit: fix2, file: REQS, present: [ADDED], absent: [GONE], git: m.p.git };
+  const skipped = attestRow({ ...args, gsd: () => ({ committed: false, skipped: true, reason: 'skipped_commit_docs_false' }) });
+  assert.deepEqual([skipped.committed, skipped.skipped], [null, 'skipped_commit_docs_false']);
+  assert.equal(m.row(1).result, 'pass');
+  assert.equal(m.p.inSlot('rev-parse', 'HEAD'), head);
+  const n = lane(t);
+  n.p.writeMain(REQS, DONE);
+  const fix3 = n.p.commitMain('docs: define REQ-9, drop REQ-3');
+  const before = n.uat();
+  const evDir = path.join(runDir(n.p.root), 'evidence', 'p3');
+  const had = fs.existsSync(evDir) ? fs.readdirSync(evDir) : [];
+  assert.throws(() => attestRow({ ...args, root: n.p.root, commit: fix3, git: n.p.git, gsd: () => { throw new Error('gsd-tools commit failed: a hook refused it'); } }), /a hook refused it/);
+  assert.equal(n.uat(), before);
+  assert.deepEqual(fs.existsSync(evDir) ? fs.readdirSync(evDir) : [], had);
 });
 
 test('attest is for a phase a lane built: with no lane slot holding a job of the phase it refuses, never the main checkout\'s own branch', async (t) => {

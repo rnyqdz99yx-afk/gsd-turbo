@@ -41,8 +41,10 @@ const uatText = (list) => [
   '## Tests', '',
   ...list.flatMap(([n, name, expected]) => [`### ${n}. ${name}`, `expected: ${expected}`, 'result: [pending]', '']),
   // a row turbo-uat put back to pending for a re-test, class A as it recorded it
-  '### 7. Controller: reword REQ-1 in .planning/REQUIREMENTS.md', 'expected: REQ-1 names the date', 'result: [pending]', 'retest: "gap round 1: was an issue: REQ-1 has no date"', 'source: turbo-uat', 'class: A', '',
-  '## Summary', '', `total: ${list.length + 1}`, 'passed: 0', 'issues: 0', `pending: ${list.length + 1}`, 'skipped: 0', 'blocked: 0', '',
+  '### 7. Controller: reword REQ-1 in .planning/REQUIREMENTS.md', 'expected: REQ-1 names the date', 'result: [pending]', 'retest: "gap round 1: was an issue: REQ-1 in .planning/REQUIREMENTS.md has no date"', 'source: turbo-uat', 'class: A', '',
+  // a lane-code issue put back to pending after a gap round, on a row that cites the file
+  '### 8. The export writes a CSV file (REQ-9 in .planning/REQUIREMENTS.md)', 'expected: a CSV file is written', 'result: [pending]', 'retest: "gap round 1: was an issue: no writeCsv in src/"', 'source: turbo-uat', 'class: A', '',
+  '## Summary', '', `total: ${list.length + 2}`, 'passed: 0', 'issues: 0', `pending: ${list.length + 2}`, 'skipped: 0', 'blocked: 0', '',
   '## Gaps', '',
 ].join('\n');
 
@@ -202,6 +204,8 @@ test('attest: only a row of main\'s file that turbo-uat classified, only a lane 
   await refused(['4', ...ok], /test 4 is a live check \(class C\)/);
   await refused(['5', ...ok], /test 5 was never classified by turbo-uat: attest only a row turbo-uat recorded, class A or B/);
   await refused(['6', ...ok], /test 6's issue is not about REQUIREMENTS\.md: what turbo-uat reported \(no writeCsv in src\/\) does not name it; attest is for an issue in that file/);
+  // review of round 2 (G-5): a pending row with a retest line is judged by the issue it records
+  await refused(['8', ...ok], /test 8's recorded issue is not about REQUIREMENTS\.md: its retest line \(gap round 1: was an issue: no writeCsv in src\/\) does not name it; attest is for an issue in that file/);
   await refused(['9', ...ok], /no test 9 in the UAT file/);
   // the lane: stopped at its uat step, nothing else
   // a lane waiting for the owner is no stop: an answer wakes its session

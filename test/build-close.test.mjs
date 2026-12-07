@@ -200,6 +200,28 @@ test('uat at the gap-round limit: an issue asks the owner; Try again is one more
   assert.equal(u.turbo.args().filter((a) => a.join(' ') === 'uat plan 5').length, 1);
 });
 
+// live run 2026-12-07: past the gap rounds, Go on led to «verification human_needed after UAT» and nothing more; the
+// open row was the controller's (an edit of REQUIREMENTS.md). The stop names the open rows and the controller's way.
+test('uat: a stop past the gap rounds names the open UAT rows and, for an issue, the controller\'s attest', async (t) => {
+  const u = await closeRig(t, {
+    setup: (x) => {
+      x.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/05-01.js'], reqs: ['DEMO-01', 'DEMO-02'] }));
+      x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+      x.write(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
+      x.write(`${REL}/05-UAT.md`, uatFile([[1, 'Controller: add REQ-9 to .planning/REQUIREMENTS.md', 'issue'], [2, 'the greeting shows', 'pass']]));
+      x.commit('docs: plan, v and uat');
+    },
+    turbo: { 'uat plan': json({ items: [] }), 'uat owner-request': json({ needsOwner: false, sign: [] }) },
+  });
+  u.ctx.state.gapRounds = 1;
+  u.ctx.save();
+  answerNext(t, u.root, '5', 2);
+  await assert.rejects(runStep(u.ctx, 'uat'), (e) => {
+    assert.equal(e.message, 'verification human_needed after UAT: UAT rows still open: 1 (issue). A row whose work is an edit of .planning/STATE.md, .planning/ROADMAP.md or .planning/REQUIREMENTS.md is the controller\'s: do it on the main branch, then turbo-run uat attest 5 <row> --commit <sha> --file <file> --grep <pattern> from the main checkout, then turbo-run resume 5');
+    return true;
+  });
+});
+
 // #5 (a milestone adopted while a phase was verifying): plain GSD planned and executed gap plans for UAT issues but never
 // re-tested them; the build started a new slice round for issues already worked on. They are re-tested first, once.
 test('uat: issue rows older than gap plans executed before this build are re-tested, not sliced again; once (#5)', async (t) => {

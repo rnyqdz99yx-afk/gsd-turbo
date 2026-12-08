@@ -4,10 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { createGit, scanRange, scanFingerprint, allowFile, readAllowed, requestPush, requestFile, recordFile, pushTick, describeRecord } from '../lib/push.mjs';
+import { createGit, scanRange, scanFingerprint, allowFile, allowRefusal, readAllowed, requestPush, requestFile, recordFile, pushTick, describeRecord } from '../lib/push.mjs';
 import { DEFAULTS, pushSettings } from '../lib/config.mjs';
 import { readJson, writeJsonAtomic } from '../lib/fsx.mjs';
 import { readInbox, inboxFile } from '../lib/inbox.mjs';
+import { readQuestions } from '../lib/questions.mjs';
+import { openQuestions } from '../lib/view.mjs';
+import { AnswerRefused, answerQuestion, deliveries } from '../lib/answers.mjs';
+import { autoChoice } from '../lib/auto-answer.mjs';
+import { runPhaseCommand } from '../lib/cli-phase.mjs';
 
 // built at run time: no token-shaped literal in this file
 const GH = `ghp_${'a1B2'.repeat(9)}`;
@@ -1066,7 +1071,10 @@ test('scanRange skips a line whose fingerprint is allowed, keeps any other hit i
   const mine = scanFingerprint('docs/a.md', CRED, PROSE);
   const conf = scanFingerprint('src/conf.mjs', 'github token', `export const t = '${GH}';`);
   assert.match(mine, /^[0-9a-f]{16}$/);
-  assert.deepEqual([...fps.keys()].sort(), [mine, conf].sort(), 'a forbidden name has none');
+  // #43: a forbidden name has one per version of the file (its blob), no line
+  const log = scanFingerprint('logs/run.log', 'forbidden name *.log', r.sh('rev-parse', `${sha}:logs/run.log`));
+  assert.deepEqual([...fps.keys()].sort(), [mine, conf, log].sort());
+  assert.equal(fps.get(log).line, undefined);
   assert.deepEqual(fps.get(mine), { commit: c1, file: 'docs/a.md', line: 2, kind: CRED });
   assert.deepEqual(fps.get(conf), { commit: sha, file: 'src/conf.mjs', line: 1, kind: 'github token' });
   assert.ok(!JSON.stringify([...fps]).includes(GH), 'never the value');
@@ -1121,7 +1129,7 @@ test('the owner clears a reviewed false alarm: the refused record names the refu
   assert.equal(r.remoteHead(), sha);
   assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
   assert.deepEqual(notes.slice(1), [{ key: 'pushAllowed', vars: { phase: '3', count: 1 } }]);
-  assert.ok(logs.some((l) => /^push p3: the allow file changed: 1 line of the last refusal allowed/.test(l)), logs.join('\n'));
+  assert.ok(logs.some((l) => /^push p3: the allow file changed: 1 finding of the last refusal allowed/.test(l)), logs.join('\n'));
 });
 
 test('a refusal with the same files and kinds but other lines is a new refusal: notified again with a new id', async () => {
@@ -1146,4 +1154,313 @@ test('a refusal with the same files and kinds but other lines is a new refusal: 
   assert.notEqual(second.refusal, first.refusal);
   assert.equal(second.allowable.length, 2);
   assert.deepEqual(notes.map((n) => [n.key, n.vars.refusal]), [['pushRefused', first.refusal], ['pushRefused', second.refusal]]);
+});
+
+// #43: a project that tracks evidence logs on purpose had a push refused for their names, and push-allow could allow
+// only lines. A forbidden-name hit is bound like a line: the path, the rule and the content (each version's blob).
+const LOG = 'forbidden name *.log';
+const blobOf = (r, rev, file) => r.sh('rev-parse', `${rev}:${file}`);
+
+test('#43: scanRange gives a forbidden-name hit a fingerprint per version it pushes; an allowed version is no finding, a changed one is refused again', () => {
+  const r = pushRepo();
+  const base = r.sh('rev-parse', 'HEAD');
+  const c1 = r.commit('evidence/m1.sql.log', 'applied 1\n');
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, base, c1, { fingerprints: fps }), [{ file: 'evidence/m1.sql.log', kind: LOG }]);
+  const fp1 = scanFingerprint('evidence/m1.sql.log', LOG, blobOf(r, c1, 'evidence/m1.sql.log'));
+  assert.deepEqual([...fps], [[fp1, { commit: c1, file: 'evidence/m1.sql.log', kind: LOG }]], 'the commit that adds that version; no line');
+  assert.deepEqual(scanRange(r.git, base, c1, { allowed: new Set([fp1]) }), []);
+  // the same path with other content is another version: the allow of the first covers nothing of it
+  const c2 = r.commit('evidence/m1.sql.log', 'applied 1\napplied 2\n');
+  const fps2 = new Map();
+  assert.deepEqual(scanRange(r.git, c1, c2, { allowed: new Set([fp1]), fingerprints: fps2 }), [{ file: 'evidence/m1.sql.log', kind: LOG }]);
+  assert.deepEqual([...fps2.keys()], [scanFingerprint('evidence/m1.sql.log', LOG, blobOf(r, c2, 'evidence/m1.sql.log'))]);
+  // a range that pushes both versions is refused while either is not allowed
+  assert.deepEqual(scanRange(r.git, base, c2, { allowed: new Set([fp1]) }), [{ file: 'evidence/m1.sql.log', kind: LOG }]);
+  assert.deepEqual(scanRange(r.git, base, c2, { allowed: new Set([fp1, ...fps2.keys()]) }), []);
+});
+
+test('#43: the owner allows the forbidden names of one refusal: the same request is pushed at the next check; that allow covers no other range', async () => {
+  const r = pushRepo();
+  const { ctx, notes } = supervisorCtx(r);
+  const before = r.remoteHead();
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  const sha = r.commit('evidence/m2.sql.log', 'applied 2\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.equal(rec.outcome, 'refused');
+  assert.equal(r.remoteHead(), before);
+  const fps = ['evidence/m1.sql.log', 'evidence/m2.sql.log'].map((f) => scanFingerprint(f, LOG, blobOf(r, sha, f)));
+  assert.deepEqual(rec.allowable, [...fps].sort());
+  assert.deepEqual(rec.lines.map((l) => [l.file, l.kind, l.line]).sort(), [['evidence/m1.sql.log', LOG, undefined], ['evidence/m2.sql.log', LOG, undefined]]);
+  assert.match(rec.refusal, /^[0-9a-f]{8}$/);
+  // a refusal of names alone has an id of its own, not the id of an empty list
+  assert.notEqual(rec.refusal, '00000000');
+  assert.equal(allowRefusal(r.root, '3', rec, { now: NOW }).length, 2);
+  await pushTick(ctx, later(1));
+  assert.equal(r.remoteHead(), sha);
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
+  assert.deepEqual(notes.map((n) => n.key), ['pushRefused', 'pushAllowed']);
+  // the next range: a new log and the first one changed; neither is covered by what was allowed
+  r.commit('evidence/m3.sql.log', 'applied 3\n');
+  const sha2 = r.commit('evidence/m1.sql.log', 'applied 1 again\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(2));
+  const second = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([second.outcome, second.findings.map((f) => f.file)], ['refused', ['evidence/m1.sql.log', 'evidence/m3.sql.log']]);
+  assert.notEqual(second.refusal, rec.refusal);
+  assert.equal(r.remoteHead(), sha);
+  // allowing the first refusal again adds nothing for the second one
+  assert.equal(allowRefusal(r.root, '3', rec, { now: NOW }).length, 0);
+  await pushTick(ctx, later(3));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused');
+  assert.notEqual(r.remoteHead(), sha2);
+});
+
+// #43, B: push.allow_names, the project's standing allow for evidence it keeps under a forbidden name. The owner puts it
+// on the remote branch (here: a commit pushed by hand); turbo reads it from there.
+const TURBO_CONFIG = '.planning/turbo/config.json';
+const config = (allowNames) => `${JSON.stringify({ push: { mode: 'after-phase', allow_names: allowNames } }, null, 2)}\n`;
+function ownerConfig(r, allowNames) {
+  r.commit(TURBO_CONFIG, typeof allowNames === 'string' ? allowNames : config(allowNames));
+  r.sh('push', '-q', 'origin', 'main');
+}
+const files = (rec) => (rec.findings || []).map((f) => `${f.file} (${f.kind})`);
+
+test('#43: push.allow_names on the remote branch lets the evidence names it matches go; such a file is still refused for a secret line', async () => {
+  const r = pushRepo();
+  ownerConfig(r, ['**/*.sql.log']);
+  const { ctx } = supervisorCtx(r);
+  const clean = r.commit('evidence/m1.sql.log', 'applied 1\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
+  assert.equal(r.remoteHead(), clean);
+  // a log the mask names, with a secret-shaped line in it: refused for the line, not for the name
+  r.commit('evidence/m2.sql.log', `connect with ${GH}\n`);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(1));
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.outcome, files(rec)], ['refused', ['evidence/m2.sql.log (github token)']]);
+  assert.equal(r.remoteHead(), clean);
+  // a log the mask does not name is still refused by its name
+  const other = pushRepo();
+  ownerConfig(other, ['**/*.sql.log']);
+  const o = supervisorCtx(other);
+  other.commit('logs/run.log', 'started\n');
+  ask(other, o.ctx.config.push);
+  await pushTick(o.ctx, NOW);
+  assert.deepEqual(files(readJson(recordFile(other.root, '3'))), ['logs/run.log (forbidden name *.log)']);
+});
+
+test('#43: a lane\'s own config commit grants nothing: the masks come from the remote branch before the range, and one that is no list of masks gives none', async () => {
+  const r = pushRepo();
+  const { ctx, logs } = supervisorCtx(r);
+  // the range itself adds the key, then a log it would match
+  r.commit(TURBO_CONFIG, config(['**/*.sql.log']));
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.equal(rec.outcome, 'refused');
+  assert.ok(files(rec).includes('evidence/m1.sql.log (forbidden name *.log)'), files(rec).join(', '));
+  // the checkout's own config has no say either
+  assert.equal(fs.readFileSync(path.join(r.root, TURBO_CONFIG), 'utf8'), config(['**/*.sql.log']));
+  // a value on the remote that is not a list of masks: no masks, said in the log
+  const bad = pushRepo();
+  ownerConfig(bad, JSON.stringify({ push: { allow_names: '**/*.sql.log' } }));
+  const b = supervisorCtx(bad);
+  bad.commit('evidence/m1.sql.log', 'applied 1\n');
+  ask(bad, b.ctx.config.push);
+  await pushTick(b.ctx, NOW);
+  assert.deepEqual(files(readJson(recordFile(bad.root, '3'))), ['evidence/m1.sql.log (forbidden name *.log)']);
+  assert.ok(b.logs.some((l) => /^push p3: push\.allow_names on the remote branch is not used: invalid turbo config push\.allow_names: /.test(l)), b.logs.join('\n'));
+  assert.ok(!logs.some((l) => /allow_names/.test(l)), 'no key on the remote: nothing to say');
+});
+
+test('#43: a mask never relaxes a name that is a secret by itself, and the refusal says so', async () => {
+  const r = pushRepo();
+  ownerConfig(r, ['**/*.log', '**/.env*', '**/*.pem']);
+  const { ctx, notes } = supervisorCtx(r);
+  r.commit('.env.log', 'X=1\n');
+  r.commit('certs/site.pem', 'cert\n');
+  r.commit('logs/run.log', 'started\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.equal(rec.outcome, 'refused');
+  const never = (mask) => `push.allow_names ${mask} never allows a name that is a secret by itself`;
+  assert.deepEqual(rec.findings, [
+    { file: '.env.log', kind: 'forbidden name .env*', note: never('**/*.log') },
+    { file: 'certs/site.pem', kind: 'forbidden name *.pem', note: never('**/*.pem') },
+  ]);
+  assert.match(notes[0].vars.findings, /\.env\.log \(forbidden name \.env\*; push\.allow_names \*\*\/\*\.log never allows a name that is a secret by itself\)/);
+  // the owner may still allow them after a review, by the refusal's id
+  assert.deepEqual(rec.lines.map((l) => l.file).sort(), ['.env.log', 'certs/site.pem']);
+});
+
+// #43: the masks come from the remote branch, so without this a lane could get one there in two steps: a clean push that
+// adds the key, then the logs in the next one. A range that adds a mask is refused until the owner allows it.
+test('#43: a range that adds a mask to push.allow_names is refused until the owner allows it, so a clean push cannot hand the next one a mask', async () => {
+  const r = pushRepo();
+  const { ctx } = supervisorCtx(r);
+  const before = r.remoteHead();
+  const sha = r.commit(TURBO_CONFIG, config(['**/*.sql.log']));
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.outcome, rec.findings], ['refused', [{ file: TURBO_CONFIG, kind: 'push.allow_names widened', note: 'adds **/*.sql.log' }]]);
+  assert.equal(r.remoteHead(), before);
+  // bound to the masks it adds and to the remote branch it adds them to
+  const fp = scanFingerprint(TURBO_CONFIG, 'push.allow_names widened', `${before}\n**/*.sql.log`);
+  assert.deepEqual(rec.lines, [{ fp, commit: sha, file: TURBO_CONFIG, kind: 'push.allow_names widened' }]);
+  // the owner checked the new mask and allows it: pushed, and from then on it counts
+  allowRefusal(r.root, '3', rec, { now: NOW });
+  await pushTick(ctx, later(1));
+  assert.equal(r.remoteHead(), sha);
+  const log = r.commit('evidence/m1.sql.log', 'applied 1\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(2));
+  assert.equal(r.remoteHead(), log);
+  // a range that drops or keeps masks gains nothing: no finding
+  r.commit(TURBO_CONFIG, config([]));
+  const dropped = r.commit('src/a.mjs', 'export const a = 1;\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(3));
+  assert.equal(r.remoteHead(), dropped);
+  // the same mask added again after the owner dropped it is a new finding: the earlier allow covered that one push
+  r.commit(TURBO_CONFIG, config(['**/*.sql.log']));
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(4));
+  assert.deepEqual(readJson(recordFile(r.root, '3')).findings, [{ file: TURBO_CONFIG, kind: 'push.allow_names widened', note: 'adds **/*.sql.log' }]);
+  assert.equal(r.remoteHead(), dropped);
+});
+
+// #43, C: a refused push held the phase's slot with nothing but a log line and a notification; the owner now gets one
+// card per refusal, which status and the brief list like any other, and whose allow option performs the allow.
+const NO_COMMIT = () => ({ committed: true });
+const openCards = (r) => readQuestions(r.root, '3').filter((q) => q.state === 'open');
+async function refusedWithCard(lang = 'en') {
+  const r = pushRepo();
+  const s = supervisorCtx(r);
+  s.ctx.config.lang = lang;
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  r.commit('evidence/m2.sql.log', 'applied 2\n');
+  r.commit('docs/a.md', `${PROSE}\n`);
+  s.sha = r.commit('src/conf.mjs', `export const t = '${GH}';\n`);
+  ask(r, s.ctx.config.push);
+  await pushTick(s.ctx, NOW);
+  return { r, ...s, rec: readJson(recordFile(r.root, '3')) };
+}
+
+test('#43: a refused push raises one card for the owner: the hits in its details, never a value; status and the brief list it; never answered automatically', async () => {
+  const { r, ctx, rec } = await refusedWithCard();
+  assert.equal(rec.outcome, 'refused');
+  const cards = openCards(r);
+  assert.equal(cards.length, 1);
+  const q = cards[0];
+  assert.equal(rec.card, q.id);
+  assert.deepEqual([q.phase, q.kind, q.held, q.autoOk, q.allowOther, q.push], ['3', 'decision', true, false, false, { refusal: rec.refusal }]);
+  // the allow option first and recommended, then the hand push
+  assert.deepEqual(q.options.map((o) => [o.recommended, o.allow === true]), [[true, true], [false, false]]);
+  const details = q.details.join('\n');
+  for (const want of [rec.refusal, 'evidence/m1.sql.log', 'evidence/m2.sql.log', 'forbidden name *.log', 'docs/a.md:1', 'credential assignment', 'src/conf.mjs:1', 'github token', `turbo-run push-allow 3 ${rec.refusal}`, 'git push origin main']) {
+    assert.ok(details.includes(want), `${want} in ${details}`);
+  }
+  assert.ok(!JSON.stringify(readQuestions(r.root, '3')).includes(GH), 'never the value');
+  assert.ok(!JSON.stringify(readQuestions(r.root, '3')).includes('rotate-monthly'), 'never the text of a line');
+  // status (the count) and the brief (the list) read the open cards
+  assert.deepEqual(openQuestions(r.root).map((x) => [x.id, x.phase]), [[q.id, '3']]);
+  // turbo's auto-answer never takes it, however long it waits
+  assert.ok(autoChoice(q, [], 'en').skip, JSON.stringify(autoChoice(q, [], 'en')));
+  // the same refusal at the next wave keeps its card
+  r.commit('src/ok.mjs', 'export const ok = 1;\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(1));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).card, openCards(r).map((x) => x.id)], [q.id, [q.id]]);
+  // in Russian too, in the owner's words, with the same technical details
+  const ru = await refusedWithCard('ru');
+  const card = openCards(ru.r)[0];
+  assert.match(card.question, /[А-Яа-яЁё]/);
+  assert.ok(card.details.join('\n').includes(`turbo-run push-allow 3 ${ru.rec.refusal}`));
+});
+
+test('#43: answering the card with its allow option allows exactly that refusal, and the push goes through at the next check; the card never reaches a lane', async () => {
+  const { r, ctx, rec, sha } = await refusedWithCard();
+  const id = rec.card;
+  const res = answerQuestion({ root: r.root, phase: '3', id, option: 1, by: 'telegram', now: later(1), commit: NO_COMMIT });
+  assert.equal(res.status, 'recorded');
+  assert.deepEqual([...readAllowed(r.root).allowed].sort(), [...rec.allowable].sort());
+  // acted on at the answer: closed, so no lane is ever handed it as its own answer
+  assert.equal(readQuestions(r.root, '3').find((q) => q.id === id).state, 'delivered');
+  assert.deepEqual(deliveries(r.root, '3'), []);
+  await pushTick(ctx, later(2));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, r.remoteHead()], ['pushed', sha]);
+  assert.deepEqual(openCards(r), []);
+});
+
+test('#43: the card\'s allow is never taken by turbo, a standing rule or the assistant, and an answer about another refusal allows nothing', async () => {
+  const { r, ctx, rec } = await refusedWithCard();
+  const id = rec.card;
+  for (const by of ['auto', 'standing-rule', 'agent']) {
+    assert.throws(() => answerQuestion({ root: r.root, phase: '3', id, option: 1, by, commit: NO_COMMIT }), AnswerRefused, by);
+  }
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+  assert.equal(openCards(r)[0].id, id, 'still open');
+  // the record now names another refusal (a later scan replaced it): the card's allow is refused, nothing recorded
+  writeJsonAtomic(recordFile(r.root, '3'), { ...rec, refusal: 'feed0000' });
+  assert.throws(() => answerQuestion({ root: r.root, phase: '3', id, option: 1, by: 'session', commit: NO_COMMIT }), (e) => e instanceof AnswerRefused && /refused push/.test(e.message));
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+  writeJsonAtomic(recordFile(r.root, '3'), rec);
+  // a new refusal (the next wave adds a log) replaces the card: the old one is gone, a new one names the new refusal
+  r.commit('evidence/m3.sql.log', 'applied 3\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(1));
+  const next = readJson(recordFile(r.root, '3'));
+  assert.notEqual(next.refusal, rec.refusal);
+  assert.deepEqual(openCards(r).map((q) => [q.id, q.push.refusal]), [[next.card, next.refusal]]);
+  assert.notEqual(next.card, id);
+  assert.throws(() => answerQuestion({ root: r.root, phase: '3', id, option: 1, by: 'session', commit: NO_COMMIT }), AnswerRefused);
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+  // the assistant may say the owner pushes by hand: recorded, nothing allowed
+  assert.equal(answerQuestion({ root: r.root, phase: '3', id: next.card, option: 2, by: 'agent', commit: NO_COMMIT }).status, 'recorded');
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+});
+
+test('#43: a refusal with nothing to allow (a Git LFS pointer) asks the owner to push by hand, with no allow option', async () => {
+  const r = pushRepo();
+  const { ctx } = supervisorCtx(r);
+  r.commit('art/big.psd', `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 12\n`);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  const [q] = openCards(r);
+  assert.deepEqual([rec.allowable, q.id, q.kind, q.push, q.options.some((o) => o.allow)], [[], rec.card, 'human-action', { refusal: rec.refusal }, false]);
+  assert.match(q.question, /push the branch by hand/);
+  assert.deepEqual(q.details.slice(0, 3), [`refusal ${rec.refusal}: commit ${rec.sha.slice(0, 7)} to origin/main`, 'push by hand: git push origin main', 'by hand only: art/big.psd (lfs-content-not-scanned)']);
+  // its answer allows nothing and closes it
+  assert.equal(answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by: 'session', commit: NO_COMMIT }).status, 'recorded');
+  assert.deepEqual([readAllowed(r.root).allowed.size, openCards(r)], [0, []]);
+});
+
+test('#43: the card closes when the refused range is pushed by hand, and a lane\'s own session cannot answer it', async () => {
+  const { r, ctx, rec } = await refusedWithCard();
+  const home = process.env.CLAUDE_CONFIG_DIR;
+  const JOB = 'c0ffee43';
+  fs.mkdirSync(path.join(home, 'jobs', JOB), { recursive: true });
+  writeJsonAtomic(path.join(r.root, '.planning', 'turbo', 'run', 'supervisor.json'), { lane: { phase: '3', sessionId: JOB } });
+  const answer = async (env) => {
+    const lines = [];
+    const code = await runPhaseCommand('answer', ['3', rec.card, '--option', '1', '--by', 'session'], { root: r.root, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { env: { CLAUDE_CONFIG_DIR: home, TURBO_LANE: '', ...env }, supervisorAlive: () => false, commit: NO_COMMIT } });
+    return { code, text: lines.join('\n') };
+  };
+  const lane = await answer({ CLAUDE_CODE_SESSION_ID: `${JOB}-1111-4111-8111-111111111111` });
+  assert.equal(lane.code, 1);
+  assert.match(lane.text, /^refused: this is the session of the lane of phase 3: a card that allows a refused push is the owner's to answer/);
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+  // the owner pushes the range by hand: the next check sees it, and the card is gone
+  r.sh('push', '-q', 'origin', 'main');
+  await pushTick(ctx, later(1));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, openCards(r)], ['pushed', []]);
 });

@@ -475,6 +475,27 @@ test('issue #50 (b), X1: a git failure while looking for the resolver\'s merge s
   assert.equal(readJson(integrateFile(p.slot, '3'), null).state, 'lost');
 });
 
+// The review of f05243c, X3: integrate failed after git merge but before it recorded the conflicts (here main's
+// STATE.md could not be written: a file another program holds), so the record stayed at merging with no conflicted
+// list. The lane resolved with main's side, and the next integrate had no file to check: merged, the loss committed.
+test('issue #50 (b), X3: a failure after git merge leaves the conflicted files recorded, so the resolution is still checked', () => {
+  const p = laneProject();
+  finishPhase(p, { code: { 'src/app.js': 'export const app = 3;\nexport const laneOnly = true;\n' } });
+  p.writeMain('src/app.js', 'export const app = 2;\n');
+  p.commitMain('feat: app 2');
+  const busy = (dir, args, opts) => {
+    if (args[0] === 'checkout' && args.includes('.planning/STATE.md')) throw new Error(`git checkout in ${dir} failed: error: unable to unlink '.planning/STATE.md': Device or resource busy`);
+    return p.git(dir, args, opts);
+  };
+  assert.throws(() => integrateMain(p.slot, '3', { git: busy }), /Device or resource busy/);
+  assert.equal(merging(p.slot), true, 'the merge is in progress');
+  assert.deepEqual(readJson(integrateFile(p.slot, '3'), null).conflicted, ['src/app.js']);
+  p.writeSlot('src/app.js', 'export const app = 2;\n');
+  p.inSlot('add', 'src/app.js');
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual([r.state, r.lost?.map((l) => l.file)], ['lost', ['src/app.js']]);
+});
+
 // The search above walks HEAD's first parents only: a record left in conflicts by an earlier job of the phase (the
 // record is never removed) must not take another lane's merge of that base, which reached this branch through main's
 // history, for its round.

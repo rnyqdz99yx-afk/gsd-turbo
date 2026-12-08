@@ -35,6 +35,18 @@ test('msg renders rangeBlocked in en and ru: the range, the waiting phase, the u
   }
 });
 
+// v0.11.14 (live run 2026-12-07): a parked phase read as a dependency loop; its notice names it and the command back
+test('msg renders phasesParked in en and ru: the parked phase and the command that takes it back, no ROADMAP fix', () => {
+  const vars = { phases: '45', undo: 'turbo-run park 45 --undo' };
+  assert.deepEqual(msg('en', 'phasesParked', vars), { title: 'No phase can start: 45 parked', body: 'Phase 45 is parked, and turbo never starts a parked phase; nothing else of this run can start. To take it back: turbo-run park 45 --undo. The supervisor keeps checking. Status: /turbo-autonomous status' });
+  assert.equal(msg('ru', 'phasesParked', vars).title, 'Ни одна фаза не может начаться: 45 отложена');
+  for (const lang of ['en', 'ru']) {
+    const m = msg(lang, 'phasesParked', vars);
+    assert.ok(m.body.includes('turbo-run park 45 --undo'), lang);
+    assert.doesNotMatch(m.body, /ROADMAP/, lang);
+  }
+});
+
 test('msg renders launchHalted in en and ru, ending with the resume command', () => {
   const vars = { phase: '2', error: 'launch phase 2 failed: claude --bg failed: exit status 1' };
   for (const lang of ['en', 'ru']) {
@@ -58,7 +70,7 @@ test('laneHalted, laneFailed and phaseMissing end with the resume command in en 
 });
 
 test('every message exists in en and ru with the same placeholders', () => {
-  const keys = ['laneNeedsOwner', 'laneBlocked', 'laneHalted', 'laneFailed', 'launchHalted', 'phaseMissing', 'noReadyPhase', 'phaseDone', 'milestoneDone', 'rangeDone', 'supervisorFailing', 'supervisorDown', 'mergeCloseWaits'];
+  const keys = ['laneNeedsOwner', 'laneBlocked', 'laneHalted', 'laneFailed', 'launchHalted', 'phaseMissing', 'noReadyPhase', 'phasesParked', 'phaseDone', 'milestoneDone', 'rangeDone', 'supervisorFailing', 'supervisorDown', 'mergeCloseWaits'];
   const keep = new Proxy({}, { get: (_, k) => `{${String(k)}}` }); // renders each {name} as itself
   const holes = (m) => [...`${m.title}\n${m.body}`.matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort();
   for (const key of keys) {
@@ -294,7 +306,7 @@ test('a session id shows only inside the command that needs it', () => {
 
 test('the Russian notifications hold no English but commands, paths, names and the variables', () => {
   const keep = new Proxy({}, { get: (_, k) => `{${String(k)}}` });
-  const keys = ['laneNeedsOwner', 'laneStalled', 'questionsReady', 'laneDowngraded', 'ownerChecklist', 'laneBlocked', 'laneHalted', 'laneFailed', 'launchHalted', 'phaseMissing', 'workspaceUntrusted', 'noReadyPhase', 'phaseDone', 'milestoneDone', 'rangeDone', 'rangeBlocked', 'supervisorFailing', 'supervisorDown', 'pushDiverged', 'pushRefused', 'pushAllowed', 'pushFailed', 'ciRed', 'ciTimeout', 'ciUnavailable'];
+  const keys = ['laneNeedsOwner', 'laneStalled', 'questionsReady', 'laneDowngraded', 'ownerChecklist', 'laneBlocked', 'laneHalted', 'laneFailed', 'launchHalted', 'phaseMissing', 'workspaceUntrusted', 'noReadyPhase', 'phasesParked', 'phaseDone', 'milestoneDone', 'rangeDone', 'rangeBlocked', 'supervisorFailing', 'supervisorDown', 'pushDiverged', 'pushRefused', 'pushAllowed', 'pushFailed', 'ciRed', 'ciTimeout', 'ciUnavailable'];
   // commands the owner runs, as printed, and the names of tools and files
   const COMMANDS = [/\/turbo-autonomous [a-z]+(?: \{\w+\})?/g, /\/turbo-autonomous --only \{dep\}/g, /--(?:from|to|all)\b/g, /claude attach \{id\}/g, /\{turboRun\} doctor/g, /\{turboRun\} lane-status \{phase\} done/g, /turbo-phase restore, fanout, fix, final-gate и uat/g, /git push \{remote\} \{branch\}/g, /turbo-run push-allow \{phase\}(?: \{refusal\})?/g, /gh run list\{repo\} --commit \{commit\}/g, /\.planning\/turbo\/logs\/supervisor\.log/g, /ROADMAP\.md/g];
   const NAMES = new Set(['CI', 'GSD', 'Claude', 'Code', 'claude', 'turbo', 'turbo-phase', 'doctor', 'gh', 'Telegram']);

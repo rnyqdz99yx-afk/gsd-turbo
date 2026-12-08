@@ -1991,7 +1991,7 @@ test('#43: a forged allow on the card of a refusal holding a token line allows n
 // tick pushed. The scan classes each hit by its own rule and path: a card's allow covers a soft one only.
 test('#43, m1: a card allow of hits a forged record calls soft allows no hard one; the scan reclasses each from its rule, and push-allow at a terminal still allows them', async () => {
   const r = pushRepo();
-  const { ctx } = supervisorCtx(r);
+  const { ctx, notes, logs } = supervisorCtx(r);
   const before = r.remoteHead();
   r.commit('docs/run.md', `see ${GH}\n`);
   r.commit('.env', 'X=1\n');
@@ -2005,16 +2005,23 @@ test('#43, m1: a card allow of hits a forged record calls soft allows no hard on
   const [q] = openCards(r);
   writeQuestions(r.root, '3', readQuestions(r.root, '3').map((x) => (x.id === q.id ? { ...x, kind: 'decision', options: [{ label: 'Allow', description: 'x', recommended: false, signal: 'Allow', defer: false, allow: true }, ...x.options] } : x)));
   assert.equal(answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by: 'pane', commit: NO_COMMIT }).status, 'recorded');
+  notes.length = 0;
+  logs.length = 0;
   await pushTick(ctx, later(1));
   const again = readJson(recordFile(r.root, '3'));
   assert.deepEqual([again.outcome, again.findings, r.remoteHead()], ['refused', rec.findings, before]);
   assert.deepEqual([...readAllowed(r.root).cardOnly].sort(), [...rec.allowable].sort());
+  // m-D of the review of ed971e9: the allow is told by what the scan honoured, here none, so no "allowed" notice
+  assert.ok(logs.includes(`push p3: the allow file changed: 0 findings of the last refusal allowed; scanned ${rec.sha.slice(0, 7)} again`), logs.join('\n'));
+  assert.deepEqual(notes.map((n) => n.key), ['pushRefused']);
   // the owner checks them and allows them at a terminal: that allow covers them
   const lines = [];
   assert.equal(await runPhaseCommand('push-allow', ['3', again.refusal], { root: r.root, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { env: { TURBO_LANE: '' } } }), 0, lines.join('\n'));
   assert.deepEqual(readAllowed(r.root).cardOnly.size, 0);
+  notes.length = 0;
   await pushTick(ctx, later(2));
   assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
+  assert.deepEqual(notes, [{ key: 'pushAllowed', vars: { phase: '3', count: 2 } }]);
 });
 
 // m-A of the review of ed971e9 (exp-r3b): an allow file whose last line has no newline (edited by hand) glued the

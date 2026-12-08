@@ -845,15 +845,27 @@ const heldCases = [
     ['config/e.rb', ['DB_PASSWORD', `ENV.fetch("DB_PASSWORD") { "${lit}" }`]],
     ['src/f.mjs', ['const DB_PASSWORD', `readEnv("DB_PASSWORD", { fallback: "${lit}" });`]],
   ]),
+  // M-B of the review of ed971e9: a token behind a prefix and a dot or a colon, and one right before (
+  heldFiles('M-B, a token after a prefix and a dot or a colon, or before a (', () => {
+    const b62 = (seed, n) => [...createHash('sha512').update(seed).digest()].slice(0, n).map((b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[b % 62]).join('');
+    const sendgrid = ['SG', b62('held sg1', 22), b62('held sg2', 43)].join('.');
+    return [
+      ['app/a.py', ['SENDGRID_API_KEY', sendgrid, '=', '# ']],
+      ['src/b.mjs', ['SENDGRID_API_KEY', sendgrid, '=', 'run("', ' node x.js");']],
+      ['app/c.py', ['MAPBOX_TOKEN', ['sk', `eyJ1Ijoi${b62('held mb1', 40)}`, b62('held mb2', 22)].join('.'), '=', '# ']],
+      ['app/d.py', ['API_TOKEN', `api:${b62('held ap', 32)}`, '=', '# ']],
+      ['app/e.py', ['API_TOKEN', `${createHash('sha256').update('held call').digest('base64url').slice(0, 24)}(staging)`, '=', '# ']],
+    ];
+  }),
 ];
-// one commit of code files, each with one credential line [key, value] joined at run time
+// one commit of code files, each with one credential line [key, value, separator, before, after] joined at run time
 function heldFiles(what, lines) {
   const files = lines(`S3cret-${'x9'.repeat(3)}`);
   return [what, () => {
     const r = pushRepo();
-    for (const [file, [key, value]] of files) {
+    for (const [file, [key, value, sep = ' = ', before = '', after = '']] of files) {
       fs.mkdirSync(path.dirname(path.join(r.root, file)), { recursive: true });
-      fs.writeFileSync(path.join(r.root, file), `${[key, value].join(' = ')}\n`);
+      fs.writeFileSync(path.join(r.root, file), `${before}${[key, value].join(sep)}${after}\n`);
     }
     r.sh('add', '-A');
     r.sh('commit', '-q', '-m', 'code lines');

@@ -127,10 +127,30 @@ test('#44, M1: in a code file a long high-entropy word stays a credential whatev
     assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
     assert.equal(codeCredential(line), true, line);
   }
-  // a long word right before ( is the name of a call, as before
-  const call = kv('token', 'issueOAuth2TokenForUserId(req);');
-  assert.ok(SHARED.test(call));
-  assert.equal(codeCredential(call), false);
+  // a long word right before ( is the name of a call when it is shaped like one, as before
+  for (const call of [kv('token', 'issueOAuth2TokenForUserId(req);'), kv('token', 'createHTTPClientWithRetries(cfg);')]) {
+    assert.ok(SHARED.test(call), call);
+    assert.equal(codeCredential(call), false, call);
+  }
+});
+
+// M-B of the review of ed971e9, the controller's ruling: every run of a token's alphabet in the value is read, not
+// only the first, so a token behind a prefix and a dot or a colon is one; a token right before ( is no call's name
+const b62 = (seed, n) => [...createHash('sha512').update(seed).digest()].slice(0, n).map((b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[b % 62]).join('');
+test('#44, M-B: in a code file a token after a prefix and a dot or a colon, or right before a (, is a credential', () => {
+  const sendgrid = ['SG', b62('sg1', 22), b62('sg2', 43)].join('.');
+  const lines = [
+    `# ${kv('SENDGRID_API_KEY', sendgrid, '=')}`,
+    `run("${kv('SENDGRID_API_KEY', sendgrid, '=')} node x.js");`,
+    `# ${kv('MAPBOX_TOKEN', ['sk', `eyJ1Ijoi${b62('mb1', 40)}`, b62('mb2', 22)].join('.'), '=')}`,
+    `# ${kv('API_TOKEN', `api:${b62('ap', 32)}`, '=')}`,
+    `# ${kv('API_TOKEN', `${TOK}(staging)`, '=')}`,
+  ];
+  for (const line of lines) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(SECRET_RULES.filter(([, re]) => re.test(line)).length, 1, `only the credential rule matches ${line}`);
+    assert.equal(codeCredential(line), true, line);
+  }
 });
 
 // The read of 0.11.14 measured random tokens after a credential key in a code file that were no finding: 59 of 2000

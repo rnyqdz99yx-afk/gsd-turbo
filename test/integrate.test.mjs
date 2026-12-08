@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PHASE_DIR, finishPhase, laneProject } from './helpers/lane-merge.mjs';
-import { IntegrateRefused, SHARED_PLANNING, holdFile, integrateFile, integrateMain, readyRecord } from '../lib/integrate.mjs';
+import { IntegrateRefused, SHARED_PLANNING, droppedLine, holdFile, hunkEntries, integrateFile, integrateMain, missingHunks, readyRecord } from '../lib/integrate.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { readJson } from '../lib/fsx.mjs';
+import { phaseNotes } from '../lib/inbox.mjs';
 
 const read = (dir, rel) => fs.readFileSync(path.join(dir, ...rel.split('/')), 'utf8');
 const merging = (dir) => fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD'));
@@ -154,4 +155,136 @@ test('turbo-run integrate N prints the base and the fix rounds; exit 4 on confli
   assert.equal(lines.at(-1), 'integrate 3: not a slot (lanes.mode checkout or a hand run): nothing to integrate');
   assert.equal(await run(p.root, '3', '--hold'), 1);
   assert.match(lines.at(-1), /^ERR turbo-run integrate: --hold is for a lane in a slot/);
+});
+
+// Issue #50 (another project's run, 0.11.12): main added a status line to backlog entries of ROADMAP.md, the lane
+// rewrote the heading and the status line of others (two of them main never touched). The rule took main's copy and
+// nothing said so; the lane's later steps counted on its edits. The rule stays: what it took is said.
+const ENTRY = (n, name, extra = '') => `### ${n}: ${name}\nStatus: open\n${extra}`;
+const ROADMAP_BASE = `# Roadmap\n\n## Backlog\n\n${ENTRY('999.1', 'Alpha')}\n${ENTRY('999.2', 'Beta')}\n${ENTRY('999.3', 'Gamma')}\n${ENTRY('999.4', 'Delta')}`;
+const laneEntry = (n, name) => `### ${n}: ${name} (done in phase 3)\nStatus: done\n`;
+const roadmapProject = () => {
+  const p = laneProject({ files: { '.planning/ROADMAP.md': ROADMAP_BASE } });
+  p.writeSlot('.planning/ROADMAP.md', ROADMAP_BASE.replace(ENTRY('999.1', 'Alpha'), laneEntry('999.1', 'Alpha')).replace(ENTRY('999.2', 'Beta'), laneEntry('999.2', 'Beta')).replace(ENTRY('999.3', 'Gamma'), laneEntry('999.3', 'Gamma')));
+  finishPhase(p);
+  p.writeMain('.planning/ROADMAP.md', ROADMAP_BASE.replace(ENTRY('999.1', 'Alpha'), ENTRY('999.1', 'Alpha', 'Owner: main\n')).replace(ENTRY('999.2', 'Beta'), ENTRY('999.2', 'Beta', 'Owner: main\n')).replace(ENTRY('999.4', 'Delta'), ENTRY('999.4', 'Delta', 'Owner: main\n')));
+  p.writeMain('src/other.js', 'export const other = 2;\n');
+  p.commitMain('feat: backlog owners');
+  return p;
+};
+const supLog = (p) => fs.readFileSync(path.join(p.root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8');
+
+test('issue #50 (a): main\'s ROADMAP.md is kept by the rule, and what the lane lost is said: the log, a note for its roles, the record, status', () => {
+  const p = roadmapProject();
+  const mainRoadmap = read(p.root, '.planning/ROADMAP.md');
+  const r = integrateMain(p.slot, '3', { git: p.git, now: new Date('2026-12-08T09:00:00Z') });
+  assert.equal(r.state, 'merged');
+  assert.equal(read(p.slot, '.planning/ROADMAP.md'), mainRoadmap, 'the rule is kept: main\'s copy, the lane side dropped');
+  // entries named as main's copy has them, the two main never touched among them; STATE.md by its hunk count
+  assert.deepEqual(r.dropped, [
+    { file: '.planning/STATE.md', hunks: 1 },
+    { file: '.planning/ROADMAP.md', hunks: 3, entries: ['999.1: Alpha', '999.2: Beta', '999.3: Gamma'] },
+  ]);
+  const log = supLog(p);
+  assert.match(log, /^2026-12-08T09:00:00\.000Z phase 3 integrate: took main's ROADMAP\.md at [0-9a-f]{12} \(turbo's rule for the shared planning files\); the lane's edits of it since [0-9a-f]{12} are dropped: 3 entries «999\.1: Alpha», «999\.2: Beta», «999\.3: Gamma»$/m);
+  assert.match(log, /phase 3 integrate: took main's STATE\.md at [0-9a-f]{12} .* are dropped: 1 hunk$/m);
+  const notes = phaseNotes(p.slot, '3');
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].by, 'turbo');
+  assert.match(notes[0].text, /^turbo integrate took the main branch's copy of STATE\.md, ROADMAP\.md \(turbo's rule: .*\)\. This phase's edits of them since the merge base are gone from its branch: STATE\.md: 1 hunk; ROADMAP\.md: 3 entries «999\.1: Alpha», «999\.2: Beta», «999\.3: Gamma»\. Do not count on them in later steps: this phase's results live in its directory \.planning\/phases\/03-demo; /);
+  assert.deepEqual(readJson(integrateFile(p.slot, '3'), null).dropped.map((d) => [d.file, d.hunks]), [['.planning/STATE.md', 1], ['.planning/ROADMAP.md', 3]]);
+  assert.equal(droppedLine(p.root, '3'), "  integrate took main's copy of STATE.md (1 hunk), ROADMAP.md (3 entries «999.1: Alpha», «999.2: Beta», «999.3: Gamma»): the lane's own edits of them are dropped (turbo's rule); the phase's results stay in its directory");
+
+  // the next round: the lane edits ROADMAP.md again, main moves: the record keeps both rounds, one more note
+  p.writeSlot('.planning/ROADMAP.md', mainRoadmap.replace('### 999.4: Delta\n', '### 999.4: Delta (started in phase 3)\n'));
+  p.commitSlot('docs: delta');
+  p.writeMain('src/other.js', 'export const other = 3;\n');
+  p.commitMain('feat: other 3');
+  const again = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual(again.dropped, [{ file: '.planning/ROADMAP.md', hunks: 1, entries: ['999.4: Delta'] }]);
+  const rec = readJson(integrateFile(p.slot, '3'), null);
+  assert.deepEqual(rec.dropped.find((d) => d.file === '.planning/ROADMAP.md').entries, ['999.1: Alpha', '999.2: Beta', '999.3: Gamma', '999.4: Delta']);
+  assert.equal(phaseNotes(p.slot, '3').length, 2);
+  // nothing of the lane's own in the three files: nothing said
+  p.writeMain('src/other.js', 'export const other = 4;\n');
+  p.commitMain('feat: other 4');
+  assert.equal(integrateMain(p.slot, '3', { git: p.git }).dropped, undefined);
+  assert.equal(phaseNotes(p.slot, '3').length, 2);
+});
+
+test('issue #50: the hunk check, the entry names; turbo-run integrate prints what was dropped after its usual lines', async () => {
+  const h = (old, at, del, add) => ({ old, at, del, add });
+  // added lines found together and in order, blank lines and trailing spaces aside; removed lines found again
+  assert.deepEqual(missingHunks([h(1, 1, [], ['a', '', 'b  ']), h(1, 1, [], ['b', 'a']), h(3, 2, ['x'], []), h(4, 3, [''], [''])], 'a\n\nb\nx\n', 'a\nb\n'), [h(1, 1, [], ['b', 'a']), h(3, 2, ['x'], [])]);
+  assert.deepEqual(missingHunks([h(1, 1, [], ['a'])], null, 'a\n'), [h(1, 1, [], ['a'])], 'no file in the result holds nothing');
+  // a heading rewritten (the base's words), a new entry (the lane's), a body line (the heading above it in the base)
+  const base = '# R\n\n### 1: One\nbody\n### 2: Two\nbody\n';
+  assert.deepEqual(hunkEntries([h(3, 3, ['### 1: One'], ['### 1: One ✓']), h(6, 7, [], ['### 3: Three']), h(6, 6, ['body'], ['body 2'])], base, ''), ['1: One', '3: Three', '2: Two']);
+  assert.deepEqual(hunkEntries([h(0, 1, [], ['top'])], base, ''), ['(above the first heading)']);
+
+  const p = roadmapProject();
+  const lines = [];
+  assert.equal(await runPhaseCommand('integrate', ['3'], { root: p.slot, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { slotGit: p.git } }), 0);
+  assert.match(lines[0], /^integrated main at [0-9a-f]{12} \(merged into the phase branch\)$/);
+  assert.deepEqual(lines.slice(3), [
+    "dropped: .planning/STATE.md: 1 hunk (this phase's edits since the merge base; main's copy is kept, by turbo's rule)",
+    "dropped: .planning/ROADMAP.md: 3 entries «999.1: Alpha», «999.2: Beta», «999.3: Gamma» (this phase's edits since the merge base; main's copy is kept, by turbo's rule)",
+  ]);
+});
+
+// Issue #50 (b): a conflict outside the three files goes to a resolver (the integrate role or the lane itself), and the
+// next integrate committed whatever it staged. A resolution that leaves out a hunk the lane changed is no merge.
+const codeConflict = () => {
+  const p = laneProject();
+  finishPhase(p, { code: { 'src/app.js': 'export const app = 3;\nexport const laneOnly = true;\n' } });
+  p.writeMain('src/app.js', 'export const app = 2;\n');
+  p.commitMain('feat: app 2');
+  assert.equal(integrateMain(p.slot, '3', { git: p.git }).state, 'conflicts');
+  return p;
+};
+
+test('issue #50 (b): a resolution that drops the lane\'s hunk is not committed; the same resolution is committed only on keepResolution', () => {
+  const p = codeConflict();
+  const base = p.inMain('rev-parse', 'HEAD');
+  // the resolver took main's side
+  p.writeSlot('src/app.js', 'export const app = 2;\n');
+  p.inSlot('add', 'src/app.js');
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual([r.state, r.base, r.lost.map((l) => [l.file, l.hunks, l.entries])], ['lost', base, [['src/app.js', 1, ['line 1: «export const app = 3;»']]]]);
+  assert.equal(merging(p.slot), true, 'nothing committed: the merge stays in progress');
+  const rec = readJson(integrateFile(p.slot, '3'), null);
+  assert.deepEqual([rec.state, rec.conflicted, rec.lost[0].blob], ['lost', ['src/app.js'], p.inSlot('rev-parse', ':src/app.js')]);
+  assert.throws(() => readyRecord(p.slot, '3', { base, git: p.git }), IntegrateRefused);
+  // asked again without the acceptance: the same answer
+  assert.equal(integrateMain(p.slot, '3', { git: p.git }).state, 'lost');
+  // another resolution after the lost state: the acceptance is for the resolution it named only
+  p.writeSlot('src/app.js', 'export const app = 2;\nexport const laneOnly = true;\n');
+  p.inSlot('add', 'src/app.js');
+  assert.equal(integrateMain(p.slot, '3', { git: p.git, keepResolution: true }).state, 'lost');
+  // that resolution, accepted
+  const kept = integrateMain(p.slot, '3', { git: p.git, keepResolution: true });
+  assert.deepEqual([kept.state, merging(p.slot), read(p.slot, 'src/app.js')], ['merged', false, 'export const app = 2;\nexport const laneOnly = true;\n']);
+  assert.equal(readJson(integrateFile(p.slot, '3'), null).state, 'integrated');
+});
+
+test('issue #50 (b): a resolution that keeps the lane\'s hunks is committed; turbo-run integrate says lost with exit 5, and --keep-resolution', async () => {
+  const ok = codeConflict();
+  ok.writeSlot('src/app.js', '// main had app = 2\nexport const app = 3;\nexport const laneOnly = true;\n');
+  ok.inSlot('add', 'src/app.js');
+  assert.equal(integrateMain(ok.slot, '3', { git: ok.git }).state, 'merged');
+
+  const p = codeConflict();
+  p.writeSlot('src/app.js', 'export const app = 2;\n');
+  p.inSlot('add', 'src/app.js');
+  const lines = [];
+  const run = (...a) => runPhaseCommand('integrate', a, { root: p.slot, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { slotGit: p.git } });
+  assert.equal(await run('3'), 5);
+  assert.deepEqual(lines, [
+    'lost: src/app.js: line 1: «export const app = 3;»',
+    "the resolution drops these changes of phase 3: put each back on top of the main branch's change, git add the file and run turbo-run integrate 3 again",
+    "when one cannot be kept that way, stop for the owner (turbo-run ask 3); on the owner's word to keep the resolution as it is: turbo-run integrate 3 --keep-resolution",
+  ]);
+  assert.equal(await run('3', '--keep-resolution'), 0);
+  assert.match(lines[3], /^integrated main at [0-9a-f]{12} \(merged into the phase branch\)$/);
+  assert.equal(merging(p.slot), false);
 });

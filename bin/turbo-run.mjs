@@ -12,7 +12,7 @@ import { acquireGate, gateDeclaredBy, releaseGate } from '../lib/gate-locks.mjs'
 import { InitAborted, initProject } from '../lib/project-init.mjs';
 import { ADOPT_USAGE, closedLineFor, runAdoptCommand } from '../lib/cli-adopt.mjs';
 import { readJson, writeJsonAtomic, ensureDir } from '../lib/fsx.mjs';
-import { createGit } from '../lib/push.mjs';
+import { createGit, refusalLine, standingRefusals } from '../lib/push.mjs';
 import { createGh } from '../lib/ci.mjs';
 import { readLaneStatus, writeLaneStatus, isAgentAlive, LANE_STATUSES } from '../lib/run-status.mjs';
 import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv } from '../lib/claude.mjs';
@@ -1399,6 +1399,8 @@ async function main() {
       else if (!sup) out(`supervisor: not running (never started)${closed ? `\n${closed}` : ''}`);
       else printStatus(sup, running, { ...statusOpts(root, config), attended, closed });
       for (const f of ownerRequests) out(`owner request: ${f}`);
+      // the rulings on the read of #43: a refused push stands until it is pushed, its card answered or not
+      for (const r of standingRefusals(root)) out(refusalLine(r, config.lang));
       // v0.3.3: the questions a phase stopped for, in the owner's words
       const said = config.lang === 'ru' ? ['вопрос к вам: фаза', 'ответить'] : ['owner question: phase', 'answer'];
       for (const q of openQuestions(root).filter((x) => x.stopped)) out(`${said[0]} ${q.phase} — ${String(q.question).replace(/\s+/g, ' ')} (${said[1]}: /turbo-autonomous answer)`);
@@ -1569,6 +1571,8 @@ async function main() {
         status: String(st.stdout ?? '').split(/\r?\n/).filter((l) => l.trim()),
         lanes,
         questions: openQuestions(root).map((q) => ({ id: q.id, phase: q.phase, question: q.question })),
+        // the rulings on the read of #43: each refused push that stands, in the brief's words (English)
+        refusals: standingRefusals(root).map((r) => ({ phase: r.phase, line: refusalLine(r) })),
         ownerRequests: ownerRequestFiles(root),
         notes: notePhases.flatMap((phase) => phaseNotes(root, phase).map((n) => ({ phase, ...n }))),
         // lib/req-notes.mjs: the merge of a lane records them, and so does the build path's close in a checkout

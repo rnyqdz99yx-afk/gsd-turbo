@@ -191,7 +191,7 @@ test('issue #50 (a): main\'s ROADMAP.md is kept by the rule, and what the lane l
   const notes = phaseNotes(p.slot, '3');
   assert.equal(notes.length, 1);
   assert.equal(notes[0].by, 'turbo');
-  assert.match(notes[0].text, /^turbo integrate took the main branch's copy of STATE\.md, ROADMAP\.md \(turbo's rule: .*\)\. This phase's edits of them since the merge base are gone from its branch: STATE\.md: 1 hunk; ROADMAP\.md: 3 entries «999\.1: Alpha», «999\.2: Beta», «999\.3: Gamma»\. Do not count on them in later steps: this phase's results live in its directory \.planning\/phases\/03-demo; /);
+  assert.match(notes[0].text, /^turbo integrate took the main branch's copy of STATE\.md, ROADMAP\.md \(turbo's rule: .*\)\. This phase's edits of them since the merge base are gone from its branch: STATE\.md: 1 hunk; ROADMAP\.md: 3 entries «999\.1: Alpha», «999\.2: Beta», «999\.3: Gamma»\. Do not count on them in later steps: this phase's results live in its directory \.planning\/phases\/03-demo; .* Information only: no step runs again for it\.$/);
   assert.deepEqual(readJson(integrateFile(p.slot, '3'), null).dropped.map((d) => [d.file, d.hunks]), [['.planning/STATE.md', 1], ['.planning/ROADMAP.md', 3]]);
   assert.equal(droppedLine(p.root, '3'), "  integrate took main's copy of STATE.md (1 hunk), ROADMAP.md (3 entries «999.1: Alpha», «999.2: Beta», «999.3: Gamma»): the lane's own edits of them are dropped (turbo's rule); the phase's results stay in its directory");
 

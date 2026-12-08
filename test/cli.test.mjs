@@ -1724,6 +1724,18 @@ test('status: #50 a phase lane whose integrate dropped its edits of the shared p
   assert.equal(text.split(/\r?\n/).filter((l) => l.includes('integrate took main')).length, 1, 'lane 5 has no record');
 });
 
+// v0.11.14 (live run 2026-12-07): status did not say that the only phase of the range was parked
+test('status: the parked phases, each with the command that takes it back; one closed by its merge is left out', (t) => {
+  const { p, env } = slotsProject(t);
+  fs.writeFileSync(path.join(runDirOf(p.root), 'parked.json'), JSON.stringify({ 45: { at: '2026-12-03T10:00:00.000Z', by: 'session' }, 7: { at: '2026-12-01T10:00:00.000Z', by: 'pane' }, 3: { at: '2026-11-01T10:00:00.000Z', by: 'pane' } }));
+  fs.writeFileSync(path.join(runDirOf(p.root), 'p3-merge.json'), JSON.stringify({ v: 1, phase: '3', state: 'merged', completed: true }));
+  const lines = run(['status'], p.root, env).split(/\r?\n/).filter((l) => l.startsWith('parked: '));
+  assert.deepEqual(lines, [
+    'parked: phase 7 since 2026-12-01T10:00:00.000Z: turbo never starts it while it is parked, and the phases after it do not wait for it (take it back: turbo-run park 7 --undo)',
+    'parked: phase 45 since 2026-12-03T10:00:00.000Z: turbo never starts it while it is parked, and the phases after it do not wait for it (take it back: turbo-run park 45 --undo)',
+  ]);
+});
+
 test('v0.11.5: closeRefused reads GSD\'s words from a merge held after it went into main, and nothing else', () => {
   const held = (reason, extra = {}) => ({ state: 'needs-owner', afterMerge: true, reason, ...extra });
   assert.equal(closeRefused(held('phase.complete failed after the merge of phase 4: Gaps found; the merge stays')), 'Gaps found');

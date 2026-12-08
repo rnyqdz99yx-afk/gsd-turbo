@@ -460,6 +460,21 @@ test('issue #50 (b), D: main wrapped a block in an if, the lane added a line in 
   assert.equal(r.state, 'merged');
 });
 
+test('issue #50 (b), H: the lane renamed a file and edited it, main edited it at its old path; both edits: kept (the lane\'s one edit, not its whole new file)', () => {
+  const OLD = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((n, k) => `export const ${n} = ${k + 1};\n`).join('');
+  const round = (result) => resolvedRound({
+    before: { 'src/old.js': OLD },
+    renamed: ['src/old.js', 'src/new.js'],
+    lane: { 'src/new.js': OLD.replace('const e = 5;', 'const e = 50;') },
+    main: { 'src/old.js': OLD.replace('const d = 4;', 'const d = 40;') },
+    result: { 'src/new.js': result },
+  });
+  assert.equal(round(OLD.replace('const d = 4;', 'const d = 40;').replace('const e = 5;', 'const e = 50;')).state, 'merged');
+  // main's side of the renamed file: the lane's edit, at its line in the lane's file
+  const lost = round(OLD.replace('const d = 4;', 'const d = 40;'));
+  assert.deepEqual([lost.state, lost.lost.map((l) => [l.file, l.hunks, l.entries])], ['lost', [['src/new.js', 1, ['line 5: «export const e = 50;»']]]]);
+});
+
 test('issue #50 (b), G (the control): both sides added lines at the same spot; both blocks verbatim: kept', () => {
   const r = resolvedRound({
     before: { 'src/run.js': 'one();\ntwo();\n' },

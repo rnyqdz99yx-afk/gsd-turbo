@@ -747,6 +747,29 @@ test('issue #50 (b), P: both sides appended to package.json\'s scripts and depen
   assert.equal(r.state, 'merged');
 });
 
+// The re-review of e38b626, m1: both sides renamed old.js to new.js and edited it. Main's tip has new.js and no
+// old.js, so 1202778's pairing gave the lane's whole file as one hunk: the correct resolution read as lost, and its
+// label (main's d = 4 that main itself changed) nudged the resolver to undo main's edit. Main's own rename of that
+// old path to that new one pairs it too.
+test('issue #50 (b), RR: both sides renamed a file to one new path and edited it; both edits: kept; main\'s side: lost', () => {
+  const OLD = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((n, k) => `export const ${n} = ${k + 1};\n`).join('');
+  const round = (result) => {
+    const p = laneProject({ files: { 'src/old.js': OLD } });
+    p.inSlot('mv', 'src/old.js', 'src/new.js');
+    finishPhase(p, { code: { 'src/new.js': OLD.replace('const e = 5;', 'const e = 50;') } });
+    p.inMain('mv', 'src/old.js', 'src/new.js');
+    p.writeMain('src/new.js', OLD.replace('const d = 4;', 'const d = 40;'));
+    p.commitMain('main side');
+    assert.deepEqual(integrateMain(p.slot, '3', { git: p.git }).conflicts, ['src/new.js'], 'a real conflict');
+    p.writeSlot('src/new.js', result);
+    p.inSlot('add', 'src/new.js');
+    return integrateMain(p.slot, '3', { git: p.git });
+  };
+  assert.equal(round(OLD.replace('const d = 4;', 'const d = 40;').replace('const e = 5;', 'const e = 50;')).state, 'merged');
+  const rr2 = round(OLD.replace('const d = 4;', 'const d = 40;'));
+  assert.deepEqual([rr2.state, rr2.lost?.map((l) => l.entries)], ['lost', [['line 5: «export const e = 50;»']]], 'RR2');
+});
+
 test('issue #50 (b), G (the control): both sides added lines at the same spot; both blocks verbatim: kept', () => {
   const round = (result) => resolvedRound({
     before: { 'src/run.js': 'one();\ntwo();\n' },

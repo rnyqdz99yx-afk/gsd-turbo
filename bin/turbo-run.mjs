@@ -12,7 +12,7 @@ import { acquireGate, gateDeclaredBy, releaseGate } from '../lib/gate-locks.mjs'
 import { InitAborted, initProject } from '../lib/project-init.mjs';
 import { ADOPT_USAGE, closedLineFor, runAdoptCommand } from '../lib/cli-adopt.mjs';
 import { readJson, writeJsonAtomic, ensureDir } from '../lib/fsx.mjs';
-import { createGit } from '../lib/push.mjs';
+import { createGit, refusalLine, standingRefusals } from '../lib/push.mjs';
 import { createGh } from '../lib/ci.mjs';
 import { readLaneStatus, writeLaneStatus, isAgentAlive, LANE_STATUSES } from '../lib/run-status.mjs';
 import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv } from '../lib/claude.mjs';
@@ -46,7 +46,8 @@ import { trustLine, trustState } from '../lib/trust.mjs';
 import { laneForPhase, laneLabel, lanesSummary, setupLines, supervisorLanes } from '../lib/lanes-state.mjs';
 import { loadLanePlugins } from '../lib/lane-plugins.mjs';
 import { findStrays, strayWatch } from '../lib/strays.mjs';
-import { IntegrateRefused, readyRecord } from '../lib/integrate.mjs';
+import { IntegrateRefused, droppedLine, readyRecord } from '../lib/integrate.mjs';
+import { readParked, startParkedWarning } from '../lib/park.mjs';
 import { ANNOTATE_USAGE, JOB_USAGE, jobLaneStatus, runAnnotateCommand } from '../lib/cli-jobs.mjs';
 import { runAwayCommand } from '../lib/away.mjs';
 import { autoAnswers, readAway } from '../lib/away-state.mjs';
@@ -461,11 +462,14 @@ function printLanes(sup, { root = null, attended, questions, lang, resumes = [],
   out(lanesSummary({ lanes: lanes.length, questions, next: sup.next || null }, lang));
   for (const l of lanes) {
     const closeWaits = closeWaitsLine(root, l, { lang, asked, running });
+    // #50: what the phase's integrates took from its own edits of the shared planning files
+    const dropped = root && l.job === 'phase' && l.phase != null ? droppedLine(root, l.phase) : null;
     if (l.path === 'build') {
       // Stage 6 B4: a build lane runs turbo-run build N, no session
       out(`lane ${l.key}: ${laneLabel(l)} · slot ${l.slot} ${l.slotPath} · ${buildPidWords(root, l)} · restarts ${l.restarts ?? 0} · since ${l.launchedAt || '-'}`);
       printBuildRows(root, l, lang);
       if (closeWaits) out(closeWaits);
+      if (dropped) out(dropped);
       continue;
     }
     out(`lane ${l.key}: ${laneLabel(l)} · slot ${l.slot} ${l.slotPath} · session ${l.sessionId || 'none yet'} · restarts ${l.restarts ?? 0} · since ${l.launchedAt || '-'}`);
@@ -480,6 +484,7 @@ function printLanes(sup, { root = null, attended, questions, lang, resumes = [],
     else if (l.installing) out(`  installing dependencies (${(l.installing.dirs || []).map((d) => d || 'the project root').join(', ')}; pid ${l.installing.pid}) since ${l.installing.since}; the session starts after it`);
     else if (!l.sessionId) out('  launch pending');
     else out(`  watch: claude attach ${l.sessionId}`);
+    if (dropped) out(dropped);
   }
   // Seen live 2026-12-02: a slot the supervisor refused at its last preparation (supervisor.json slotRefused): why fewer lanes run
   for (const [k, r] of Object.entries(sup.slotRefused && typeof sup.slotRefused === 'object' ? sup.slotRefused : {})) {
@@ -490,6 +495,37 @@ function printLanes(sup, { root = null, attended, questions, lang, resumes = [],
 // spec §8 (S4): the phases the owner runs in their own session; while any is marked, no lane runs.
 function printAttended(attended) {
   for (const a of attended) out(`attended: phase ${a.phase}${a.at ? ` since ${a.at}` : ''} in the owner's session (hand it back: turbo-run attend ${a.phase} --done)`);
+}
+
+// v0.11.14: start's warning when every unfinished phase of its range is parked (lib/park.mjs startParkedWarning).
+function warnAllParked(root, range) {
+  const warning = startParkedWarning(root, range, {
+    loadPhases: () => {
+      const core = gsdCoreDir(root);
+      if (!core) throw new Error('gsd-core not found');
+      return loadPhases(root, core).phases;
+    },
+  });
+  if (warning) out(warning);
+}
+
+// v0.11.14: whether parking holds a phase back in this project's run: a slots-mode scheduler (lib/scheduler.mjs
+// pickPhases) leaves a parked phase out; checkout mode (also lanes.mode slots on a safe-mode doctor) launches it. The
+// supervisor's record says which mode its run has; without one, the config.
+const parksHold = (sup, config) => (sup ? sup.lanesMode === 'slots' : lanesSettings(config.lanes).mode === 'slots');
+
+// v0.11.14 (live run 2026-12-07: a parked phase read as a dependency loop and status did not name it): the parked
+// phases (lib/park.mjs), a phase whose merge closed it left out, where parking holds (parksHold).
+function printParked(root, config, sup) {
+  if (!parksHold(sup, config)) return;
+  let parked = {};
+  try {
+    parked = readParked(root);
+  } catch { /* unreadable: the supervisor's log says so */ }
+  for (const [phase, mark] of Object.entries(parked).sort(([a], [b]) => comparePhase(a, b))) {
+    if (mergeState(root, phase)?.completed) continue;
+    out(`parked: phase ${phase}${mark.at ? ` since ${mark.at}` : ''}: turbo never starts it while it is parked, and the phases after it do not wait for it (take it back: turbo-run park ${phase} --undo)`);
+  }
 }
 
 // v0.4.0: away mode and the answers turbo took itself since the owner last came back, each with its undo command
@@ -732,6 +768,9 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
   if (range) out(`range: phases ${rangeLabel(range)}${kept ? ' (kept from the previous run)' : ''}`);
   // a forgotten sitting holds every lane of the daemon about to start: say so, never let it look like a run
   printAttended(attendedPhases(root));
+  // v0.11.14: so does a forgotten park of every phase the run has left, where parking holds: a slots-mode run, which
+  // needs doctor's full mode (on safe mode one lane runs in this checkout and launches a parked phase)
+  if (!planOnly && r.mode === 'full' && lanesSettings(config.lanes).mode === 'slots') warnAllParked(root, range);
   const rangeArgs = [...(range?.from ? ['--from', range.from] : []), ...(range?.to ? ['--to', range.to] : []), ...(planOnly ? ['--plan-only'] : []), ...(logon ? ['--autostart'] : [])];
   // reconcile R10: a later start without --plan-only clears a kept plan-only mark (a daemon restart keeps it)
   const stored = readJson(supPath(root), null);
@@ -1399,10 +1438,13 @@ async function main() {
       else if (!sup) out(`supervisor: not running (never started)${closed ? `\n${closed}` : ''}`);
       else printStatus(sup, running, { ...statusOpts(root, config), attended, closed });
       for (const f of ownerRequests) out(`owner request: ${f}`);
+      // the rulings on the read of #43: a refused push stands until it is pushed, its card answered or not
+      for (const r of standingRefusals(root)) out(refusalLine(r, config.lang));
       // v0.3.3: the questions a phase stopped for, in the owner's words
       const said = config.lang === 'ru' ? ['вопрос к вам: фаза', 'ответить'] : ['owner question: phase', 'answer'];
       for (const q of openQuestions(root).filter((x) => x.stopped)) out(`${said[0]} ${q.phase} — ${String(q.question).replace(/\s+/g, ' ')} (${said[1]}: /turbo-autonomous answer)`);
       printAttended(attended);
+      printParked(root, config, sup);
       printAway(root, config);
       printLeftovers(leftovers);
       // v0.8: turbo's own failures that wait for the owner's yes (lib/report.mjs)
@@ -1569,6 +1611,8 @@ async function main() {
         status: String(st.stdout ?? '').split(/\r?\n/).filter((l) => l.trim()),
         lanes,
         questions: openQuestions(root).map((q) => ({ id: q.id, phase: q.phase, question: q.question })),
+        // the rulings on the read of #43: each refused push that stands, in the brief's words (English)
+        refusals: standingRefusals(root).map((r) => ({ phase: r.phase, line: refusalLine(r) })),
         ownerRequests: ownerRequestFiles(root),
         notes: notePhases.flatMap((phase) => phaseNotes(root, phase).map((n) => ({ phase, ...n }))),
         // lib/req-notes.mjs: the merge of a lane records them, and so does the build path's close in a checkout
@@ -1581,6 +1625,15 @@ async function main() {
         }).filter((k) => k.rows.length),
         reports: reportsLine(config.lang),
         log,
+        // v0.11.14: a parked phase is never started where parking holds: ## Next names it and its undo, never «starts it»
+        parked: (() => {
+          if (!parksHold(sup, config)) return [];
+          try {
+            return Object.keys(readParked(root));
+          } catch {
+            return [];
+          }
+        })(),
       };
       if (args.includes('--json')) out(JSON.stringify(data, null, 2));
       else process.stdout.write(briefText(data, { allNotes: args.includes('--all-notes') }));

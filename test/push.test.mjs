@@ -2,12 +2,22 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { createGit, scanRange, scanFingerprint, allowFile, readAllowed, requestPush, requestFile, recordFile, pushTick, describeRecord } from '../lib/push.mjs';
+import { createGit, scanRange, scanFingerprint, allowFile, allowRefusal, readAllowed, requestPush, requestFile, recordFile, pushTick, describeRecord, raisePushCard, hardHits } from '../lib/push.mjs';
+import { lineRuleIsSoft } from '../lib/push-guard.mjs';
+import { SECRET_RULES } from '../lib/secrets.mjs';
 import { DEFAULTS, pushSettings } from '../lib/config.mjs';
 import { readJson, writeJsonAtomic } from '../lib/fsx.mjs';
 import { readInbox, inboxFile } from '../lib/inbox.mjs';
+import { readQuestions, writeQuestions } from '../lib/questions.mjs';
+import { openQuestions } from '../lib/view.mjs';
+import { AnswerRefused, answerQuestion, deliveries } from '../lib/answers.mjs';
+import { autoChoice } from '../lib/auto-answer.mjs';
+import { runPhaseCommand } from '../lib/cli-phase.mjs';
+import { telegramTick } from '../lib/telegram.mjs';
+import { render, spanText } from '../mod/hooks/view-model.mjs';
 
 // built at run time: no token-shaped literal in this file
 const GH = `ghp_${'a1B2'.repeat(9)}`;
@@ -170,6 +180,78 @@ test('scanRange reads files git calls binary as text, and refuses Git LFS pointe
   ]);
 });
 
+// B1 of the read of 0.11.14: git's combined diff of a merge says only "Binary files differ" for a file it calls binary,
+// --text or not, so a line a conflict resolution added there went out unread. A lane's integrate merge resolves both
+// sides' change of a binary file with a token line; the slot merge (the main branch first) brings it to the main branch.
+function binaryMerge(file, attributes) {
+  const r = pushRepo();
+  if (attributes) r.commit('.gitattributes', attributes);
+  r.commit(file, '\0head\nline 1\nline 2\n');
+  r.sh('push', '-q', 'origin', 'main');
+  r.sh('checkout', '-q', '-b', 'lane');
+  r.commit(file, '\0head\nline lane\nline 2\n');
+  r.sh('checkout', '-q', 'main');
+  r.commit(file, '\0head\nline main\nline 2\n');
+  r.sh('push', '-q', 'origin', 'main');
+  const tip = r.sh('rev-parse', 'HEAD');
+  r.sh('checkout', '-q', 'lane');
+  r.sh('merge', '-q', '--no-commit', '-s', 'ours', 'main');
+  const line = `line ${GH}`;
+  fs.writeFileSync(path.join(r.root, file), `\0head\n${line}\nline 2\n`);
+  r.sh('add', '-A');
+  r.sh('commit', '-q', '--no-edit');
+  const integrate = r.sh('rev-parse', 'HEAD');
+  r.sh('checkout', '-q', 'main');
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'lane');
+  return { r, tip, sha: r.sh('rev-parse', 'HEAD'), integrate, line };
+}
+
+for (const [what, file, attributes] of [['a NUL byte', 'data/f.bin', null], ['a -diff attribute', 'deps.lock', 'deps.lock -diff\n']]) {
+  test(`#44, B1: a merge's own line in a file git calls binary (${what}) is read against each parent as text and refused, with its fingerprint`, () => {
+    const { r, tip, sha, integrate, line } = binaryMerge(file, attributes);
+    // git's combined diff of the merge names the file only
+    assert.match(r.sh('log', '-1', '-p', '--text', '--diff-merges=combined', '--format=', integrate), /^Binary files differ$/m);
+    const fps = new Map();
+    assert.deepEqual(scanRange(r.git, tip, sha, { fingerprints: fps }), [{ file, kind: 'github token' }]);
+    assert.deepEqual([...fps], [[scanFingerprint(file, 'github token', line), { commit: integrate, file, line: 2, kind: 'github token' }]]);
+    // the same from a project in a subfolder with diff.relative on: the file is read by its path from the root
+    r.sh('config', 'diff.relative', 'true');
+    fs.mkdirSync(path.join(r.root, 'app'), { recursive: true });
+    assert.deepEqual(scanRange(createGit(path.join(r.root, 'app'), { env: r.env }), tip, sha), [{ file, kind: 'github token' }]);
+  });
+}
+
+test('#44, B1: a line of a binary file that a merge takes from a parent is the parent\'s, not the merge\'s; a merge git cannot show as text against a parent is refused, with no fingerprint', () => {
+  const r = pushRepo();
+  r.commit('data/f.bin', '\0head\nline 1\nline 2\n');
+  r.sh('push', '-q', 'origin', 'main');
+  const tip = r.sh('rev-parse', 'HEAD');
+  r.sh('checkout', '-q', '-b', 'lane');
+  const lane = r.commit('data/f.bin', `\0head\nline ${GH}\nline 2\n`);
+  r.sh('checkout', '-q', 'main');
+  r.commit('data/f.bin', '\0head\nline 1\nline main\n');
+  // the merge keeps both sides' lines: against each parent it adds the other's, against both nothing
+  r.sh('merge', '-q', '--no-commit', '-s', 'ours', 'lane');
+  fs.writeFileSync(path.join(r.root, 'data', 'f.bin'), `\0head\nline ${GH}\nline main\n`);
+  r.sh('add', '-A');
+  r.sh('commit', '-q', '--no-edit');
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, tip, r.sh('rev-parse', 'HEAD'), { fingerprints: fps }), [{ file: 'data/f.bin', kind: 'github token' }]);
+  assert.deepEqual([...fps.values()], [{ commit: lane, file: 'data/f.bin', line: 2, kind: 'github token' }]);
+  // a combined diff that names a binary file, and a per-parent diff that still cannot show it as text
+  const patch = ['c'.repeat(40), '', 'diff --cc "b\\303\\244d.bin"', 'index 1111111,2222222..3333333', 'Binary files differ'].join('\n');
+  const git = (args) => {
+    if (args.includes('--name-only')) return Buffer.alloc(0);
+    if (args[0] === 'log' && args.includes('-p')) return patch;
+    if (args[0] === 'rev-parse') return `${'a'.repeat(40)}\n${'b'.repeat(40)}\n`;
+    if (args[0] === 'diff' && args.includes('--text')) return 'diff --git a/x b/x\nindex 1..2\nBinary files a/x and b/x differ\n';
+    return '';
+  };
+  const where = new Map();
+  assert.deepEqual(scanRange(git, 'b', 'h', { fingerprints: where }), [{ file: 'bäd.bin', kind: 'binary-merge-not-scanned' }]);
+  assert.deepEqual([...where], []);
+});
+
 test('scanRange scans every commit message of the range and names the commit, never the value', () => {
   const r = pushRepo();
   const base = r.sh('rev-parse', 'HEAD');
@@ -202,7 +284,7 @@ test('a signed commit is scanned like any other when log.showSignature is on: it
   ]);
 });
 
-test('#21: a merge is scanned against its first parent: a file only its other side lacks is no finding; whatever a commit of the range adds still is', () => {
+test('#21, #44: a merge is scanned against all its parents: a file only its other side lacks is no finding; whatever a commit of the range adds still is', () => {
   const r = pushRepo();
   const fork = r.sh('rev-parse', 'HEAD');
   // another phase's work, already on the remote (pushed by hand): a forbidden file and a secret-shaped line
@@ -226,10 +308,188 @@ test('#21: a merge is scanned against its first parent: a file only its other si
   r.sh('add', '-A');
   r.sh('commit', '-q', '--no-edit');
   const evil = r.sh('rev-parse', 'HEAD');
-  assert.deepEqual(scanRange(r.git, merged, evil), [{ file: 'run.log', kind: 'forbidden name *.log' }, { file: 'src/side.mjs', kind: 'github token' }]);
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, merged, evil, { fingerprints: fps }), [{ file: 'run.log', kind: 'forbidden name *.log' }, { file: 'src/side.mjs', kind: 'github token' }]);
+  // #44: the file the merge adds itself has its version's fingerprint, read from the merge's own line of git's
+  // combined raw output (one colon, mode, blob and status letter more per parent)
+  const blob = r.sh('rev-parse', `${evil}:run.log`);
+  assert.deepEqual(fps.get(scanFingerprint('run.log', 'forbidden name *.log', blob)), { commit: evil, file: 'run.log', kind: 'forbidden name *.log' });
 });
 
-test('scanRange shows merges against their first parent whatever log.diffMerges says, and a header of any diff form starts a new file', () => {
+// #44: the remote tip is what a push adds to. What it holds already is no finding of the push, the files and lines that
+// turbo's own integrate merge (the main branch merged into the lane) brought in from it included; what only the local
+// main branch has still is. Synthetic values, joined at run time.
+const PW_LINE = ['export const password', `'${'k9'.repeat(5)}'`].join(' = ');
+
+test('#44: what a lane\'s integrate merge brings from the main branch and the remote already holds is no finding, files and lines, also once the remote moved on; the push goes through', async () => {
+  const r = pushRepo();
+  r.sh('checkout', '-q', '-b', 'lane');
+  r.commit('src/lane.mjs', 'export const l = 1;\n');
+  // the owner's work on the main branch, pushed by hand while the lane runs: an evidence log and a credential line
+  r.sh('checkout', '-q', 'main');
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  r.commit('src/db.mjs', `${PW_LINE}\n`);
+  r.sh('push', '-q', 'origin', 'main');
+  // turbo integrates the main branch into the lane, and the lane goes on
+  r.sh('checkout', '-q', 'lane');
+  r.sh('merge', '-q', '--no-edit', 'main');
+  r.commit('src/lane2.mjs', 'export const m = 2;\n');
+  // the owner changes the log again and pushes: the version the lane took in is in the remote's history, not at its tip
+  r.sh('checkout', '-q', 'main');
+  r.commit('evidence/m1.sql.log', 'applied 1 again\n');
+  r.sh('push', '-q', 'origin', 'main');
+  // the lane's merge into the main branch, the main branch first
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'lane');
+  const sha = r.sh('rev-parse', 'HEAD');
+  const tip = r.sh('rev-parse', 'refs/remotes/origin/main');
+  assert.deepEqual(scanRange(r.git, tip, sha), []);
+  const { ctx, notes } = supervisorCtx(r);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, r.remoteHead(), notes], ['pushed', sha, []]);
+});
+
+test('#44: what only the local main branch has, or what a merge adds itself, is still a finding, named by the commit that brings it', () => {
+  const r = pushRepo();
+  const tip = r.sh('rev-parse', 'refs/remotes/origin/main');
+  r.sh('checkout', '-q', '-b', 'lane');
+  r.commit('src/lane.mjs', 'export const l = 1;\n');
+  // committed on the main branch and never pushed: this push would publish it
+  r.sh('checkout', '-q', 'main');
+  const local = r.commit('evidence/m2.sql.log', 'applied 2\n');
+  // an integrate merge that adds a line of its own as it resolves
+  r.sh('checkout', '-q', 'lane');
+  r.sh('merge', '-q', '--no-edit', '--no-commit', 'main');
+  fs.writeFileSync(path.join(r.root, 'src', 'lane.mjs'), `export const l = 1;\nexport const t = '${GH}';\n`);
+  r.sh('add', '-A');
+  r.sh('commit', '-q', '--no-edit');
+  const merge = r.sh('rev-parse', 'HEAD');
+  r.sh('checkout', '-q', 'main');
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'lane');
+  const sha = r.sh('rev-parse', 'HEAD');
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, tip, sha, { fingerprints: fps }), [{ file: 'evidence/m2.sql.log', kind: 'forbidden name *.log' }, { file: 'src/lane.mjs', kind: 'github token' }]);
+  // the merge's own line, with the fingerprint of its text (as a commit with one parent would add it)
+  assert.deepEqual(fps.get(scanFingerprint('src/lane.mjs', 'github token', `export const t = '${GH}';`)), { commit: merge, file: 'src/lane.mjs', line: 2, kind: 'github token' });
+  assert.deepEqual([...fps.values()].filter((w) => w.kind === 'forbidden name *.log').map((w) => w.commit), [local]);
+});
+
+test('#44: a file version or a line the remote tip already holds is no finding, whichever commit brings it again; another version, another file or a new line is', () => {
+  const r = pushRepo();
+  const fork = r.sh('rev-parse', 'HEAD');
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  r.commit('src/db.mjs', `export const a = 1;\n${PW_LINE}\n`);
+  r.sh('push', '-q', 'origin', 'main');
+  const tip = r.sh('rev-parse', 'HEAD');
+  // a branch forked before them makes the same things again, as a cherry-pick would
+  r.sh('checkout', '-q', '-b', 'lane', fork);
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  r.commit('src/db.mjs', `${PW_LINE}\nexport const b = 2;\n`);
+  r.commit('evidence/m2.sql.log', 'applied 2\n');
+  const sha = r.commit('src/other.mjs', `${PW_LINE}\n`);
+  assert.deepEqual(scanRange(r.git, tip, sha), [{ file: 'evidence/m2.sql.log', kind: 'forbidden name *.log' }, { file: 'src/other.mjs', kind: 'credential assignment' }]);
+});
+
+// B2 of the read of 0.11.14: the private-key rule matches the header line only, the same for every key of a type, so a
+// header the tip's version of the file shows hid a new key added under it. What the tip holds is no finding for the
+// credential assignment only; a line in a secret's exact form is a finding whenever a commit of the range adds it.
+// Header and body joined at run time.
+test('#44, B2: a private key added under a header line the remote tip\'s version of the file already shows is refused; so is a token line the tip holds, added again', () => {
+  const r = pushRepo();
+  const fork = r.sh('rev-parse', 'HEAD');
+  const begin = `    -----BEGIN ${'OPENSSH PRIVATE'} KEY-----`;
+  const end = `    -----END ${'OPENSSH PRIVATE'} KEY-----`;
+  const doc = ['# Deploy', 'The key file looks like this:', begin, '    <your key>', end, ''];
+  r.commit('README.md', doc.join('\n'));
+  r.commit('src/conf.mjs', `export const t = '${GH}';\n`);
+  r.sh('push', '-q', 'origin', 'main');
+  const tip = r.sh('rev-parse', 'HEAD');
+  const body = createHash('sha256').update('B2 fixture key body').digest('base64');
+  const sha = r.commit('README.md', [...doc, 'The staging box:', begin, `    ${body}`, end, ''].join('\n'));
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, tip, sha, { fingerprints: fps }), [{ file: 'README.md', kind: 'private key' }]);
+  assert.deepEqual([...fps.values()].map((w) => [w.file, w.line, w.kind]), [['README.md', 8, 'private key']]);
+  // the token line the tip holds, made again by a branch forked before it (a cherry-pick)
+  r.sh('checkout', '-q', '-b', 'lane', fork);
+  const again = r.commit('src/conf.mjs', `export const t = '${GH}';\n`);
+  assert.deepEqual(scanRange(r.git, tip, again), [{ file: 'src/conf.mjs', kind: 'github token' }]);
+});
+
+// #44: the shared credential rule matched code; in a code file the push scan asks for a quoted literal or a long
+// high-entropy bare word. Config files keep a bare value. Made-up values, joined at run time.
+test('#44: in a code file a constant, a destructured default or the next NAME= is no credential, a literal or a high-entropy word is; env, yaml, properties, shell and dotfiles keep a bare value', () => {
+  const r = pushRepo();
+  const base = r.sh('rev-parse', 'HEAD');
+  const kv = (key, value, sep = ' = ') => [key, value].join(sep);
+  const word = createHash('sha256').update('push test fixture word').digest('base64').replace(/=+$/, '');
+  const bare = `S3cret-${'x9'.repeat(3)}`;
+  r.commit('src/conf.mjs', [
+    `export const config = { ${kv('password', 'PASSWORD', ': ')} };`,
+    `const { ${kv('token', 'ADMIN_TOKEN')} } = {};`,
+    `run('${kv('API_TOKEN', ' NODE_ENV', '=')}=test node x.js');`,
+    `export const ${kv('password', `'${'k9'.repeat(5)}'`)};`,
+    `// ${kv('token', word)}`,
+  ].join('\n'));
+  r.commit('.env.example', `${kv('API_KEY', bare, '=')}\n`);
+  r.commit('config/app.yaml', `db:\n  ${kv('password', bare, ': ')}\n`);
+  r.commit('config/db.properties', `${kv('db.password', bare, '=')}\n`);
+  r.commit('deploy/run.sh', `export ${kv('API_TOKEN', bare, '=')}\n`);
+  const sha = r.commit('.dbrc', `${kv('password', bare, '=')}\n`);
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, base, sha, { fingerprints: fps }).filter((f) => f.kind === CRED).map((f) => f.file), ['.dbrc', '.env.example', 'config/app.yaml', 'config/db.properties', 'deploy/run.sh', 'src/conf.mjs']);
+  // in the code file, the literal and the high-entropy word only
+  assert.deepEqual([...fps.values()].filter((w) => w.file === 'src/conf.mjs').map((w) => w.line), [4, 5]);
+  // a real .env stays refused by its name, and its bare value by its line
+  const env = r.commit('.env', `${kv('API_KEY', bare, '=')}\n`);
+  assert.deepEqual(scanRange(r.git, sha, env), [{ file: '.env', kind: CRED }, { file: '.env', kind: 'forbidden name .env*' }]);
+});
+
+// M1 (b) of the read of 0.11.14: a secret default in a call is a common way a real one is committed
+test('#44, M1: in a Python or Ruby file a literal default of an environment lookup is a credential; the lookup alone is not', () => {
+  const r = pushRepo();
+  const base = r.sh('rev-parse', 'HEAD');
+  const kv = (key, value) => [key, value].join(' = ');
+  const lit = `S3cret-${'x9'.repeat(3)}`;
+  r.commit('app/settings.py', [
+    'import os',
+    kv('DB_PASSWORD', `os.getenv("DB_PASSWORD", "${lit}")`),
+    kv('API_TOKEN', `os.environ.get("API_TOKEN") or "${lit}"`),
+    kv('DB_USER_PASSWORD', 'os.getenv("DB_USER_PASSWORD")'),
+    kv('password', 'getpass()'),
+    '',
+  ].join('\n'));
+  const sha = r.commit('config/app.rb', `${kv('DB_PASSWORD', `ENV.fetch('DB_PASSWORD', '${lit}')`)}\n`);
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, base, sha, { fingerprints: fps }), [{ file: 'app/settings.py', kind: CRED }, { file: 'config/app.rb', kind: CRED }]);
+  assert.deepEqual([...fps.values()].map((w) => [w.file, w.line]).sort(), [['app/settings.py', 2], ['app/settings.py', 3], ['config/app.rb', 1]]);
+});
+
+test('#44: a root commit in the range is scanned whole with log.showRoot off, and a project in a subfolder reads every path with diff.relative on', () => {
+  const r = pushRepo();
+  const tip = r.sh('rev-parse', 'HEAD');
+  // an unrelated history merged in: its root commit holds a log the merge takes over unchanged
+  const other = tmpDir('orphan');
+  const sh = (...a) => execFileSync('git', a, { cwd: other, env: r.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  sh('init', '-q', '-b', 'main');
+  sh('config', 'user.email', 'test@example.invalid');
+  sh('config', 'user.name', 'test');
+  fs.writeFileSync(path.join(other, 'boot.log'), 'booted\n');
+  sh('add', '-A');
+  sh('commit', '-q', '-m', 'unrelated root');
+  r.sh('fetch', '-q', other, 'main:other');
+  r.sh('merge', '-q', '--no-edit', '--allow-unrelated-histories', 'other');
+  r.sh('config', 'log.showRoot', 'false');
+  const merged = r.sh('rev-parse', 'HEAD');
+  assert.deepEqual(scanRange(r.git, tip, merged), [{ file: 'boot.log', kind: 'forbidden name *.log' }]);
+  // a project in a subfolder of the repository: a file outside it is still scanned, by its path from the root
+  r.sh('config', 'diff.relative', 'true');
+  r.commit('app/src/a.mjs', 'export const a = 1;\n');
+  const sha = r.commit('data/app.db', 'x');
+  fs.mkdirSync(path.join(r.root, 'app'), { recursive: true });
+  assert.deepEqual(scanRange(createGit(path.join(r.root, 'app'), { env: r.env }), merged, sha), [{ file: 'data/app.db', kind: 'forbidden name *.db' }]);
+});
+
+test('#44: scanRange shows merges against all their parents whatever log.diffMerges, log.showRoot or diff.relative say; a line is added only when no parent has it; a header of any diff form starts a new file', () => {
   // a combined-diff header (log.diffMerges=combined) after another file's hunk
   const patch = [
     'diff --git a/x.mjs b/x.mjs',
@@ -239,7 +499,11 @@ test('scanRange shows merges against their first parent whatever log.diffMerges 
     'diff --cc y.mjs',
     '--- a/y.mjs',
     '+++ b/y.mjs',
-    '@@@ -1,1 -1,1 +1,2 @@@',
+    '@@@ -1,1 -1,1 +1,4 @@@',
+    // in the first parent, not the second; in the second, not the first: a parent has each, so neither is added
+    ` +const a = '${GH}';`,
+    `+ const b = '${GH}x';`,
+    // in neither parent, at line 3 of the merge: added
     `++const t = '${GH}';`,
   ].join('\n');
   const calls = [];
@@ -247,9 +511,13 @@ test('scanRange shows merges against their first parent whatever log.diffMerges 
     calls.push(args);
     return args.includes('--name-only') ? Buffer.alloc(0) : args.includes('-p') ? patch : '';
   };
-  assert.deepEqual(scanRange(git, 'b', 'h'), [{ file: 'y.mjs', kind: 'github token' }]);
-  for (const a of calls.filter((c) => c.includes('-p') || c.includes('--name-only'))) {
-    assert.ok(a.includes('--diff-merges=first-parent') && !a.includes('-m'), a.join(' '));
+  const fps = new Map();
+  assert.deepEqual(scanRange(git, 'b', 'h', { fingerprints: fps }), [{ file: 'y.mjs', kind: 'github token' }]);
+  // the text without the merge's marks: the same fingerprint as the same line added by a commit with one parent
+  assert.deepEqual([...fps], [[scanFingerprint('y.mjs', 'github token', `const t = '${GH}';`), { commit: null, file: 'y.mjs', line: 3, kind: 'github token' }]]);
+  for (const a of calls.filter((c) => c[0] === 'log' && (c.includes('-p') || c.includes('--name-only')))) {
+    for (const flag of ['--diff-merges=combined', '--root', '--no-relative']) assert.ok(a.includes(flag), `${flag} in ${a.join(' ')}`);
+    assert.ok(!a.includes('-m'), a.join(' '));
   }
   assert.ok(calls.find((c) => c.includes('-p')).includes('--text'));
 });
@@ -257,9 +525,9 @@ test('scanRange shows merges against their first parent whatever log.diffMerges 
 test('a git older than 2.31 fails the scan with its version and the version the scan needs', () => {
   const git = (args) => {
     if (args[0] === 'version') return 'git version 2.30.2\n';
-    throw Object.assign(new Error('fatal: unrecognized argument: --diff-merges=first-parent'), { status: 128 });
+    throw Object.assign(new Error('fatal: unrecognized argument: --diff-merges=combined'), { status: 128 });
   };
-  assert.throws(() => scanRange(git, 'b', 'h'), (e) => e.message === "git version 2.30.2: turbo's push scan needs git 2.31 or newer (--diff-merges); fatal: unrecognized argument: --diff-merges=first-parent");
+  assert.throws(() => scanRange(git, 'b', 'h'), (e) => e.message === "git version 2.30.2: turbo's push scan needs git 2.31 or newer (--diff-merges); fatal: unrecognized argument: --diff-merges=combined");
 });
 
 test('scanRange refuses a file name it cannot read as UTF-8 instead of skipping it', () => {
@@ -333,7 +601,13 @@ test('the supervisor pushes the requested head once: fetch, ancestor check, scan
   assert.equal(r.remoteHead(), sha);
   const rec = readJson(recordFile(r.root, '3'));
   assert.deepEqual([rec.outcome, rec.sha, rec.branch, rec.remote, rec.at, rec.lastPush.ci], ['pushed', sha, 'main', 'origin', NOW.toISOString(), { state: 'none', reason: 'push.ci is none' }]);
-  assert.deepEqual(calls.map(sub), ['symbolic-ref', 'merge-base', 'config', 'fetch', 'merge-base', 'merge-base', 'log', 'log', 'log', 'push']);
+  // #44: the remote tip is read once after the fetch (rev-parse) and the scan starts from that commit; the tree diff
+  // between it and the head is what the mask-widened check reads
+  assert.deepEqual(calls.map(sub), ['symbolic-ref', 'merge-base', 'config', 'fetch', 'rev-parse', 'merge-base', 'merge-base', 'log', 'diff', 'log', 'log', 'push']);
+  const tip = calls[5].at(-1);
+  assert.match(tip, /^[0-9a-f]{40}$/);
+  assert.equal(calls.find((a) => sub(a) === 'log' && a.includes('-p')).at(-1), `${tip}..${sha}`);
+  assert.deepEqual(calls.find((a) => sub(a) === 'diff').slice(-2), [tip, sha]);
   const push = calls.at(-1);
   // config cannot widen the push: no mirror, no tags that follow, no submodule pushes
   assert.deepEqual(push, ['-c', 'remote.origin.mirror=false', 'push', '--quiet', '--no-follow-tags', '--no-recurse-submodules', 'origin', `${sha}:refs/heads/main`]);
@@ -530,6 +804,93 @@ test('a refusal recorded under older scan rules is scanned again: a range only t
   assert.ok(logs.includes(`push p3: the refusal of ${sha.slice(0, 7)} was made under older scan rules; scanning it again`), logs.join('\n'));
   assert.deepEqual(notes, []);
 });
+
+// The read of 0.11.14 (R5): the update scans a refusal recorded under older rules again at its first tick, and a
+// line the old guard refused but the new rules missed (B1) went out with no one answering. Each line the read found
+// stays held: the refusal 0.11.13 recorded (scan 2), its allow file untouched, is scanned again and refused again.
+const OLD_KEY = ['-----BEGIN', `${'OPENSSH PRIVATE'} KEY-----`].join(' ');
+const heldCases = [
+  ['B1, a binary merge', () => binaryMerge('deps.lock', 'deps.lock -diff\n').r, [{ file: 'deps.lock', kind: 'github token' }]],
+  ['B2, a key under a header the tip shows', () => {
+    const r = pushRepo();
+    const doc = ['The key file looks like this:', `    ${OLD_KEY}`, '    <your key>', ''];
+    r.commit('README.md', doc.join('\n'));
+    r.sh('push', '-q', 'origin', 'main');
+    r.commit('README.md', [...doc, `    ${OLD_KEY}`, `    ${createHash('sha256').update('held key body').digest('base64')}`, ''].join('\n'));
+    return r;
+  }, [{ file: 'README.md', kind: 'private key' }]],
+  ['M1 (a), a token before &&', () => {
+    const r = pushRepo();
+    const tok = createHash('sha256').update('held token').digest('base64url').slice(0, 24);
+    r.commit('src/run.mjs', `run("${['API_TOKEN', tok].join('=')}&&node x.js");\n`);
+    return r;
+  }, [{ file: 'src/run.mjs', kind: 'credential assignment' }]],
+  ['M1 (b), a literal default of a lookup', () => {
+    const r = pushRepo();
+    r.commit('app/settings.py', `${['DB_PASSWORD', `os.getenv("DB_PASSWORD", "S3cret-${'x9'.repeat(3)}")`].join(' = ')}\n`);
+    return r;
+  }, [{ file: 'app/settings.py', kind: 'credential assignment' }]],
+  ['a UUID after a credential key', () => {
+    const r = pushRepo();
+    const h = createHash('sha256').update('held uuid 3').digest('hex');
+    r.commit('src/conf.mjs', `export const ${['token', `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)};`].join(' = ')}\n`);
+    return r;
+  }, [{ file: 'src/conf.mjs', kind: 'credential assignment' }]],
+  // M-A of the review of ed971e9: a literal default anywhere in the value's expression
+  heldFiles('M-A, a literal default after a keyword, in a conditional, a block or an object', (lit) => [
+    ['app/a.py', ['DB_PASSWORD', `config("DB_PASSWORD", default="${lit}")`]],
+    ['app/b.py', ['DB_PASSWORD', `os.getenv("DB_PASSWORD", default="${lit}")`]],
+    ['app/c.py', ['DB_PASSWORD', `env.str("DB_PASSWORD", default="${lit}")`]],
+    ['app/d.py', ['API_TOKEN', `os.environ.get("API_TOKEN") if USE_ENV else "${lit}"`]],
+    ['config/e.rb', ['DB_PASSWORD', `ENV.fetch("DB_PASSWORD") { "${lit}" }`]],
+    ['src/f.mjs', ['const DB_PASSWORD', `readEnv("DB_PASSWORD", { fallback: "${lit}" });`]],
+  ]),
+  // M-B of the review of ed971e9: a token behind a prefix and a dot or a colon, and one right before (
+  heldFiles('M-B, a token after a prefix and a dot or a colon, or before a (', () => {
+    const b62 = (seed, n) => [...createHash('sha512').update(seed).digest()].slice(0, n).map((b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[b % 62]).join('');
+    const sendgrid = ['SG', b62('held sg1', 22), b62('held sg2', 43)].join('.');
+    return [
+      ['app/a.py', ['SENDGRID_API_KEY', sendgrid, '=', '# ']],
+      ['src/b.mjs', ['SENDGRID_API_KEY', sendgrid, '=', 'run("', ' node x.js");']],
+      ['app/c.py', ['MAPBOX_TOKEN', ['sk', `eyJ1Ijoi${b62('held mb1', 40)}`, b62('held mb2', 22)].join('.'), '=', '# ']],
+      ['app/d.py', ['API_TOKEN', `api:${b62('held ap', 32)}`, '=', '# ']],
+      ['app/e.py', ['API_TOKEN', `${createHash('sha256').update('held call').digest('base64url').slice(0, 24)}(staging)`, '=', '# ']],
+    ];
+  }),
+  // N1 of the re-review of ee5ae0e: a default of 16 random letters (its exp-upgrade2)
+  heldFiles('N1, a letters-only random default of a lookup', () => [
+    ['app/settings.py', ['DB_PASSWORD', `os.getenv("DB_PASSWORD", "${['xKqPzRt', 'WmNvBcDfG'].join('')}")`]],
+  ]),
+];
+// one commit of code files, each with one credential line [key, value, separator, before, after] joined at run time
+function heldFiles(what, lines) {
+  const files = lines(`S3cret-${'x9'.repeat(3)}`);
+  return [what, () => {
+    const r = pushRepo();
+    for (const [file, [key, value, sep = ' = ', before = '', after = '']] of files) {
+      fs.mkdirSync(path.dirname(path.join(r.root, file)), { recursive: true });
+      fs.writeFileSync(path.join(r.root, file), `${before}${[key, value].join(sep)}${after}\n`);
+    }
+    r.sh('add', '-A');
+    r.sh('commit', '-q', '-m', 'code lines');
+    return r;
+  }, files.map(([file]) => ({ file, kind: 'credential assignment' })).sort((a, b) => (a.file < b.file ? -1 : 1))];
+}
+for (const [what, make, findings] of heldCases) {
+  test(`the read of 0.11.14, R5: a refusal 0.11.13 recorded for ${what} stays held when the update scans it again`, async () => {
+    const r = make();
+    const { ctx, notes, logs } = supervisorCtx(r);
+    const before = r.remoteHead();
+    const sha = r.sh('rev-parse', 'HEAD');
+    const req = ask(r, ctx.config.push).request;
+    writeJsonAtomic(recordFile(r.root, '3'), { requestId: req.id, phase: '3', remote: 'origin', at: NOW.toISOString(), outcome: 'refused', branch: 'main', sha, findings, refusal: '0123abcd', allowable: [], lines: [], scan: 2, allowSeen: readAllowed(r.root).stamp });
+    await pushTick(ctx, later(1));
+    assert.ok(logs.includes(`push p3: the refusal of ${sha.slice(0, 7)} was made under older scan rules; scanning it again`), logs.join('\n'));
+    const rec = readJson(recordFile(r.root, '3'));
+    assert.deepEqual([rec.outcome, rec.scan, rec.findings, r.remoteHead()], ['refused', 3, findings, before]);
+    assert.deepEqual(notes.map((n) => n.key), ['pushRefused']);
+  });
+}
 
 test('a failing pre-push hook runs (no --no-verify) and fails the push: recorded, masked, notified; the next request tries again', async () => {
   const r = pushRepo();
@@ -1066,7 +1427,10 @@ test('scanRange skips a line whose fingerprint is allowed, keeps any other hit i
   const mine = scanFingerprint('docs/a.md', CRED, PROSE);
   const conf = scanFingerprint('src/conf.mjs', 'github token', `export const t = '${GH}';`);
   assert.match(mine, /^[0-9a-f]{16}$/);
-  assert.deepEqual([...fps.keys()].sort(), [mine, conf].sort(), 'a forbidden name has none');
+  // #43: a forbidden name has one per version of the file (its blob), no line
+  const log = scanFingerprint('logs/run.log', 'forbidden name *.log', r.sh('rev-parse', `${sha}:logs/run.log`));
+  assert.deepEqual([...fps.keys()].sort(), [mine, conf, log].sort());
+  assert.equal(fps.get(log).line, undefined);
   assert.deepEqual(fps.get(mine), { commit: c1, file: 'docs/a.md', line: 2, kind: CRED });
   assert.deepEqual(fps.get(conf), { commit: sha, file: 'src/conf.mjs', line: 1, kind: 'github token' });
   assert.ok(!JSON.stringify([...fps]).includes(GH), 'never the value');
@@ -1121,7 +1485,7 @@ test('the owner clears a reviewed false alarm: the refused record names the refu
   assert.equal(r.remoteHead(), sha);
   assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
   assert.deepEqual(notes.slice(1), [{ key: 'pushAllowed', vars: { phase: '3', count: 1 } }]);
-  assert.ok(logs.some((l) => /^push p3: the allow file changed: 1 line of the last refusal allowed/.test(l)), logs.join('\n'));
+  assert.ok(logs.some((l) => /^push p3: the allow file changed: 1 finding of the last refusal allowed/.test(l)), logs.join('\n'));
 });
 
 test('a refusal with the same files and kinds but other lines is a new refusal: notified again with a new id', async () => {
@@ -1146,4 +1510,604 @@ test('a refusal with the same files and kinds but other lines is a new refusal: 
   assert.notEqual(second.refusal, first.refusal);
   assert.equal(second.allowable.length, 2);
   assert.deepEqual(notes.map((n) => [n.key, n.vars.refusal]), [['pushRefused', first.refusal], ['pushRefused', second.refusal]]);
+});
+
+// #43: a project that tracks evidence logs on purpose had a push refused for their names, and push-allow could allow
+// only lines. A forbidden-name hit is bound like a line: the path, the rule and the content (each version's blob).
+const LOG = 'forbidden name *.log';
+const blobOf = (r, rev, file) => r.sh('rev-parse', `${rev}:${file}`);
+
+test('#43: scanRange gives a forbidden-name hit a fingerprint per version it pushes; an allowed version is no finding, a changed one is refused again', () => {
+  const r = pushRepo();
+  const base = r.sh('rev-parse', 'HEAD');
+  const c1 = r.commit('evidence/m1.sql.log', 'applied 1\n');
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, base, c1, { fingerprints: fps }), [{ file: 'evidence/m1.sql.log', kind: LOG }]);
+  const fp1 = scanFingerprint('evidence/m1.sql.log', LOG, blobOf(r, c1, 'evidence/m1.sql.log'));
+  assert.deepEqual([...fps], [[fp1, { commit: c1, file: 'evidence/m1.sql.log', kind: LOG }]], 'the commit that adds that version; no line');
+  assert.deepEqual(scanRange(r.git, base, c1, { allowed: new Set([fp1]) }), []);
+  // the same path with other content is another version: the allow of the first covers nothing of it
+  const c2 = r.commit('evidence/m1.sql.log', 'applied 1\napplied 2\n');
+  const fps2 = new Map();
+  assert.deepEqual(scanRange(r.git, c1, c2, { allowed: new Set([fp1]), fingerprints: fps2 }), [{ file: 'evidence/m1.sql.log', kind: LOG }]);
+  assert.deepEqual([...fps2.keys()], [scanFingerprint('evidence/m1.sql.log', LOG, blobOf(r, c2, 'evidence/m1.sql.log'))]);
+  // a range that pushes both versions is refused while either is not allowed
+  assert.deepEqual(scanRange(r.git, base, c2, { allowed: new Set([fp1]) }), [{ file: 'evidence/m1.sql.log', kind: LOG }]);
+  assert.deepEqual(scanRange(r.git, base, c2, { allowed: new Set([fp1, ...fps2.keys()]) }), []);
+});
+
+test('#43: the owner allows the forbidden names of one refusal: the same request is pushed at the next check; that allow covers no other range', async () => {
+  const r = pushRepo();
+  const { ctx, notes } = supervisorCtx(r);
+  const before = r.remoteHead();
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  const sha = r.commit('evidence/m2.sql.log', 'applied 2\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.equal(rec.outcome, 'refused');
+  assert.equal(r.remoteHead(), before);
+  const fps = ['evidence/m1.sql.log', 'evidence/m2.sql.log'].map((f) => scanFingerprint(f, LOG, blobOf(r, sha, f)));
+  assert.deepEqual(rec.allowable, [...fps].sort());
+  assert.deepEqual(rec.lines.map((l) => [l.file, l.kind, l.line]).sort(), [['evidence/m1.sql.log', LOG, undefined], ['evidence/m2.sql.log', LOG, undefined]]);
+  assert.match(rec.refusal, /^[0-9a-f]{8}$/);
+  // a refusal of names alone has an id of its own, not the id of an empty list
+  assert.notEqual(rec.refusal, '00000000');
+  assert.equal(allowRefusal(r.root, '3', rec, { now: NOW }).length, 2);
+  await pushTick(ctx, later(1));
+  assert.equal(r.remoteHead(), sha);
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
+  assert.deepEqual(notes.map((n) => n.key), ['pushRefused', 'pushAllowed']);
+  // the next range: a new log and the first one changed; neither is covered by what was allowed
+  r.commit('evidence/m3.sql.log', 'applied 3\n');
+  const sha2 = r.commit('evidence/m1.sql.log', 'applied 1 again\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(2));
+  const second = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([second.outcome, second.findings.map((f) => f.file)], ['refused', ['evidence/m1.sql.log', 'evidence/m3.sql.log']]);
+  assert.notEqual(second.refusal, rec.refusal);
+  assert.equal(r.remoteHead(), sha);
+  // allowing the first refusal again adds nothing for the second one
+  assert.equal(allowRefusal(r.root, '3', rec, { now: NOW }).length, 0);
+  await pushTick(ctx, later(3));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused');
+  assert.notEqual(r.remoteHead(), sha2);
+});
+
+// #43, B: push.allow_names, the project's standing allow for evidence it keeps under a forbidden name. The owner puts it
+// on the remote branch (here: a commit pushed by hand); turbo reads it from there.
+const TURBO_CONFIG = '.planning/turbo/config.json';
+const config = (allowNames) => `${JSON.stringify({ push: { mode: 'after-phase', allow_names: allowNames } }, null, 2)}\n`;
+function ownerConfig(r, allowNames) {
+  r.commit(TURBO_CONFIG, typeof allowNames === 'string' ? allowNames : config(allowNames));
+  r.sh('push', '-q', 'origin', 'main');
+}
+const files = (rec) => (rec.findings || []).map((f) => `${f.file} (${f.kind})`);
+
+test('#43: push.allow_names on the remote branch lets the evidence names it matches go; such a file is still refused for a secret line', async () => {
+  const r = pushRepo();
+  ownerConfig(r, ['**/*.sql.log']);
+  const { ctx } = supervisorCtx(r);
+  const clean = r.commit('evidence/m1.sql.log', 'applied 1\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
+  assert.equal(r.remoteHead(), clean);
+  // a log the mask names, with a secret-shaped line in it: refused for the line, not for the name
+  r.commit('evidence/m2.sql.log', `connect with ${GH}\n`);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(1));
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.outcome, files(rec)], ['refused', ['evidence/m2.sql.log (github token)']]);
+  assert.equal(r.remoteHead(), clean);
+  // a log the mask does not name is still refused by its name
+  const other = pushRepo();
+  ownerConfig(other, ['**/*.sql.log']);
+  const o = supervisorCtx(other);
+  other.commit('logs/run.log', 'started\n');
+  ask(other, o.ctx.config.push);
+  await pushTick(o.ctx, NOW);
+  assert.deepEqual(files(readJson(recordFile(other.root, '3'))), ['logs/run.log (forbidden name *.log)']);
+});
+
+test('#43: a lane\'s own config commit grants nothing: the masks come from the remote branch before the range, and one that is no list of masks gives none', async () => {
+  const r = pushRepo();
+  const { ctx, logs } = supervisorCtx(r);
+  // the range itself adds the key, then a log it would match
+  r.commit(TURBO_CONFIG, config(['**/*.sql.log']));
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.equal(rec.outcome, 'refused');
+  assert.ok(files(rec).includes('evidence/m1.sql.log (forbidden name *.log)'), files(rec).join(', '));
+  // the checkout's own config has no say either
+  assert.equal(fs.readFileSync(path.join(r.root, TURBO_CONFIG), 'utf8'), config(['**/*.sql.log']));
+  // a value on the remote that is not a list of masks: no masks, said in the log
+  const bad = pushRepo();
+  ownerConfig(bad, JSON.stringify({ push: { allow_names: '**/*.sql.log' } }));
+  const b = supervisorCtx(bad);
+  bad.commit('evidence/m1.sql.log', 'applied 1\n');
+  ask(bad, b.ctx.config.push);
+  await pushTick(b.ctx, NOW);
+  assert.deepEqual(files(readJson(recordFile(bad.root, '3'))), ['evidence/m1.sql.log (forbidden name *.log)']);
+  assert.ok(b.logs.some((l) => /^push p3: push\.allow_names on the remote branch is not used: invalid turbo config push\.allow_names: /.test(l)), b.logs.join('\n'));
+  assert.ok(!logs.some((l) => /allow_names/.test(l)), 'no key on the remote: nothing to say');
+});
+
+test('#43: a mask never relaxes a name that is a secret by itself, and the refusal says so', async () => {
+  const r = pushRepo();
+  ownerConfig(r, ['**/*.log', '**/.env*', '**/*.pem']);
+  const { ctx, notes } = supervisorCtx(r);
+  r.commit('.env.log', 'X=1\n');
+  r.commit('certs/site.pem', 'cert\n');
+  r.commit('logs/run.log', 'started\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.equal(rec.outcome, 'refused');
+  const never = (mask) => `push.allow_names ${mask} never allows a name that is a secret by itself`;
+  assert.deepEqual(rec.findings, [
+    { file: '.env.log', kind: 'forbidden name .env*', note: never('**/*.log') },
+    { file: 'certs/site.pem', kind: 'forbidden name *.pem', note: never('**/*.pem') },
+  ]);
+  assert.match(notes[0].vars.findings, /\.env\.log \(forbidden name \.env\*; push\.allow_names \*\*\/\*\.log never allows a name that is a secret by itself\)/);
+  // the owner may still allow them after a review, by the refusal's id
+  assert.deepEqual(rec.lines.map((l) => l.file).sort(), ['.env.log', 'certs/site.pem']);
+});
+
+// #43: the masks come from the remote branch, so without this a lane could get one there in two steps: a clean push that
+// adds the key, then the logs in the next one. A range that adds a mask is refused until the owner allows it.
+test('#43: a range that adds a mask to push.allow_names is refused until the owner allows it, so a clean push cannot hand the next one a mask', async () => {
+  const r = pushRepo();
+  const { ctx } = supervisorCtx(r);
+  const before = r.remoteHead();
+  const sha = r.commit(TURBO_CONFIG, config(['**/*.sql.log']));
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.outcome, rec.findings], ['refused', [{ file: TURBO_CONFIG, kind: 'push.allow_names widened', note: 'adds **/*.sql.log' }]]);
+  assert.equal(r.remoteHead(), before);
+  // bound to the masks it adds and to the remote branch it adds them to
+  const fp = scanFingerprint(TURBO_CONFIG, 'push.allow_names widened', `${before}\n**/*.sql.log`);
+  assert.deepEqual(rec.lines, [{ fp, commit: sha, file: TURBO_CONFIG, kind: 'push.allow_names widened' }]);
+  // the owner checked the new mask and allows it: pushed, and from then on it counts
+  allowRefusal(r.root, '3', rec, { now: NOW });
+  await pushTick(ctx, later(1));
+  assert.equal(r.remoteHead(), sha);
+  const log = r.commit('evidence/m1.sql.log', 'applied 1\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(2));
+  assert.equal(r.remoteHead(), log);
+  // a range that drops or keeps masks gains nothing: no finding
+  r.commit(TURBO_CONFIG, config([]));
+  const dropped = r.commit('src/a.mjs', 'export const a = 1;\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(3));
+  assert.equal(r.remoteHead(), dropped);
+  // the same mask added again after the owner dropped it is a new finding: the earlier allow covered that one push
+  r.commit(TURBO_CONFIG, config(['**/*.sql.log']));
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(4));
+  assert.deepEqual(readJson(recordFile(r.root, '3')).findings, [{ file: TURBO_CONFIG, kind: 'push.allow_names widened', note: 'adds **/*.sql.log' }]);
+  assert.equal(r.remoteHead(), dropped);
+});
+
+// F2 of the read of #43: the check read only the files the range's commits change, so a merge that took the config of
+// an older remote commit, whose other parent is the remote tip, brought back a mask the owner had dropped unseen.
+test('#43: a merge that takes back a mask the owner dropped, from a parent the remote holds, is refused as widened', async () => {
+  const r = pushRepo();
+  ownerConfig(r, ['**/*.sql.log']);
+  const older = r.sh('rev-parse', 'HEAD');
+  ownerConfig(r, []);
+  // ordinary work on the older commit, merged with the remote tip keeping its own side: no commit of the range shows
+  // the config, and the tree it pushes has the mask again
+  r.sh('checkout', '-q', '-b', 'side', older);
+  r.commit('src/a.mjs', 'export const a = 1;\n');
+  r.sh('merge', '-q', '-s', 'ours', '--no-edit', 'main');
+  r.sh('checkout', '-q', 'main');
+  r.sh('merge', '-q', '--ff-only', 'side');
+  const { ctx } = supervisorCtx(r);
+  const before = r.remoteHead();
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.outcome, rec.findings], ['refused', [{ file: TURBO_CONFIG, kind: 'push.allow_names widened', note: 'adds **/*.sql.log' }]]);
+  assert.equal(r.remoteHead(), before);
+});
+
+// #43, C: a refused push held the phase's slot with nothing but a log line and a notification; the owner now gets one
+// card per refusal, which status and the brief list like any other, and whose allow option performs the allow.
+const NO_COMMIT = () => ({ committed: true });
+const openCards = (r) => readQuestions(r.root, '3').filter((q) => q.state === 'open');
+async function refusedWithCard(lang = 'en') {
+  const r = pushRepo();
+  const s = supervisorCtx(r);
+  s.ctx.config.lang = lang;
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  r.commit('evidence/m2.sql.log', 'applied 2\n');
+  r.commit('docs/a.md', `${PROSE}\n`);
+  // a credential assignment: a guess, so the card may allow it (a token in its exact form is hard: see below)
+  s.sha = r.commit('src/conf.mjs', `${PW_LINE}\n`);
+  ask(r, s.ctx.config.push);
+  await pushTick(s.ctx, NOW);
+  return { r, ...s, rec: readJson(recordFile(r.root, '3')) };
+}
+
+test('#43: a refused push raises one card for the owner: the hits in its details, never a value; status and the brief list it; never answered automatically', async () => {
+  const { r, ctx, rec } = await refusedWithCard();
+  assert.equal(rec.outcome, 'refused');
+  const cards = openCards(r);
+  assert.equal(cards.length, 1);
+  const q = cards[0];
+  assert.equal(rec.card, q.id);
+  assert.deepEqual([q.phase, q.kind, q.held, q.autoOk, q.allowOther, q.push], ['3', 'decision', true, false, false, { refusal: rec.refusal }]);
+  // the read of #43, F1: the hand push first and recommended (the pane's primary button), then the allow
+  assert.deepEqual(q.options.map((o) => [o.recommended, o.allow === true]), [[true, false], [false, true]]);
+  // what the pane and Telegram show (the question, the context, the options; never the details) names the first paths
+  // and kinds, and where the whole list is; never "the details below"
+  for (const want of ['`evidence/m1.sql.log`', '`evidence/m2.sql.log`', '(`forbidden name *.log`)', '`docs/a.md:1`', '`src/conf.mjs:1`', '(`credential assignment`)', '`turbo-run push-allow 3`']) {
+    assert.ok(q.context.includes(want), `${want} in ${q.context}`);
+  }
+  assert.doesNotMatch(q.context, /details/);
+  assert.ok([...q.context].length <= 400, q.context);
+  // F5: the refusal holds logs, so the allow option names the standing way out
+  assert.match(q.options.find((o) => o.allow).description, /`push\.allow_names`/);
+  const details = q.details.join('\n');
+  for (const want of [rec.refusal, 'evidence/m1.sql.log', 'evidence/m2.sql.log', 'forbidden name *.log', 'docs/a.md:1', 'credential assignment', 'src/conf.mjs:1', `turbo-run push-allow 3 ${rec.refusal}`, 'git push origin main']) {
+    assert.ok(details.includes(want), `${want} in ${details}`);
+  }
+  assert.ok(!JSON.stringify(readQuestions(r.root, '3')).includes('k9k9k9k9k9'), 'never the value');
+  assert.ok(!JSON.stringify(readQuestions(r.root, '3')).includes('rotate-monthly'), 'never the text of a line');
+  // status (the count) and the brief (the list) read the open cards
+  assert.deepEqual(openQuestions(r.root).map((x) => [x.id, x.phase]), [[q.id, '3']]);
+  // turbo's auto-answer never takes it, however long it waits
+  assert.ok(autoChoice(q, [], 'en').skip, JSON.stringify(autoChoice(q, [], 'en')));
+  // the same refusal at the next wave keeps its card
+  r.commit('src/ok.mjs', 'export const ok = 1;\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(1));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).card, openCards(r).map((x) => x.id)], [q.id, [q.id]]);
+  // in Russian too, in the owner's words, with the same technical details
+  const ru = await refusedWithCard('ru');
+  const card = openCards(ru.r)[0];
+  assert.match(card.question, /[А-Яа-яЁё]/);
+  assert.ok(card.details.join('\n').includes(`turbo-run push-allow 3 ${ru.rec.refusal}`));
+  for (const want of ['`evidence/m1.sql.log`', '`src/conf.mjs:1`', '`docs/a.md:1`', 'покажет их все']) assert.ok(card.context.includes(want), `${want} in ${card.context}`);
+  assert.ok([...card.context].length <= 400, card.context);
+  assert.deepEqual(card.options.map((o) => [o.label, o.recommended]), [['Отправлю сам', true], ['Разрешить и отправить', false]]);
+});
+
+// F1 of the read of #43, where the owner answers: the pane (which cuts a card's context at 400 characters) and
+// Telegram (which gives the options their room first) draw the context whole, its first paths in it.
+test('#43: the pane and Telegram show the card\'s context whole, with its first paths, in English and in Russian', async () => {
+  // a bot token's shape, built at run time; the chat id is made up
+  const env = { TURBO_TELEGRAM_TOKEN: `${'123456789'}:${'B'.repeat(35)}`, TURBO_TELEGRAM_CHAT: '4242' };
+  for (const lang of ['en', 'ru']) {
+    const { r } = await refusedWithCard(lang);
+    const [q] = openCards(r);
+    assert.ok(q.context.includes('`evidence/m1.sql.log`'), q.context);
+    const pane = spanText(render({ v: 1, at: NOW.toISOString(), supervisor: { running: true, pid: 1, finished: false, halted: false, failingSince: null, updatedAt: NOW.toISOString() }, range: { from: '3', to: '3' }, lanes: [], questions: [q] }));
+    assert.ok(pane.includes(q.context), `${lang} pane: ${pane}`);
+    const sent = [];
+    let n = 0;
+    const telegram = async (method, body) => {
+      if (method === 'sendMessage') sent.push(body.text);
+      return method === 'sendMessage' ? { message_id: 101 + sent.length } : method === 'getUpdates' ? [] : {};
+    };
+    const config = { ...structuredClone(DEFAULTS), lang, notify: { desktop: false, telegram: true }, answer: { telegram: true } };
+    await telegramTick({ root: r.root, config, deps: { env, telegram, nonce: () => String(++n).padStart(8, '0'), log: () => {}, notify: async () => {}, now: () => NOW } }, NOW, { open: [q] });
+    assert.equal(sent.length, 1, lang);
+    assert.ok(sent[0].includes(q.context), `${lang} telegram: ${sent[0]}`);
+  }
+});
+
+// the option of a push card that allows, by its place on the card (1-based), and the hand push's
+const allowOpt = (q) => q.options.findIndex((o) => o.allow === true) + 1;
+const handOpt = (q) => q.options.findIndex((o) => o.allow !== true) + 1;
+
+test('#43: answering the card with its allow option allows exactly that refusal, and the push goes through at the next check; the card never reaches a lane', async () => {
+  const { r, ctx, rec, sha } = await refusedWithCard();
+  const id = rec.card;
+  const res = answerQuestion({ root: r.root, phase: '3', id, option: allowOpt(openCards(r)[0]), by: 'telegram', now: later(1), commit: NO_COMMIT });
+  assert.equal(res.status, 'recorded');
+  assert.deepEqual([...readAllowed(r.root).allowed].sort(), [...rec.allowable].sort());
+  // acted on at the answer: closed, so no lane is ever handed it as its own answer
+  assert.equal(readQuestions(r.root, '3').find((q) => q.id === id).state, 'delivered');
+  assert.deepEqual(deliveries(r.root, '3'), []);
+  await pushTick(ctx, later(2));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, r.remoteHead()], ['pushed', sha]);
+  assert.deepEqual(openCards(r), []);
+});
+
+test('#43: the card\'s allow is never taken by turbo, a standing rule or the assistant, and an answer about another refusal allows nothing', async () => {
+  const { r, ctx, rec } = await refusedWithCard();
+  const id = rec.card;
+  const k = allowOpt(openCards(r)[0]);
+  assert.equal(k, 2);
+  for (const by of ['auto', 'standing-rule', 'agent']) {
+    assert.throws(() => answerQuestion({ root: r.root, phase: '3', id, option: k, by, commit: NO_COMMIT }), AnswerRefused, by);
+  }
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+  assert.equal(openCards(r)[0].id, id, 'still open');
+  // the record now names another refusal (a later scan replaced it): the card's allow is refused, nothing recorded
+  writeJsonAtomic(recordFile(r.root, '3'), { ...rec, refusal: 'feed0000' });
+  assert.throws(() => answerQuestion({ root: r.root, phase: '3', id, option: k, by: 'session', commit: NO_COMMIT }), (e) => e instanceof AnswerRefused && /refused push/.test(e.message));
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+  writeJsonAtomic(recordFile(r.root, '3'), rec);
+  // a new refusal (the next wave adds a log) replaces the card: the old one is gone, a new one names the new refusal
+  r.commit('evidence/m3.sql.log', 'applied 3\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(1));
+  const next = readJson(recordFile(r.root, '3'));
+  assert.notEqual(next.refusal, rec.refusal);
+  assert.deepEqual(openCards(r).map((q) => [q.id, q.push.refusal]), [[next.card, next.refusal]]);
+  assert.notEqual(next.card, id);
+  assert.throws(() => answerQuestion({ root: r.root, phase: '3', id, option: k, by: 'session', commit: NO_COMMIT }), AnswerRefused);
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+  // the assistant may say the owner pushes by hand: recorded, nothing allowed
+  assert.equal(answerQuestion({ root: r.root, phase: '3', id: next.card, option: handOpt(openCards(r)[0]), by: 'agent', commit: NO_COMMIT }).status, 'recorded');
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+});
+
+test('#43: a refusal with nothing to allow (a Git LFS pointer) asks the owner to push by hand, with no allow option', async () => {
+  const r = pushRepo();
+  const { ctx } = supervisorCtx(r);
+  r.commit('art/big.psd', `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 12\n`);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  const [q] = openCards(r);
+  assert.deepEqual([rec.allowable, q.id, q.kind, q.push, q.options.some((o) => o.allow)], [[], rec.card, 'human-action', { refusal: rec.refusal }, false]);
+  assert.match(q.question, /push the branch by hand/);
+  assert.ok(q.context.includes('`art/big.psd` (`lfs-content-not-scanned`)'), q.context);
+  assert.deepEqual(q.details.slice(0, 3), [`refusal ${rec.refusal}: commit ${rec.sha.slice(0, 7)} to origin/main`, 'push by hand: git push origin main', 'by hand only: art/big.psd (lfs-content-not-scanned)']);
+  // its answer allows nothing and closes it
+  assert.equal(answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by: 'session', commit: NO_COMMIT }).status, 'recorded');
+  assert.deepEqual([readAllowed(r.root).allowed.size, openCards(r)], [0, []]);
+});
+
+// The owner's ruling on the read of #43: no one-click allow ever covers a file whose name marks it as a secret; F4: the
+// allow option is there only when it clears the whole refusal.
+test('#43: a refusal with a file whose name marks it as a secret gets no allow option; a forged one allows nothing; push-allow at a terminal still can', async () => {
+  const r = pushRepo();
+  const { ctx } = supervisorCtx(r);
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  r.commit('.env', 'FEATURE_X=false\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  const [q] = openCards(r);
+  assert.equal(rec.allowable.length, 2, 'both have fingerprints');
+  assert.deepEqual([q.id, q.kind, q.options.some((o) => o.allow)], [rec.card, 'human-action', false]);
+  for (const want of ['`.env` (`forbidden name .env*`)', '`evidence/m1.sql.log` (`forbidden name *.log`)', 'Nothing named or shaped like a secret is allowed from this card', '`turbo-run push-allow 3`']) {
+    assert.ok(q.context.includes(want), `${want} in ${q.context}`);
+  }
+  assert.ok([...q.context].length <= 400, q.context);
+  // a card that offers the allow anyway (a hand-edited questions file) allows nothing at its answer
+  const forged = readQuestions(r.root, '3').map((x) => (x.id === q.id ? { ...x, kind: 'decision', options: [{ label: 'Allow', description: 'x', recommended: false, signal: 'Allow', defer: false, allow: true }, ...x.options] } : x));
+  writeQuestions(r.root, '3', forged);
+  assert.throws(() => answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by: 'telegram', commit: NO_COMMIT }), (e) => e instanceof AnswerRefused && /a file named as a secret or a line in a secret's exact form \(\.env \(forbidden name \.env\*\)\)/.test(e.message));
+  assert.throws(() => allowRefusal(r.root, '3', rec, { now: NOW, card: true }), /no card allows; nothing was allowed/);
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+  // the owner's allow at a terminal lists them first and covers both
+  const lines = [];
+  assert.equal(await runPhaseCommand('push-allow', ['3', rec.refusal], { root: r.root, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { env: { TURBO_LANE: '' } } }), 0, lines.join('\n'));
+  assert.deepEqual([...readAllowed(r.root).allowed].sort(), [...rec.allowable].sort());
+});
+
+// The controller's ruling on the read of #43: a line in a secret's exact form (a key block, a provider's token) gets no
+// one-click allow either. Each hard rule from a real scan of a real commit; made-up values, joined at run time.
+// The controller's ruling on the read of #43: the hand-push answer closes the card, but the refusal stands and holds
+// the phase until it is pushed, so status and the brief go on naming it: the phase, the first finding, the two ways out.
+test('#43: after the hand-push answer closes the card, status and the brief name the standing refusal until the push record says pushed', async () => {
+  const { r, ctx, rec } = await refusedWithCard();
+  const BIN = path.resolve('bin/turbo-run.mjs');
+  const run = (...args) => spawnSync(process.execPath, [BIN, ...args], { cwd: r.root, encoding: 'utf8', windowsHide: true, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', TURBO_UPDATE_CHECK: 'off' } });
+  const q = openCards(r)[0];
+  assert.equal(answerQuestion({ root: r.root, phase: '3', id: q.id, option: handOpt(q), by: 'session', now: later(1), commit: NO_COMMIT }).status, 'recorded');
+  assert.deepEqual(openCards(r), [], 'the card is closed');
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused', 'the refusal stands');
+  const first = `${rec.findings[0].file} (${rec.findings[0].kind})`;
+  const line = `push refused: phase 3 · nothing was pushed: ${first} and ${rec.findings.length - 1} more · push by hand (git push origin main) or check and allow at a terminal (turbo-run push-allow 3)`;
+  const status = run('status');
+  assert.equal(status.status, 0, status.stderr);
+  assert.ok(status.stdout.split(/\r?\n/).includes(line), status.stdout);
+  const brief = run('brief', '--cached-only');
+  assert.equal(brief.status, 0, brief.stderr);
+  assert.match(brief.stdout, /## Turbo now\n[\s\S]*- push refused: phase 3 · /);
+  const next = brief.stdout.slice(brief.stdout.indexOf('## Next'));
+  assert.ok(next.includes(`- ${line}`), next);
+  // in Russian too
+  fs.writeFileSync(path.join(r.root, '.planning', 'turbo', 'config.json'), JSON.stringify({ lang: 'ru' }));
+  assert.match(run('status').stdout, /отправка отклонена: фаза 3 · ничего не отправлено: .* · отправьте вручную \(git push origin main\) или проверьте и разрешите в терминале \(turbo-run push-allow 3\)/);
+  // the owner pushes by hand: the next check records it pushed, and neither names a refusal any more
+  r.sh('push', '-q', 'origin', 'main');
+  await pushTick(ctx, later(2));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
+  assert.doesNotMatch(run('status').stdout, /push refused|отправка отклонена/);
+  assert.doesNotMatch(run('brief', '--cached-only').stdout, /push refused/);
+});
+
+// [rule, line] pairs (a rule name before a colon would itself read as a credential assignment to the self-scan)
+const HARD_LINES = [
+  ['private key', `-----BEGIN ${'RSA PRIVATE'} KEY-----`],
+  ['aws access key', `AKIA${'Q'.repeat(16)}`],
+  ['github token', GH],
+  ['slack token', `xox${'b'}-${'1'.repeat(12)}`],
+  ['api key', `sk-${'z'.repeat(24)}`],
+  ['jwt', ['eyJ', 'a'.repeat(12), '.', 'b'.repeat(12), '.', 'c'.repeat(12)].join('')],
+  ['bot token', `${'123456789'}:${'A'.repeat(35)}`],
+  ['bearer token', `Bearer ${'x'.repeat(24)}`],
+];
+
+test('#43: a refusal holding a line in a secret\'s exact form gets no allow option, for each such rule; a credential assignment alone keeps it', () => {
+  const r = pushRepo();
+  // every rule of the scan but the credential assignment is hard, and each is checked below
+  assert.deepEqual(SECRET_RULES.map(([rule]) => rule).filter((rule) => !lineRuleIsSoft(rule)).sort(), HARD_LINES.map(([rule]) => rule).sort());
+  const cardOf = (phase, base, sha) => {
+    const where = new Map();
+    const findings = scanRange(r.git, base, sha, { fingerprints: where });
+    const lines = [...where].map(([fp, w]) => ({ fp, ...w }));
+    const rec = { refusal: 'abcd0123', sha, remote: 'origin', branch: 'main', findings, lines, allowable: lines.map((l) => l.fp) };
+    const id = raisePushCard(r.root, phase, rec, { now: NOW });
+    return { rec, q: readQuestions(r.root, phase).find((x) => x.id === id) };
+  };
+  HARD_LINES.forEach(([rule, text], i) => {
+    const base = r.sh('rev-parse', 'HEAD');
+    const { rec, q } = cardOf(`h${i}`, base, r.commit(`notes/n${i}.md`, `see ${text}\n`));
+    assert.ok(rec.findings.some((f) => f.kind === rule), `${rule}: ${JSON.stringify(rec.findings)}`);
+    assert.ok(hardHits(rec).some((l) => l.kind === rule), rule);
+    assert.deepEqual([q.kind, q.options.some((o) => o.allow === true)], ['human-action', false], rule);
+    assert.ok(q.context.includes('Nothing named or shaped like a secret is allowed from this card'), `${rule}: ${q.context}`);
+  });
+  const base = r.sh('rev-parse', 'HEAD');
+  const { q } = cardOf('soft', base, r.commit('notes/soft.md', `${PROSE}\n`));
+  assert.deepEqual([q.kind, q.options.some((o) => o.allow === true)], ['decision', true]);
+});
+
+test('#43: a forged allow on the card of a refusal holding a token line allows nothing, for the owner or the assistant; push-allow at a terminal does', async () => {
+  const r = pushRepo();
+  const { ctx } = supervisorCtx(r);
+  r.commit('docs/run.md', `see ${GH}\n`);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  const [q] = openCards(r);
+  assert.deepEqual([q.id, q.kind, q.options.some((o) => o.allow)], [rec.card, 'human-action', false]);
+  // a card that offers the allow anyway (a hand-edited questions file)
+  writeQuestions(r.root, '3', readQuestions(r.root, '3').map((x) => (x.id === q.id ? { ...x, kind: 'decision', options: [{ label: 'Allow', description: 'x', recommended: false, signal: 'Allow', defer: false, allow: true }, ...x.options] } : x)));
+  for (const by of ['telegram', 'pane', 'session', 'agent']) {
+    assert.throws(() => answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by, commit: NO_COMMIT }), AnswerRefused, by);
+  }
+  assert.throws(() => answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by: 'session', commit: NO_COMMIT }), /docs\/run\.md:1 \(github token\)/);
+  assert.throws(() => allowRefusal(r.root, '3', rec, { now: NOW, card: true }), /no card allows; nothing was allowed/);
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+  const lines = [];
+  assert.equal(await runPhaseCommand('push-allow', ['3', rec.refusal], { root: r.root, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { env: { TURBO_LANE: '' } } }), 0, lines.join('\n'));
+  assert.deepEqual([...readAllowed(r.root).allowed].sort(), [...rec.allowable].sort());
+  await pushTick(ctx, later(1));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
+});
+
+// m1 of the read of 0.11.14 (R3): the record a lane's file tools can write classed each hit by its kind. Relabel the
+// token line and the .env version as soft, give the card an allow option, and the owner's click allowed them; the next
+// tick pushed. The scan classes each hit by its own rule and path: a card's allow covers a soft one only.
+test('#43, m1: a card allow of hits a forged record calls soft allows no hard one; the scan reclasses each from its rule, and push-allow at a terminal still allows them', async () => {
+  const r = pushRepo();
+  const { ctx, notes, logs } = supervisorCtx(r);
+  const before = r.remoteHead();
+  r.commit('docs/run.md', `see ${GH}\n`);
+  r.commit('.env', 'X=1\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual(rec.findings.map((f) => f.kind), ['forbidden name .env*', 'github token']);
+  const soft = { ...rec, findings: rec.findings.map((f) => ({ ...f, kind: f.file === '.env' ? 'forbidden name *.log' : CRED })), lines: rec.lines.map((l) => ({ ...l, file: l.file === '.env' ? 'x.log' : l.file, kind: Number.isInteger(l.line) ? CRED : 'forbidden name *.log' })) };
+  writeJsonAtomic(recordFile(r.root, '3'), soft);
+  assert.deepEqual(hardHits(soft), []);
+  const [q] = openCards(r);
+  writeQuestions(r.root, '3', readQuestions(r.root, '3').map((x) => (x.id === q.id ? { ...x, kind: 'decision', options: [{ label: 'Allow', description: 'x', recommended: false, signal: 'Allow', defer: false, allow: true }, ...x.options] } : x)));
+  assert.equal(answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by: 'pane', commit: NO_COMMIT }).status, 'recorded');
+  notes.length = 0;
+  logs.length = 0;
+  await pushTick(ctx, later(1));
+  const again = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([again.outcome, again.findings, r.remoteHead()], ['refused', rec.findings, before]);
+  assert.deepEqual([...readAllowed(r.root).cardOnly].sort(), [...rec.allowable].sort());
+  // m-D of the review of ed971e9: the allow is told by what the scan honoured, here none, so no "allowed" notice
+  assert.ok(logs.includes(`push p3: the allow file changed: 0 findings of the last refusal allowed; scanned ${rec.sha.slice(0, 7)} again`), logs.join('\n'));
+  assert.deepEqual(notes.map((n) => n.key), ['pushRefused']);
+  // the owner checks them and allows them at a terminal: that allow covers them
+  const lines = [];
+  assert.equal(await runPhaseCommand('push-allow', ['3', again.refusal], { root: r.root, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { env: { TURBO_LANE: '' } } }), 0, lines.join('\n'));
+  assert.deepEqual(readAllowed(r.root).cardOnly.size, 0);
+  notes.length = 0;
+  await pushTick(ctx, later(2));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
+  assert.deepEqual(notes, [{ key: 'pushAllowed', vars: { phase: '3', count: 2 } }]);
+});
+
+// m-A of the review of ed971e9 (exp-r3b): an allow file whose last line has no newline (edited by hand) glued the
+// card's "# card" header to that line, so the forged card's fingerprints read as allowed at a terminal and a private
+// key block and a .pem file went out. Key lines joined at run time.
+test('#43, m-A: a card allow appended to an allow file with no final newline still goes under its own "# card" header; the forged hard hits stay refused', async () => {
+  const r = pushRepo();
+  const { ctx } = supervisorCtx(r);
+  const before = r.remoteHead();
+  const begin = ['-----BEGIN', `${'RSA PRIVATE'} KEY-----`].join(' ');
+  const end = ['-----END', `${'RSA PRIVATE'} KEY-----`].join(' ');
+  r.commit('docs/run.md', ['# staging', begin, createHash('sha512').update('m-A body').digest('base64'), end, ''].join('\n'));
+  r.commit('deploy/staging.pem', `${begin}\n${createHash('sha512').update('m-A pem').digest('base64')}\n${end}\n`);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual(rec.findings.map((f) => `${f.file} (${f.kind})`), ['deploy/staging.pem (forbidden name *.pem)', 'deploy/staging.pem (private key)', 'docs/run.md (private key)']);
+  // the owner's own allow file, its last line with no newline
+  fs.mkdirSync(path.dirname(allowFile(r.root)), { recursive: true });
+  fs.writeFileSync(allowFile(r.root), '# phase 2, refusal 1234abcd, by hand\n0123456789abcdef');
+  const soft = { ...rec, lines: rec.lines.map((l) => ({ ...l, file: Number.isInteger(l.line) ? l.file : 'logs/x.log', kind: Number.isInteger(l.line) ? CRED : 'forbidden name *.log' })) };
+  writeJsonAtomic(recordFile(r.root, '3'), soft);
+  const [q] = openCards(r);
+  writeQuestions(r.root, '3', readQuestions(r.root, '3').map((x) => (x.id === q.id ? { ...x, kind: 'decision', options: [{ label: 'Allow', description: 'x', recommended: false, signal: 'Allow', defer: false, allow: true }, ...x.options] } : x)));
+  assert.equal(answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by: 'pane', commit: NO_COMMIT }).status, 'recorded');
+  await pushTick(ctx, later(1));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, r.remoteHead()], ['refused', before]);
+  const text = fs.readFileSync(allowFile(r.root), 'utf8');
+  assert.match(text, /^0123456789abcdef\n# card, phase 3, /m);
+  assert.deepEqual([readAllowed(r.root).allowed.has('0123456789abcdef'), [...readAllowed(r.root).cardOnly].sort()], [true, [...rec.allowable].sort()]);
+});
+
+// N4 of the re-review of ee5ae0e (its exp-honoured): the tick that scans an allowed refusal again ran out of its
+// budget after the scan, before the push; the next tick resumed it and told the allow a second time.
+test('#43, N4: the allow is told once when the push waits for the next tick after its scan', async () => {
+  const r = pushRepo();
+  const { ctx, notes } = supervisorCtx(r);
+  let base = NOW.getTime();
+  let jump = false;
+  let arm = false;
+  ctx.deps.now = () => new Date(base + (jump ? 24 * 3600e3 : 0));
+  const inner = ctx.deps.git;
+  // the clock jumps past the tick's budget right after the scan's last git call (the commit messages)
+  ctx.deps.git = (args, opts) => {
+    const out = inner(args, opts);
+    if (arm && args.includes('--format=%H%n%B')) jump = true;
+    return out;
+  };
+  const sha = r.commit('docs/notes.md', `${['API_TOKEN', 'abc123def456'].join('=')}\n`);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, new Date(base));
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.equal(rec.outcome, 'refused');
+  allowRefusal(r.root, '3', rec, { now: new Date(base) });
+  arm = true;
+  await pushTick(ctx, new Date(base + 60e3));
+  assert.equal(readJson(recordFile(r.root, '3')).deferred?.requestId, rec.requestId);
+  arm = false;
+  jump = false;
+  base += 120e3;
+  await pushTick(ctx, new Date(base));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, r.remoteHead()], ['pushed', sha]);
+  assert.deepEqual(notes.map((n) => n.key), ['pushRefused', 'pushAllowed']);
+});
+
+test('#43: the card closes when the refused range is pushed by hand, and a lane\'s own session cannot answer it', async () => {
+  const { r, ctx, rec } = await refusedWithCard();
+  const home = process.env.CLAUDE_CONFIG_DIR;
+  const JOB = 'c0ffee43';
+  fs.mkdirSync(path.join(home, 'jobs', JOB), { recursive: true });
+  writeJsonAtomic(path.join(r.root, '.planning', 'turbo', 'run', 'supervisor.json'), { lane: { phase: '3', sessionId: JOB } });
+  const answer = async (env) => {
+    const lines = [];
+    const code = await runPhaseCommand('answer', ['3', rec.card, '--option', '2', '--by', 'session'], { root: r.root, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { env: { CLAUDE_CONFIG_DIR: home, TURBO_LANE: '', ...env }, supervisorAlive: () => false, commit: NO_COMMIT } });
+    return { code, text: lines.join('\n') };
+  };
+  const lane = await answer({ CLAUDE_CODE_SESSION_ID: `${JOB}-1111-4111-8111-111111111111` });
+  assert.equal(lane.code, 1);
+  assert.match(lane.text, /^refused: this is the session of the lane of phase 3: a card that allows a refused push is the owner's to answer/);
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+  // the owner pushes the range by hand: the next check sees it, and the card is gone
+  r.sh('push', '-q', 'origin', 'main');
+  await pushTick(ctx, later(1));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, openCards(r)], ['pushed', []]);
 });

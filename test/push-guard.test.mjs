@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { maskOutput, forbiddenName } from '../lib/push-guard.mjs';
+import { createHash } from 'node:crypto';
+import { maskOutput, forbiddenName, nameIsSoft, codeCredential, isCodeFile, entropy, ENTROPY_MIN, ENTROPY_MIN_HEX, CREDENTIAL_RULE } from '../lib/push-guard.mjs';
 import { SECRET_RULES } from '../lib/secrets.mjs';
 
 test('the push and CI sources and tests hold no line the push scan would refuse, so turbo can push gsd-turbo itself', () => {
@@ -48,6 +49,259 @@ test('#20: the committed .env templates are no forbidden names (their lines are 
   for (const file of ['.env.example', 'app/.env.sample', '.env.template', 'cfg/.env.dist', '.ENV.Example']) assert.equal(forbiddenName(file), null, file);
   for (const file of ['.env', '.env.local', '.env.production', '.env.example.local', '.env.local.example', '.env.examples', '.env.example.bak', '.env-example', '.envrc']) {
     assert.equal(forbiddenName(file), 'forbidden name .env*', file);
+  }
+});
+
+// #43: push.allow_names may relax only the names that are evidence, never a name that is a secret by itself
+test('#43: only *.log is a soft forbidden name; a name that also matches a hard entry is hard', () => {
+  for (const file of ['logs/run.log', 'evidence/m1.SQL.LOG', 'a.sql.log']) assert.equal(nameIsSoft(file), true, file);
+  for (const file of ['.env', '.env.log', 'x/bot.session', 'data/app.db', 'a.sqlite', 'cfg/accounts.json', 'certs/site.pem', 'id.key', 'README.md', 'lib/log.mjs', '']) {
+    assert.equal(nameIsSoft(file), false, file);
+  }
+  // the class leaves the finding as it was: .env.log is still refused as .env*
+  assert.equal(forbiddenName('.env.log'), 'forbidden name .env*');
+});
+
+// #44: the shared credential rule matched code. In a code file a credential needs a quoted literal or a long
+// high-entropy bare word; anywhere else a bare value stays a finding. Every line is joined at run time (this file is
+// scanned by the test above), and every value is made up: hashes of fixed text, never a real or real-looking secret.
+const kv = (key, value, sep = ' = ') => [key, value].join(sep);
+const WORD = createHash('sha256').update('push-guard fixture word').digest('base64').replace(/=+$/, '');
+const HEX = createHash('sha256').update('push-guard fixture hex').digest('hex');
+const SHARED = SECRET_RULES.find(([rule]) => rule === CREDENTIAL_RULE)[1];
+
+test('#44: in a code file a constant, a destructured default, a call or the next NAME= after an empty assignment is no credential, though the shared rule matches each', () => {
+  const lines = [
+    kv('password', 'PASSWORD', ': '),
+    `const { ${kv('token', 'ADMIN_TOKEN')} } = {};`,
+    `run('${kv('API_TOKEN', ' NODE_ENV', '=')}=test node x.js');`,
+    kv('password', 'getpass()'),
+    kv('token', 'ADMIN_TOKEN_V2_STAGING_2024;'),
+    kv('token', 'authTokenV2FromServer;'),
+    kv('secret', 'SessionSecretForUser2024'),
+    // a long word, but not a high-entropy one
+    kv('token', 'aaaa1111bbbb2222cccc3333'),
+  ];
+  for (const line of lines) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), false, line);
+  }
+});
+
+test('#44: in a code file a quoted literal or a long high-entropy bare word stays a credential, also after an empty assignment on the same line', () => {
+  const lines = [
+    kv('const password', `'${'k9'.repeat(5)}'`),
+    kv('token', `"${HEX.slice(0, 12)}"`, ': '),
+    kv('secret', `\`${'m4'.repeat(4)}\``),
+    kv('api_key', WORD, '='),
+    `// ${kv('token', WORD.slice(0, 24))}`,
+    kv('secret', `${HEX.slice(0, 20)};`),
+    `${kv('TOKEN', '', '=')} ${kv('API_KEY', WORD, '=')}`,
+    // a short made-up prefix before hex digits: snake-shaped, but no name (a word of a name is shorter than 20)
+    `// ${kv('token', `acme_v1_${HEX.slice(0, 40)}`)}`,
+    kv('TOKEN', `ACME_${HEX.slice(0, 40).toUpperCase()}`),
+  ];
+  for (const line of lines) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), true, line);
+  }
+  // the fixtures' own words are as high-entropy as the rule asks
+  assert.ok(entropy(WORD.slice(0, 24)) >= ENTROPY_MIN && entropy(HEX.slice(0, 20)) >= ENTROPY_MIN_HEX);
+  assert.equal(entropy('aaaa'), 0);
+});
+
+// M1 (a) of the read of 0.11.14: the word of a bare value ends at the first character outside a token's alphabet, so
+// a long high-entropy token followed by a \n escape, a backtick, &&, | or . is still one
+const TOK = createHash('sha256').update('push-guard fixture token').digest('base64url').slice(0, 24);
+test('#44, M1: in a code file a long high-entropy word stays a credential whatever character ends it', () => {
+  const assign = kv('API_TOKEN', TOK, '=');
+  assert.equal(codeCredential(kv('token', TOK)), true, 'the token on its own');
+  const lines = [
+    `cmd = "x"; s = 'a'+ "${assign}\\nNEXT=1"`,
+    `run(\`${assign}\`)`,
+    `run("${assign}&&node x.js")`,
+    `run("${assign}|sh")`,
+    `x = "${assign}.trim"`,
+  ];
+  for (const line of lines) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), true, line);
+  }
+  // a long word right before ( is the name of a call when it is shaped like one, as before
+  // N2 of the re-review of ee5ae0e: with any number of acronyms
+  const names = ['issueOAuth2TokenForUserId(req);', 'createHTTPClientWithRetries(cfg);', 'getJWTFromHTTPHeader(req);', 'fetchOAuthTokenFromAPI(code);', 'loadAPIKeyFromAWSSecrets();', 'parseJSONWebTokenFromURL(location.href);', 'GenerateJWTFromHTTPRequest(r)', 'CreateJWTForOAuthClient(client);', 'buildJWTWithRSASignature(claims);'];
+  for (const call of names.map((n) => kv('token', n))) {
+    assert.ok(SHARED.test(call), call);
+    assert.equal(codeCredential(call), false, call);
+  }
+});
+
+// M-B of the review of ed971e9, the controller's ruling: every run of a token's alphabet in the value is read, not
+// only the first, so a token behind a prefix and a dot or a colon is one; a token right before ( is no call's name
+const b62 = (seed, n) => [...createHash('sha512').update(seed).digest()].slice(0, n).map((b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[b % 62]).join('');
+test('#44, M-B: in a code file a token after a prefix and a dot or a colon, or right before a (, is a credential', () => {
+  const sendgrid = ['SG', b62('sg1', 22), b62('sg2', 43)].join('.');
+  const lines = [
+    `# ${kv('SENDGRID_API_KEY', sendgrid, '=')}`,
+    `run("${kv('SENDGRID_API_KEY', sendgrid, '=')} node x.js");`,
+    `# ${kv('MAPBOX_TOKEN', ['sk', `eyJ1Ijoi${b62('mb1', 40)}`, b62('mb2', 22)].join('.'), '=')}`,
+    `# ${kv('API_TOKEN', `api:${b62('ap', 32)}`, '=')}`,
+    `# ${kv('API_TOKEN', `${TOK}(staging)`, '=')}`,
+  ];
+  for (const line of lines) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(SECRET_RULES.filter(([, re]) => re.test(line)).length, 1, `only the credential rule matches ${line}`);
+    assert.equal(codeCredential(line), true, line);
+  }
+  // N3 of the re-review of ee5ae0e: a run with a / and letters of one case is a path or a URL's tail
+  const paths = [
+    `# ${kv('API_TOKEN', 'https://vault.internal/v1/secret/data/api-token', '=')}`,
+    `# ${kv('API_KEY', '/home/app/.config/service/api-key-v2.txt', '=')}`,
+    `# ${kv('DB_PASSWORD', 'secretKeyRef:postgres-credentials-v2/password', '=')}`,
+  ];
+  for (const line of paths) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), false, line);
+  }
+});
+
+// The read of 0.11.14 measured random tokens after a credential key in a code file that were no finding: 59 of 2000
+// 20-digit hex, 8 of 24-digit hex, 96 of 20-character base62, 89 UUIDs, 1 of 32-digit hex (the hex entropy floor on
+// short words, the entropy floor on a UUID's dashes, a digit asked of a base62 word, the camel name shape). Tokens of a
+// deterministic generator (mulberry32), joined at run time: a random hex, base62 or UUID token of 20 characters or more
+// that the shared rule matches is a finding, every one. The shared rule itself (lib/secrets.mjs, the same in every file
+// and in the old guard) reads a word of letters only that starts in lowercase and has a capital after a lowercase
+// letter as a camelCase identifier, so such a token is no finding anywhere; only those are left out.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+test('#44: in a code file a random hex, base62 or UUID token of 20 characters or more after a credential key is a finding, every one of 300 per kind', () => {
+  const rnd = mulberry32(0x01114);
+  const HEXA = '0123456789abcdef';
+  const B62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const draw = (alphabet, n) => Array.from({ length: n }, () => alphabet[Math.floor(rnd() * alphabet.length)]).join('');
+  const uuid = () => {
+    const h = draw(HEXA, 32);
+    return [h.slice(0, 8), h.slice(8, 12), `4${h.slice(13, 16)}`, `${'89ab'[Math.floor(rnd() * 4)]}${h.slice(17, 20)}`, h.slice(20)].join('-');
+  };
+  const kinds = {
+    'hex 20': () => draw(HEXA, 20), 'hex 24': () => draw(HEXA, 24), 'hex 32': () => draw(HEXA, 32), 'hex 40': () => draw(HEXA, 40),
+    'HEX 20': () => draw(HEXA, 20).toUpperCase(), 'base62 20': () => draw(B62, 20), 'base62 24': () => draw(B62, 24),
+    'base62 32': () => draw(B62, 32), uuid, UUID: () => uuid().toUpperCase(),
+  };
+  const missed = {};
+  const identifiers = [];
+  for (const [kind, make] of Object.entries(kinds)) {
+    const words = Array.from({ length: 300 }, make);
+    const shared = words.filter((w) => SHARED.test(kv('token', w)));
+    identifiers.push(...words.filter((w) => !shared.includes(w)));
+    const out = shared.filter((w) => !codeCredential(kv('token', w)));
+    if (out.length) missed[kind] = out;
+  }
+  assert.deepEqual(missed, {});
+  for (const w of identifiers) assert.match(w, /^[a-z][A-Za-z]*[a-z][A-Z][A-Za-z]*$/, `only a camelCase-shaped word of letters is left to the shared rule: ${w}`);
+});
+
+// M1 (b) of the read of 0.11.14: a value that is code may still carry a quoted literal later in its expression, a
+// secret default being a common way one gets committed
+test('#44, M1: in a code file a call or an expression with a quoted literal default or argument is a credential; a call that names what it looks up is not', () => {
+  const lit = `S3cret-${'x9'.repeat(3)}`;
+  const found = [
+    kv('DB_PASSWORD', `os.getenv("DB_PASSWORD", "${lit}")`),
+    kv('API_TOKEN', `os.environ.get("API_TOKEN") or "${lit}"`),
+    kv('DB_PASSWORD', `ENV.fetch('DB_PASSWORD', '${lit}')`),
+    `const ${kv('API_KEY', `readEnv('API_KEY') || '${lit}';`)}`,
+    `const ${kv('API_KEY', `readEnv('API_KEY') ?? \`${lit}\`;`)}`,
+    `$${kv('password', `getenv('DB_PASSWORD') ?: '${lit}';`)}`,
+    kv('secret', `base64.b64decode("${lit}")`),
+    // M-A of the review of ed971e9: a literal is judged by its shape wherever it stands in the expression, after a
+    // keyword argument, in a conditional, a block or an object as much as after , or (
+    kv('DB_PASSWORD', `config("DB_PASSWORD", default="${lit}")`),
+    kv('DB_PASSWORD', `os.getenv("DB_PASSWORD", default="${lit}")`),
+    kv('DB_PASSWORD', `env.str("DB_PASSWORD", default="${lit}")`),
+    kv('API_TOKEN', `os.environ.get("API_TOKEN") if USE_ENV else "${lit}"`),
+    kv('DB_PASSWORD', `ENV.fetch("DB_PASSWORD") { "${lit}" }`),
+    `const ${kv('DB_PASSWORD', `readEnv("DB_PASSWORD", { fallback: "${lit}" });`)}`,
+    // N1 of the re-review of ee5ae0e: letters only, but no key: a random mix of cases
+    kv('DB_PASSWORD', `os.getenv("DB_PASSWORD", "${['xKqPzRt', 'WmNvBcDfG'].join('')}")`),
+    kv('API_TOKEN', `os.environ.get("API_TOKEN") or "${['qWeRtY', 'uIoP'].join('')}"`),
+  ];
+  for (const line of found) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), true, line);
+  }
+  const code = [
+    kv('password', 'getpass()'),
+    kv('DB_PASSWORD', 'os.getenv("DB_PASSWORD")'),
+    kv('password', `request.POST.get('password', '')`),
+    kv('token', 'request.headers.get("x-api-key")'),
+    kv('password', 'pathlib.Path("/run/secrets/db_password").read_text()'),
+    kv('token', 'requests.post("https://auth.example.com/oauth2/token").json()'),
+    kv('token', 'hashlib.sha256(raw).hexdigest()'),
+    // a literal after the statement ends is not the value's
+    `${kv('token', 'getToken();')} log(x, "${lit}")`,
+    // M-A: a literal that names what the code looks up, wherever it stands; a letter-only default such as postgres is
+    // a name too (the controller's accepted cost)
+    kv('token', 'getattr(settings, "GITHUB_TOKEN", None)'),
+    `const ${kv('token', '_.get(config, "auth.token");')}`,
+    kv('TOKEN', 'os.path.join(BASE_DIR, "token.json")'),
+    kv('token', 'cookies.get(req, "session_token");'),
+    kv('token', 'localStorage.getItem("token") || "anonymous";'),
+    kv('secret', 'fs.readFileSync(path.join(__dirname, "keys", "jwt-secret.pem"), "utf8");'),
+    kv('DB_PASSWORD', 'os.getenv("DB_PASSWORD", "postgres")'),
+    // N1: a key's parts are each of one case, one capitalized word or camel case
+    kv('token', 'headers.get("Authorization", "Bearer")'),
+    kv('token', 'config.get("authToken", "ServiceAccount.accessToken")'),
+  ];
+  for (const line of code) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), false, line);
+  }
+});
+
+// N1 of the re-review of ee5ae0e: a random default of a lookup, by its length and alphabet, is missed at most as often
+// as the reviewer measured after the fix (of 20000 each, its exp-defaults): a letters-only one only when it reads as a
+// key by chance (one case, one capitalized word, camel case)
+test('#44, N1: in a code file a random literal default of a lookup is a finding, missed no more often than measured', () => {
+  const rnd = mulberry32(0x11140);
+  const B62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const alphabets = { base62: B62, 'password chars': `${B62}!@#$%^&*` };
+  const forms = {
+    getenv: (l) => kv('DB_PASSWORD', `os.getenv("DB_PASSWORD", "${l}")`),
+    or: (l) => kv('API_TOKEN', `os.environ.get("API_TOKEN") or "${l}"`),
+  };
+  // the reviewer's post-fix misses per 20000: [getenv, or] by alphabet and length
+  const bound = {
+    base62: { 8: [737, 728], 12: [166, 165], 16: [37, 49], 24: [4, 1] },
+    'password chars': { 8: [401, 439], 12: [66, 57], 16: [14, 10], 24: [0, 0] },
+  };
+  const over = [];
+  for (const [alpha, chars] of Object.entries(alphabets)) {
+    for (const n of [8, 12, 16, 24]) {
+      Object.values(forms).forEach((form, f) => {
+        let missed = 0;
+        for (let i = 0; i < 20000; i++) {
+          const l = Array.from({ length: n }, () => chars[Math.floor(rnd() * chars.length)]).join('');
+          if (!codeCredential(form(l))) missed += 1;
+        }
+        if (missed > bound[alpha][n][f]) over.push(`${Object.keys(forms)[f]} ${alpha} ${n}: ${missed} > ${bound[alpha][n][f]}`);
+      });
+    }
+  }
+  assert.deepEqual(over, []);
+});
+
+test('#44: code files by their extension, any case; env, ini, yaml, properties, shell, json, markdown and extensionless files are not', () => {
+  for (const file of ['src/a.mjs', 'A.JS', 'b.ts', 'c.tsx', 'd.py', 'e.go', 'f.rb', 'g.java', 'h.cs', 'i.php', 'j.rs', 'k.kt']) assert.equal(isCodeFile(file), true, file);
+  for (const file of ['.env', 'app/.env.local', 'cfg/app.ini', 'k8s/app.yaml', 'x.yml', 'db.properties', 'run.sh', 'a.json', 'README.md', 'Dockerfile', '.dbrc', '.js', 'notes.txt', '']) {
+    assert.equal(isCodeFile(file), false, file);
   }
 });
 

@@ -54,6 +54,13 @@ const SINCE_STAGE5 = {
   ], [
     'run `gsd-pause-work` (`--role turbo-pN` as above), `turbo-run state-sync N`',
     'run `gsd-pause-work`, `turbo-run state-sync N`',
+  ], [
+    // v0.11.14 (#50): what integrate took from the lane's own edits of the shared planning files, and its lost state
+    " Lines `dropped: <file>: …` after them name this phase's own edits of those three files that main's copy replaced (the phase's inbox gets the same as a note): they are gone from this branch, so never count on them later; this phase's results belong in its phase directory, and an edit of those files that must reach the main branch is not this lane's.",
+    '',
+  ], [
+    "\n   - exit 5 with `lost: <file>: <hunks>` lines: the resolution you staged left out changes this phase made there; nothing is committed. Put each back on top of the main branch's change, `git add` the file and run `turbo-run integrate N` again. When one cannot be kept that way (you redid it in another form on top of main's change, or it no longer fits), **stop for the owner** with a decision (`turbo-run ask N`): the file and the change, in plain words; the options: keep the merge as it is resolved (then `turbo-run integrate N --keep-resolution`, which commits that same resolution only), or stop the phase here.",
+    '',
   ], [WINDOW_LINE, '']],
   'turbo-prep': [[WINDOW_LINE, '']],
 };

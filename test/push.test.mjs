@@ -857,6 +857,10 @@ const heldCases = [
       ['app/e.py', ['API_TOKEN', `${createHash('sha256').update('held call').digest('base64url').slice(0, 24)}(staging)`, '=', '# ']],
     ];
   }),
+  // N1 of the re-review of ee5ae0e: a default of 16 random letters (its exp-upgrade2)
+  heldFiles('N1, a letters-only random default of a lookup', () => [
+    ['app/settings.py', ['DB_PASSWORD', `os.getenv("DB_PASSWORD", "${['xKqPzRt', 'WmNvBcDfG'].join('')}")`]],
+  ]),
 ];
 // one commit of code files, each with one credential line [key, value, separator, before, after] joined at run time
 function heldFiles(what, lines) {

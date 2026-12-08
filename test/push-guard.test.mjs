@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { maskOutput, forbiddenName, nameIsSoft } from '../lib/push-guard.mjs';
+import { createHash } from 'node:crypto';
+import { maskOutput, forbiddenName, nameIsSoft, codeCredential, isCodeFile, entropy, ENTROPY_MIN, ENTROPY_MIN_HEX, CREDENTIAL_RULE } from '../lib/push-guard.mjs';
 import { SECRET_RULES } from '../lib/secrets.mjs';
 
 test('the push and CI sources and tests hold no line the push scan would refuse, so turbo can push gsd-turbo itself', () => {
@@ -59,6 +60,58 @@ test('#43: only *.log is a soft forbidden name; a name that also matches a hard 
   }
   // the class leaves the finding as it was: .env.log is still refused as .env*
   assert.equal(forbiddenName('.env.log'), 'forbidden name .env*');
+});
+
+// #44: the shared credential rule matched code. In a code file a credential needs a quoted literal or a long
+// high-entropy bare word; anywhere else a bare value stays a finding. Every line is joined at run time (this file is
+// scanned by the test above), and every value is made up: hashes of fixed text, never a real or real-looking secret.
+const kv = (key, value, sep = ' = ') => [key, value].join(sep);
+const WORD = createHash('sha256').update('push-guard fixture word').digest('base64').replace(/=+$/, '');
+const HEX = createHash('sha256').update('push-guard fixture hex').digest('hex');
+const SHARED = SECRET_RULES.find(([rule]) => rule === CREDENTIAL_RULE)[1];
+
+test('#44: in a code file a constant, a destructured default, a call or the next NAME= after an empty assignment is no credential, though the shared rule matches each', () => {
+  const lines = [
+    kv('password', 'PASSWORD', ': '),
+    `const { ${kv('token', 'ADMIN_TOKEN')} } = {};`,
+    `run('${kv('API_TOKEN', ' NODE_ENV', '=')}=test node x.js');`,
+    kv('password', 'getpass()'),
+    kv('token', 'ADMIN_TOKEN_V2_STAGING_2024;'),
+    kv('token', 'authTokenV2FromServer;'),
+    kv('secret', 'SessionSecretForUser2024'),
+    // a long word, but not a high-entropy one
+    kv('token', 'aaaa1111bbbb2222cccc3333'),
+  ];
+  for (const line of lines) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), false, line);
+  }
+});
+
+test('#44: in a code file a quoted literal or a long high-entropy bare word stays a credential, also after an empty assignment on the same line', () => {
+  const lines = [
+    kv('const password', `'${'k9'.repeat(5)}'`),
+    kv('token', `"${HEX.slice(0, 12)}"`, ': '),
+    kv('secret', `\`${'m4'.repeat(4)}\``),
+    kv('api_key', WORD, '='),
+    `// ${kv('token', WORD.slice(0, 24))}`,
+    kv('secret', `${HEX.slice(0, 20)};`),
+    `${kv('TOKEN', '', '=')} ${kv('API_KEY', WORD, '=')}`,
+  ];
+  for (const line of lines) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), true, line);
+  }
+  // the fixtures' own words are as high-entropy as the rule asks
+  assert.ok(entropy(WORD.slice(0, 24)) >= ENTROPY_MIN && entropy(HEX.slice(0, 20)) >= ENTROPY_MIN_HEX);
+  assert.equal(entropy('aaaa'), 0);
+});
+
+test('#44: code files by their extension, any case; env, ini, yaml, properties, shell, json, markdown and extensionless files are not', () => {
+  for (const file of ['src/a.mjs', 'A.JS', 'b.ts', 'c.tsx', 'd.py', 'e.go', 'f.rb', 'g.java', 'h.cs', 'i.php', 'j.rs', 'k.kt']) assert.equal(isCodeFile(file), true, file);
+  for (const file of ['.env', 'app/.env.local', 'cfg/app.ini', 'k8s/app.yaml', 'x.yml', 'db.properties', 'run.sh', 'a.json', 'README.md', 'Dockerfile', '.dbrc', '.js', 'notes.txt', '']) {
+    assert.equal(isCodeFile(file), false, file);
+  }
 });
 
 test('maskOutput masks a whole private key block, not only its first line, and a block cut off at the end', () => {

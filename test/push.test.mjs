@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { createGit, scanRange, scanFingerprint, allowFile, allowRefusal, readAllowed, requestPush, requestFile, recordFile, pushTick, describeRecord, raisePushCard, hardHits } from '../lib/push.mjs';
@@ -1694,6 +1694,37 @@ test('#43: a refusal with a file whose name marks it as a secret gets no allow o
 
 // The controller's ruling on the read of #43: a line in a secret's exact form (a key block, a provider's token) gets no
 // one-click allow either. Each hard rule from a real scan of a real commit; made-up values, joined at run time.
+// The controller's ruling on the read of #43: the hand-push answer closes the card, but the refusal stands and holds
+// the phase until it is pushed, so status and the brief go on naming it: the phase, the first finding, the two ways out.
+test('#43: after the hand-push answer closes the card, status and the brief name the standing refusal until the push record says pushed', async () => {
+  const { r, ctx, rec } = await refusedWithCard();
+  const BIN = path.resolve('bin/turbo-run.mjs');
+  const run = (...args) => spawnSync(process.execPath, [BIN, ...args], { cwd: r.root, encoding: 'utf8', windowsHide: true, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', TURBO_UPDATE_CHECK: 'off' } });
+  const q = openCards(r)[0];
+  assert.equal(answerQuestion({ root: r.root, phase: '3', id: q.id, option: handOpt(q), by: 'session', now: later(1), commit: NO_COMMIT }).status, 'recorded');
+  assert.deepEqual(openCards(r), [], 'the card is closed');
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'refused', 'the refusal stands');
+  const first = `${rec.findings[0].file} (${rec.findings[0].kind})`;
+  const line = `push refused: phase 3 · nothing was pushed: ${first} and ${rec.findings.length - 1} more · push by hand (git push origin main) or check and allow at a terminal (turbo-run push-allow 3)`;
+  const status = run('status');
+  assert.equal(status.status, 0, status.stderr);
+  assert.ok(status.stdout.split(/\r?\n/).includes(line), status.stdout);
+  const brief = run('brief', '--cached-only');
+  assert.equal(brief.status, 0, brief.stderr);
+  assert.match(brief.stdout, /## Turbo now\n[\s\S]*- push refused: phase 3 · /);
+  const next = brief.stdout.slice(brief.stdout.indexOf('## Next'));
+  assert.ok(next.includes(`- ${line}`), next);
+  // in Russian too
+  fs.writeFileSync(path.join(r.root, '.planning', 'turbo', 'config.json'), JSON.stringify({ lang: 'ru' }));
+  assert.match(run('status').stdout, /отправка отклонена: фаза 3 · ничего не отправлено: .* · отправьте вручную \(git push origin main\) или проверьте и разрешите в терминале \(turbo-run push-allow 3\)/);
+  // the owner pushes by hand: the next check records it pushed, and neither names a refusal any more
+  r.sh('push', '-q', 'origin', 'main');
+  await pushTick(ctx, later(2));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
+  assert.doesNotMatch(run('status').stdout, /push refused|отправка отклонена/);
+  assert.doesNotMatch(run('brief', '--cached-only').stdout, /push refused/);
+});
+
 // [rule, line] pairs (a rule name before a colon would itself read as a credential assignment to the self-scan)
 const HARD_LINES = [
   ['private key', `-----BEGIN ${'RSA PRIVATE'} KEY-----`],

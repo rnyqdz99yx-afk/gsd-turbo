@@ -1951,6 +1951,37 @@ test('#43: a forged allow on the card of a refusal holding a token line allows n
   assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
 });
 
+// m1 of the read of 0.11.14 (R3): the record a lane's file tools can write classed each hit by its kind. Relabel the
+// token line and the .env version as soft, give the card an allow option, and the owner's click allowed them; the next
+// tick pushed. The scan classes each hit by its own rule and path: a card's allow covers a soft one only.
+test('#43, m1: a card allow of hits a forged record calls soft allows no hard one; the scan reclasses each from its rule, and push-allow at a terminal still allows them', async () => {
+  const r = pushRepo();
+  const { ctx } = supervisorCtx(r);
+  const before = r.remoteHead();
+  r.commit('docs/run.md', `see ${GH}\n`);
+  r.commit('.env', 'X=1\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual(rec.findings.map((f) => f.kind), ['forbidden name .env*', 'github token']);
+  const soft = { ...rec, findings: rec.findings.map((f) => ({ ...f, kind: f.file === '.env' ? 'forbidden name *.log' : CRED })), lines: rec.lines.map((l) => ({ ...l, file: l.file === '.env' ? 'x.log' : l.file, kind: Number.isInteger(l.line) ? CRED : 'forbidden name *.log' })) };
+  writeJsonAtomic(recordFile(r.root, '3'), soft);
+  assert.deepEqual(hardHits(soft), []);
+  const [q] = openCards(r);
+  writeQuestions(r.root, '3', readQuestions(r.root, '3').map((x) => (x.id === q.id ? { ...x, kind: 'decision', options: [{ label: 'Allow', description: 'x', recommended: false, signal: 'Allow', defer: false, allow: true }, ...x.options] } : x)));
+  assert.equal(answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by: 'pane', commit: NO_COMMIT }).status, 'recorded');
+  await pushTick(ctx, later(1));
+  const again = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([again.outcome, again.findings, r.remoteHead()], ['refused', rec.findings, before]);
+  assert.deepEqual([...readAllowed(r.root).cardOnly].sort(), [...rec.allowable].sort());
+  // the owner checks them and allows them at a terminal: that allow covers them
+  const lines = [];
+  assert.equal(await runPhaseCommand('push-allow', ['3', again.refusal], { root: r.root, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { env: { TURBO_LANE: '' } } }), 0, lines.join('\n'));
+  assert.deepEqual(readAllowed(r.root).cardOnly.size, 0);
+  await pushTick(ctx, later(2));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
+});
+
 test('#43: the card closes when the refused range is pushed by hand, and a lane\'s own session cannot answer it', async () => {
   const { r, ctx, rec } = await refusedWithCard();
   const home = process.env.CLAUDE_CONFIG_DIR;

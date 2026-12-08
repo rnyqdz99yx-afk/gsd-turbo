@@ -357,22 +357,31 @@ test('issue #50 (b): a resolution that keeps the lane\'s hunks is committed; tur
 test('issue #50 (b): a merge its resolver committed itself is checked the same: lost (exit 5), then what is put back is committed by integrate', async () => {
   const p = codeConflict();
   const base = p.inMain('rev-parse', 'HEAD');
+  const laneTip = p.inSlot('rev-parse', 'HEAD');
+  const mergeBase = p.inSlot('merge-base', 'HEAD', base);
   p.writeSlot('src/app.js', 'export const app = 2;\n');
   p.inSlot('add', 'src/app.js');
+  // its commit also holds the lane's own STATE.md, not main's that integrate staged
+  p.inSlot('checkout', 'HEAD', '--', '.planning/STATE.md');
   p.inSlot('commit', '-q', '--no-edit');
   const merge = p.inSlot('rev-parse', 'HEAD');
-  assert.deepEqual([merging(p.slot), p.inSlot('rev-parse', 'HEAD^2')], [false, base]);
+  assert.deepEqual([merging(p.slot), p.inSlot('rev-parse', 'HEAD^2'), p.inSlot('rev-parse', 'HEAD^1')], [false, base, laneTip]);
   const lines = [];
   assert.equal(await runPhaseCommand('integrate', ['3'], { root: p.slot, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { slotGit: p.git } }), 5);
   assert.equal(lines[0], 'lost: src/app.js: line 1: «export const app = 3;»');
   const rec = readJson(integrateFile(p.slot, '3'), null);
-  assert.deepEqual([rec.state, rec.base, rec.committed, rec.laneTip], ['lost', base, merge, p.inSlot('rev-parse', 'HEAD^1')]);
+  assert.deepEqual([rec.state, rec.base, rec.committed, rec.laneTip], ['lost', base, merge, laneTip]);
   assert.throws(() => readyRecord(p.slot, '3', { base, git: p.git }), IntegrateRefused);
-  // the lane's change put back on top of main's, staged: integrate commits it and the round ends
+  // asked again: the same lost state (main's STATE.md it staged is its own, never «uncommitted changes»), and the range
+  // that shows the lane's changes for the resolver's prompt
+  const again = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual([again.state, again.mergeBase, again.laneTip], ['lost', mergeBase, laneTip]);
+  // the lane's change put back on top of main's, staged: integrate commits it with main's STATE.md and the round ends
   p.writeSlot('src/app.js', '// main had app = 2\nexport const app = 3;\nexport const laneOnly = true;\n');
   p.inSlot('add', 'src/app.js');
   const r = integrateMain(p.slot, '3', { git: p.git });
   assert.deepEqual([r.state, r.base, p.inSlot('rev-parse', 'HEAD^'), p.inSlot('log', '-1', '--format=%s')], ['merged', base, merge, 'chore(phase-3): finish the merge of main its resolver committed (turbo integrate)']);
+  assert.equal(read(p.slot, '.planning/STATE.md'), read(p.root, '.planning/STATE.md'), 'main\'s copy, by the rule');
   assert.equal(p.inSlot('status', '--porcelain', '--untracked-files=no'), '');
   assert.equal(readyRecord(p.slot, '3', { base, git: p.git }).base, base);
 

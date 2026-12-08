@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PHASE_DIR, finishPhase, laneProject } from './helpers/lane-merge.mjs';
-import { IntegrateRefused, SHARED_PLANNING, droppedLine, holdFile, hunkEntries, integrateFile, integrateMain, missingHunks, readyRecord } from '../lib/integrate.mjs';
+import { IntegrateRefused, SHARED_PLANNING, droppedLine, holdFile, hunkEntries, integrateFile, integrateMain, missingHunks, phaseRequirementIds, readyRecord, requirementsLost, roadmapLost } from '../lib/integrate.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { readJson } from '../lib/fsx.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
@@ -161,39 +161,75 @@ test('turbo-run integrate N prints the base and the fix rounds; exit 4 on confli
 // rewrote the heading and the status line of others (two of them main never touched). The rule took main's copy and
 // nothing said so; the lane's later steps counted on its edits. The rule stays: what it took is said.
 const ENTRY = (n, name, extra = '') => `### ${n}: ${name}\nStatus: open\n${extra}`;
-const ROADMAP_BASE = `# Roadmap\n\n## Backlog\n\n${ENTRY('999.1', 'Alpha')}\n${ENTRY('999.2', 'Beta')}\n${ENTRY('999.3', 'Gamma')}\n${ENTRY('999.4', 'Delta')}`;
+// GSD's shape: the phase list, the phase sections (Requirements, plan list), a backlog, the progress table
+const ROADMAP_BASE = [
+  '# Roadmap', '', '## Phases', '', '- [ ] **Phase 3: Demo** - the demo', '- [ ] **Phase 4: Next** - the next one', '',
+  '### Phase 3: Demo', '**Goal**: demo', '**Requirements**: REQ-1', '**Plans**: 1 plans', '', 'Plans:', '- [ ] 03-01-PLAN.md — the plan', '',
+  '### Phase 4: Next', '**Goal**: next', '**Requirements**: REQ-2', '',
+  '## Backlog', '', `${ENTRY('999.1', 'Alpha')}\n${ENTRY('999.2', 'Beta')}\n${ENTRY('999.3', 'Gamma')}\n${ENTRY('999.4', 'Delta')}`,
+  '## Progress', '', '| Phase | Plans | Status | Completed |', '|-------|-------|--------|-----------|', '| 3. Demo | 0/1 | Not started | - |', '| 4. Next | 0/0 | Not started | - |', '',
+].join('\n');
+const REQUIREMENTS_BASE = '# Requirements\n\n- [ ] **REQ-1**: one\n- [ ] **REQ-2**: two\n\n## Traceability\n\n| Requirement | Phase | Status |\n|-------------|-------|--------|\n| REQ-1 | Phase 3 | Pending |\n| REQ-2 | Phase 4 | Pending |\n';
+// what GSD's own steps write in a lane: the phase's line, its plan count and plan, its progress row; its requirement rows
+const ownRoadmap = (text) => text.replace('- [ ] **Phase 3: Demo**', '- [x] **Phase 3: Demo**').replace('**Plans**: 1 plans', '**Plans**: 1/1 plans complete')
+  .replace('- [ ] 03-01-PLAN.md', '- [x] 03-01-PLAN.md').replace('| 3. Demo | 0/1 | Not started | - |', '| 3. Demo | 1/1 | Complete | 2026-12-08 |');
+const ownRequirements = (text) => text.replace('- [ ] **REQ-1**', '- [x] **REQ-1**').replace('| REQ-1 | Phase 3 | Pending |', '| REQ-1 | Phase 3 | Complete |');
 const laneEntry = (n, name) => `### ${n}: ${name} (done in phase 3)\nStatus: done\n`;
-const roadmapProject = () => {
-  const p = laneProject({ files: { '.planning/ROADMAP.md': ROADMAP_BASE } });
-  p.writeSlot('.planning/ROADMAP.md', ROADMAP_BASE.replace(ENTRY('999.1', 'Alpha'), laneEntry('999.1', 'Alpha')).replace(ENTRY('999.2', 'Beta'), laneEntry('999.2', 'Beta')).replace(ENTRY('999.3', 'Gamma'), laneEntry('999.3', 'Gamma')));
-  finishPhase(p);
+// #50's shape on top: the headings and status lines of three backlog entries rewritten, another phase's requirement row
+const othersRoadmap = (text) => text.replace(ENTRY('999.1', 'Alpha'), laneEntry('999.1', 'Alpha')).replace(ENTRY('999.2', 'Beta'), laneEntry('999.2', 'Beta')).replace(ENTRY('999.3', 'Gamma'), laneEntry('999.3', 'Gamma'));
+const roadmapProject = ({ others = true } = {}) => {
+  const p = laneProject({ files: { '.planning/ROADMAP.md': ROADMAP_BASE, '.planning/REQUIREMENTS.md': REQUIREMENTS_BASE } });
+  p.writeSlot('.planning/ROADMAP.md', others ? othersRoadmap(ownRoadmap(ROADMAP_BASE)) : ownRoadmap(ROADMAP_BASE));
+  p.writeSlot('.planning/REQUIREMENTS.md', others ? ownRequirements(REQUIREMENTS_BASE).replace('| REQ-2 | Phase 4 | Pending |', '| REQ-2 | Phase 4 | Dropped |') : ownRequirements(REQUIREMENTS_BASE));
+  finishPhase(p); // GSD's STATE.md edit too
   p.writeMain('.planning/ROADMAP.md', ROADMAP_BASE.replace(ENTRY('999.1', 'Alpha'), ENTRY('999.1', 'Alpha', 'Owner: main\n')).replace(ENTRY('999.2', 'Beta'), ENTRY('999.2', 'Beta', 'Owner: main\n')).replace(ENTRY('999.4', 'Delta'), ENTRY('999.4', 'Delta', 'Owner: main\n')));
   p.writeMain('src/other.js', 'export const other = 2;\n');
   p.commitMain('feat: backlog owners');
   return p;
 };
-const supLog = (p) => fs.readFileSync(path.join(p.root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8');
+const supLog = (p) => {
+  try {
+    return fs.readFileSync(path.join(p.root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8');
+  } catch {
+    return '';
+  }
+};
 
-test('issue #50 (a): main\'s ROADMAP.md is kept by the rule, and what the lane lost is said: the log, a note for its roles, the record, status', () => {
+test('issue #50 (a): a normal lane (GSD\'s STATE.md, its own ROADMAP entry and requirement rows ticked) reports nothing', () => {
+  const p = roadmapProject({ others: false });
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.equal(r.state, 'merged');
+  assert.equal(read(p.slot, '.planning/ROADMAP.md'), read(p.root, '.planning/ROADMAP.md'), 'the rule is kept');
+  assert.equal(read(p.slot, '.planning/STATE.md'), read(p.root, '.planning/STATE.md'));
+  assert.equal(r.dropped, undefined);
+  assert.doesNotMatch(supLog(p), /integrate: took/);
+  assert.deepEqual(phaseNotes(p.slot, '3'), []);
+  assert.equal(readJson(integrateFile(p.slot, '3'), null).dropped, undefined);
+  assert.equal(droppedLine(p.root, '3'), null);
+});
+
+test('issue #50 (a): main\'s ROADMAP.md is kept by the rule, and what the lane lost beyond its own entry is said: the log, a note for its roles, the record, status', () => {
   const p = roadmapProject();
   const mainRoadmap = read(p.root, '.planning/ROADMAP.md');
   const r = integrateMain(p.slot, '3', { git: p.git, now: new Date('2026-12-08T09:00:00Z') });
   assert.equal(r.state, 'merged');
   assert.equal(read(p.slot, '.planning/ROADMAP.md'), mainRoadmap, 'the rule is kept: main\'s copy, the lane side dropped');
-  // entries named as main's copy has them, the two main never touched among them; STATE.md by its hunk count
+  // exactly the other entries, named as main's copy has them (two main never touched among them); the other phase's
+  // requirement row; never STATE.md, the phase's own entry or its own requirement rows
   assert.deepEqual(r.dropped, [
-    { file: '.planning/STATE.md', hunks: 1 },
     { file: '.planning/ROADMAP.md', hunks: 3, entries: ['999.1: Alpha', '999.2: Beta', '999.3: Gamma'] },
+    { file: '.planning/REQUIREMENTS.md', hunks: 1 },
   ]);
   const log = supLog(p);
   assert.match(log, /^2026-12-08T09:00:00\.000Z phase 3 integrate: took main's ROADMAP\.md at [0-9a-f]{12} \(turbo's rule for the shared planning files\); the lane's edits of it since [0-9a-f]{12} are dropped: 3 entries «999\.1: Alpha», «999\.2: Beta», «999\.3: Gamma»$/m);
-  assert.match(log, /phase 3 integrate: took main's STATE\.md at [0-9a-f]{12} .* are dropped: 1 hunk$/m);
+  assert.match(log, /phase 3 integrate: took main's REQUIREMENTS\.md at [0-9a-f]{12} .* are dropped: 1 hunk$/m);
+  assert.doesNotMatch(log, /STATE\.md/);
   const notes = phaseNotes(p.slot, '3');
   assert.equal(notes.length, 1);
-  assert.equal(notes[0].by, 'turbo');
-  assert.match(notes[0].text, /^turbo integrate took the main branch's copy of STATE\.md, ROADMAP\.md \(turbo's rule: .*\)\. This phase's edits of them since the merge base are gone from its branch: STATE\.md: 1 hunk; ROADMAP\.md: 3 entries «999\.1: Alpha», «999\.2: Beta», «999\.3: Gamma»\. Do not count on them in later steps: this phase's results live in its directory \.planning\/phases\/03-demo; .* Information only: no step runs again for it\.$/);
-  assert.deepEqual(readJson(integrateFile(p.slot, '3'), null).dropped.map((d) => [d.file, d.hunks]), [['.planning/STATE.md', 1], ['.planning/ROADMAP.md', 3]]);
-  assert.equal(droppedLine(p.root, '3'), "  integrate took main's copy of STATE.md (1 hunk), ROADMAP.md (3 entries «999.1: Alpha», «999.2: Beta», «999.3: Gamma»): the lane's own edits of them are dropped (turbo's rule); the phase's results stay in its directory");
+  assert.deepEqual([notes[0].by, notes[0].about], ['turbo', 'integrate']);
+  assert.match(notes[0].text, /^turbo integrate took the main branch's copy of ROADMAP\.md, REQUIREMENTS\.md \(turbo's rule: .*\)\. This phase's edits of them since the merge base are gone from its branch: ROADMAP\.md: 3 entries «999\.1: Alpha», «999\.2: Beta», «999\.3: Gamma»; REQUIREMENTS\.md: 1 hunk\. Do not count on them in later steps: this phase's results live in its directory \.planning\/phases\/03-demo; .* Information only: no step runs again for it\.$/);
+  assert.deepEqual(readJson(integrateFile(p.slot, '3'), null).dropped.map((d) => [d.file, d.hunks]), [['.planning/ROADMAP.md', 3], ['.planning/REQUIREMENTS.md', 1]]);
+  assert.equal(droppedLine(p.root, '3'), "  integrate took main's copy of ROADMAP.md (3 entries «999.1: Alpha», «999.2: Beta», «999.3: Gamma»), REQUIREMENTS.md (1 hunk): the lane's own edits of them are dropped (turbo's rule); the phase's results stay in its directory");
 
   // the next round: the lane edits ROADMAP.md again, main moves: the record keeps both rounds, one more note
   p.writeSlot('.planning/ROADMAP.md', mainRoadmap.replace('### 999.4: Delta\n', '### 999.4: Delta (started in phase 3)\n'));
@@ -227,9 +263,35 @@ test('issue #50: the hunk check, the entry names; turbo-run integrate prints wha
   assert.equal(await runPhaseCommand('integrate', ['3'], { root: p.slot, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { slotGit: p.git } }), 0);
   assert.match(lines[0], /^integrated main at [0-9a-f]{12} \(merged into the phase branch\)$/);
   assert.deepEqual(lines.slice(3), [
-    "dropped: .planning/STATE.md: 1 hunk (this phase's edits since the merge base; main's copy is kept, by turbo's rule)",
     "dropped: .planning/ROADMAP.md: 3 entries «999.1: Alpha», «999.2: Beta», «999.3: Gamma» (this phase's edits since the merge base; main's copy is kept, by turbo's rule)",
+    "dropped: .planning/REQUIREMENTS.md: 1 hunk (this phase's edits since the merge base; main's copy is kept, by turbo's rule)",
   ]);
+});
+
+test('issue #50 (a): the phase\'s own lines of ROADMAP.md and REQUIREMENTS.md, as the merge marks them; an unreadable Requirements field counts every hunk', () => {
+  const h = (old, at, del, add) => ({ old, at, del, add });
+  const lane = ownRoadmap(ROADMAP_BASE);
+  const at = (text, line) => text.split('\n').indexOf(line) + 1;
+  // the phase-list line, a line of its section, its progress row: its own; another phase's row and a backlog line are not
+  const own = [
+    h(at(ROADMAP_BASE, '- [ ] **Phase 3: Demo** - the demo'), at(lane, '- [x] **Phase 3: Demo** - the demo'), ['- [ ] **Phase 3: Demo** - the demo'], ['- [x] **Phase 3: Demo** - the demo']),
+    h(at(ROADMAP_BASE, '**Plans**: 1 plans'), at(lane, '**Plans**: 1/1 plans complete'), ['**Plans**: 1 plans'], ['**Plans**: 1/1 plans complete']),
+    h(at(ROADMAP_BASE, '| 3. Demo | 0/1 | Not started | - |'), at(lane, '| 3. Demo | 1/1 | Complete | 2026-12-08 |'), ['| 3. Demo | 0/1 | Not started | - |'], ['| 3. Demo | 1/1 | Complete | 2026-12-08 |']),
+  ];
+  assert.equal(roadmapLost(own, ROADMAP_BASE, lane, '3'), null);
+  const row4 = at(ROADMAP_BASE, '| 4. Next | 0/0 | Not started | - |');
+  assert.deepEqual(roadmapLost([...own, h(row4, row4, ['| 4. Next | 0/0 | Not started | - |'], ['| 4. Next | 0/0 | Dropped | - |'])], ROADMAP_BASE, lane, '3'), { hunks: 1, entries: ['Progress'] });
+  // phase 30 and phase 3.1 are not phase 3
+  assert.deepEqual(roadmapLost([h(5, 5, ['- [ ] **Phase 30: X**'], ['- [x] **Phase 30: X**']), h(5, 5, ['| 3.1. Y | 0/1 |'], ['| 3.1. Y | 1/1 |'])], ROADMAP_BASE, lane, '3').hunks, 2);
+  // the phase's requirement ids, from its own section only; a line naming none of them counts
+  assert.deepEqual(phaseRequirementIds(ROADMAP_BASE, '3'), ['REQ-1']);
+  assert.deepEqual(phaseRequirementIds('### Phase 3: X\n**Requirements:** AUTH-01, CB-LOGIN-02\n  and SEC-3\n**Plans**: 1\n', '3'), ['AUTH-01', 'CB-LOGIN-02', 'SEC-3']);
+  assert.equal(phaseRequirementIds('### Phase 3: X\n**Goal**: g\n', '3'), null);
+  assert.equal(phaseRequirementIds('# Roadmap\n', '3'), null);
+  const reqHunks = [h(3, 3, ['- [ ] **REQ-1**: one'], ['- [x] **REQ-1**: one']), h(10, 10, ['| REQ-1 | Phase 3 | Pending |', '| REQ-10 | Phase 4 | Pending |'], ['| REQ-1 | Phase 3 | Complete |', '| REQ-10 | Phase 4 | Done |'])];
+  assert.equal(requirementsLost(reqHunks, ['REQ-1']), 1, 'REQ-10 is not REQ-1');
+  assert.equal(requirementsLost(reqHunks.slice(0, 1), ['req-1']), 0);
+  assert.equal(requirementsLost(reqHunks, null), 2, 'no field read: every hunk');
 });
 
 // Issue #50 (b): a conflict outside the three files goes to a resolver (the integrate role or the lane itself), and the
@@ -287,4 +349,46 @@ test('issue #50 (b): a resolution that keeps the lane\'s hunks is committed; tur
   assert.equal(await run('3', '--keep-resolution'), 0);
   assert.match(lines[3], /^integrated main at [0-9a-f]{12} \(merged into the phase branch\)$/);
   assert.equal(merging(p.slot), false);
+});
+
+// Issue #50 (b), the hole the first build left: a resolver that ran git commit itself leaves no MERGE_HEAD, and the next
+// integrate took a fresh round with nothing to check. That merge (HEAD^2 the recorded base) is checked the same,
+// against its first parent; the changes put back on top of it are staged, and integrate commits them.
+test('issue #50 (b): a merge its resolver committed itself is checked the same: lost (exit 5), then what is put back is committed by integrate', async () => {
+  const p = codeConflict();
+  const base = p.inMain('rev-parse', 'HEAD');
+  p.writeSlot('src/app.js', 'export const app = 2;\n');
+  p.inSlot('add', 'src/app.js');
+  p.inSlot('commit', '-q', '--no-edit');
+  const merge = p.inSlot('rev-parse', 'HEAD');
+  assert.deepEqual([merging(p.slot), p.inSlot('rev-parse', 'HEAD^2')], [false, base]);
+  const lines = [];
+  assert.equal(await runPhaseCommand('integrate', ['3'], { root: p.slot, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { slotGit: p.git } }), 5);
+  assert.equal(lines[0], 'lost: src/app.js: line 1: «export const app = 3;»');
+  const rec = readJson(integrateFile(p.slot, '3'), null);
+  assert.deepEqual([rec.state, rec.base, rec.committed, rec.laneTip], ['lost', base, merge, p.inSlot('rev-parse', 'HEAD^1')]);
+  assert.throws(() => readyRecord(p.slot, '3', { base, git: p.git }), IntegrateRefused);
+  // the lane's change put back on top of main's, staged: integrate commits it and the round ends
+  p.writeSlot('src/app.js', '// main had app = 2\nexport const app = 3;\nexport const laneOnly = true;\n');
+  p.inSlot('add', 'src/app.js');
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual([r.state, r.base, p.inSlot('rev-parse', 'HEAD^'), p.inSlot('log', '-1', '--format=%s')], ['merged', base, merge, 'chore(phase-3): finish the merge of main its resolver committed (turbo integrate)']);
+  assert.equal(p.inSlot('status', '--porcelain', '--untracked-files=no'), '');
+  assert.equal(readyRecord(p.slot, '3', { base, git: p.git }).base, base);
+
+  // the same resolution kept on the owner's word: no commit of turbo's; a committed merge that kept the hunks: at once
+  const k = codeConflict();
+  k.writeSlot('src/app.js', 'export const app = 2;\n');
+  k.inSlot('add', 'src/app.js');
+  k.inSlot('commit', '-q', '--no-edit');
+  const kMerge = k.inSlot('rev-parse', 'HEAD');
+  assert.equal(integrateMain(k.slot, '3', { git: k.git }).state, 'lost');
+  assert.deepEqual([integrateMain(k.slot, '3', { git: k.git, keepResolution: true }).state, k.inSlot('rev-parse', 'HEAD')], ['merged', kMerge]);
+  const ok = codeConflict();
+  ok.writeSlot('src/app.js', '// main had app = 2\nexport const app = 3;\nexport const laneOnly = true;\n');
+  ok.inSlot('add', 'src/app.js');
+  ok.inSlot('commit', '-q', '--no-edit');
+  const okMerge = ok.inSlot('rev-parse', 'HEAD');
+  assert.deepEqual([integrateMain(ok.slot, '3', { git: ok.git }).state, ok.inSlot('rev-parse', 'HEAD')], ['merged', okMerge]);
+  assert.equal(readJson(integrateFile(ok.slot, '3'), null).state, 'integrated');
 });

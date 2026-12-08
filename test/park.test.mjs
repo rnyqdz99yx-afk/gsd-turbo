@@ -6,7 +6,7 @@ import { tmpDir } from './helpers/tmp.mjs';
 import { ACTION_PLAN, writePhase } from './helpers/plans.mjs';
 import { readAnswers, readQuestions, refreshQuestions, stopQuestion } from '../lib/questions.mjs';
 import { AnswerRefused, answerQuestion } from '../lib/answers.mjs';
-import { parkPhase, parkedFile, parkedNote, readParked, unparkPhase } from '../lib/park.mjs';
+import { allParkedWarning, parkPhase, parkedFile, parkedNote, readParked, unparkPhase } from '../lib/park.mjs';
 import { pickPhases } from '../lib/scheduler.mjs';
 import { appendInbox, formatInboxMessage, notesBlock, phaseNotes } from '../lib/inbox.mjs';
 import { rolePrompt } from '../lib/roles.mjs';
@@ -29,6 +29,17 @@ function stopped() {
   stopQuestion(root, '32', '32-11-t2', { agentId: AG });
   return root;
 }
+
+// v0.11.14 (live run 2026-12-07): `start --only 45` with 45 parked days before started a supervisor that could start
+// nothing; start now warns
+test('allParkedWarning: every unfinished phase of the range parked → a warning with the undo commands; anything startable → none', () => {
+  const phases = [P('44', [], true), P('45', ['44']), P('46', ['45'])];
+  assert.equal(allParkedWarning(phases, { 45: { at: 'x' } }, { from: '45', to: '45' }), 'warn every unfinished phase of phases 45–45 is parked (45): the supervisor starts none of them; take one back first: turbo-run park 45 --undo');
+  assert.equal(allParkedWarning(phases, { 45: {}, 46: {} }), 'warn every unfinished phase of the milestone is parked (45, 46): the supervisor starts none of them; take one back first: turbo-run park 45 --undo, turbo-run park 46 --undo');
+  assert.equal(allParkedWarning(phases, { 45: {} }), null, '46 is not parked');
+  assert.equal(allParkedWarning(phases, {}, { from: '45', to: '45' }), null);
+  assert.equal(allParkedWarning(phases, { 44: {} }, { from: '44', to: '44' }), null, 'a finished range warns of nothing');
+});
 
 test('the scheduler never launches a parked phase, and no phase after it waits for it', () => {
   const phases = [P('33', [], true), P('34', ['33']), P('35', ['34']), P('36', ['35'])];

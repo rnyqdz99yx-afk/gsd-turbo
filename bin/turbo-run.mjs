@@ -47,6 +47,7 @@ import { laneForPhase, laneLabel, lanesSummary, setupLines, supervisorLanes } fr
 import { loadLanePlugins } from '../lib/lane-plugins.mjs';
 import { findStrays, strayWatch } from '../lib/strays.mjs';
 import { IntegrateRefused, droppedLine, readyRecord } from '../lib/integrate.mjs';
+import { allParkedWarning, readParked } from '../lib/park.mjs';
 import { ANNOTATE_USAGE, JOB_USAGE, jobLaneStatus, runAnnotateCommand } from '../lib/cli-jobs.mjs';
 import { runAwayCommand } from '../lib/away.mjs';
 import { autoAnswers, readAway } from '../lib/away-state.mjs';
@@ -496,6 +497,44 @@ function printAttended(attended) {
   for (const a of attended) out(`attended: phase ${a.phase}${a.at ? ` since ${a.at}` : ''} in the owner's session (hand it back: turbo-run attend ${a.phase} --done)`);
 }
 
+// v0.11.14: start's warning when every unfinished phase of its range is parked (lib/park.mjs allParkedWarning). GSD's
+// phase list is read only when something is parked (brief's cache first); a list that cannot be read warns of nothing.
+function warnAllParked(root, range) {
+  let parked = {};
+  try {
+    parked = readParked(root);
+  } catch {
+    return;
+  }
+  if (!Object.keys(parked).length) return;
+  let phases = readPhasesCache(runDir(root), phasesKey(root))?.phases;
+  if (!phases) {
+    try {
+      const core = gsdCoreDir(root);
+      if (!core) return;
+      phases = loadPhases(root, core).phases;
+    } catch {
+      return;
+    }
+  }
+  const warning = allParkedWarning(phases, parked, range);
+  if (warning) out(warning);
+}
+
+// v0.11.14 (live run 2026-12-07: a parked phase read as a dependency loop and status did not name it): the parked
+// phases (lib/park.mjs), a phase whose merge closed it left out. Slots mode only: checkout mode does not park.
+function printParked(root, config) {
+  if (lanesSettings(config.lanes).mode !== 'slots') return;
+  let parked = {};
+  try {
+    parked = readParked(root);
+  } catch { /* unreadable: the supervisor's log says so */ }
+  for (const [phase, mark] of Object.entries(parked).sort(([a], [b]) => comparePhase(a, b))) {
+    if (mergeState(root, phase)?.completed) continue;
+    out(`parked: phase ${phase}${mark.at ? ` since ${mark.at}` : ''}: turbo never starts it while it is parked, and the phases after it do not wait for it (take it back: turbo-run park ${phase} --undo)`);
+  }
+}
+
 // v0.4.0: away mode and the answers turbo took itself since the owner last came back, each with its undo command
 function printAway(root, config) {
   const away = readAway(root);
@@ -736,6 +775,8 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
   if (range) out(`range: phases ${rangeLabel(range)}${kept ? ' (kept from the previous run)' : ''}`);
   // a forgotten sitting holds every lane of the daemon about to start: say so, never let it look like a run
   printAttended(attendedPhases(root));
+  // v0.11.14: so does a forgotten park of every phase the run has left (slots mode: the scheduler starts no parked one)
+  if (!planOnly && lanesSettings(config.lanes).mode === 'slots') warnAllParked(root, range);
   const rangeArgs = [...(range?.from ? ['--from', range.from] : []), ...(range?.to ? ['--to', range.to] : []), ...(planOnly ? ['--plan-only'] : []), ...(logon ? ['--autostart'] : [])];
   // reconcile R10: a later start without --plan-only clears a kept plan-only mark (a daemon restart keeps it)
   const stored = readJson(supPath(root), null);
@@ -1407,6 +1448,7 @@ async function main() {
       const said = config.lang === 'ru' ? ['вопрос к вам: фаза', 'ответить'] : ['owner question: phase', 'answer'];
       for (const q of openQuestions(root).filter((x) => x.stopped)) out(`${said[0]} ${q.phase} — ${String(q.question).replace(/\s+/g, ' ')} (${said[1]}: /turbo-autonomous answer)`);
       printAttended(attended);
+      printParked(root, config);
       printAway(root, config);
       printLeftovers(leftovers);
       // v0.8: turbo's own failures that wait for the owner's yes (lib/report.mjs)
@@ -1585,6 +1627,15 @@ async function main() {
         }).filter((k) => k.rows.length),
         reports: reportsLine(config.lang),
         log,
+        // v0.11.14: a parked phase is never started (slots mode): ## Next names it and its undo, never «starts it»
+        parked: (() => {
+          if (lanesSettings(config.lanes).mode !== 'slots') return [];
+          try {
+            return Object.keys(readParked(root));
+          } catch {
+            return [];
+          }
+        })(),
       };
       if (args.includes('--json')) out(JSON.stringify(data, null, 2));
       else process.stdout.write(briefText(data, { allNotes: args.includes('--all-notes') }));

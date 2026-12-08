@@ -21,6 +21,19 @@ test('spans joins whole numbers that follow each other', () => {
   assert.equal(spans([]), '');
 });
 
+// v0.11.14 (live run 2026-12-07): the only open phase was parked and ## Next read «nothing to do until it asks»
+test('nextSteps: a parked phase without a lane is never «the next phase»: it is named with the command that takes it back', () => {
+  const phases = [phase('44', { complete: true }), phase('45'), phase('46')];
+  const undo = 'phase 45 is parked: turbo never starts it while it is parked; to run it, take it back: turbo-run park 45 --undo';
+  assert.deepEqual(nextSteps({ supervisor: { running: true }, phases: phases.slice(0, 2), lanes: [], questions: [], parked: ['45'] }), [undo]);
+  assert.deepEqual(nextSteps({ supervisor: { running: false }, phases: phases.slice(0, 2), lanes: [], questions: [], parked: ['45'] }), [undo]);
+  // another phase can start: that one is next, and the parked one is said too
+  assert.deepEqual(nextSteps({ supervisor: { running: false }, phases, lanes: [], questions: [], parked: ['45'] }), ['nothing runs: /turbo-autonomous starts the next phase (46 P46)', undo]);
+  assert.deepEqual(nextSteps({ supervisor: { running: true }, phases, lanes: [], questions: [], parked: ['45'] }), ['the supervisor runs: nothing to do until it asks (turbo-run status --watch shows it)', undo]);
+  // a parked phase whose lane still waits for its question: its lane's line says what waits
+  assert.deepEqual(nextSteps({ supervisor: { running: true }, phases: phases.slice(0, 2), lanes: [{ phase: '45', status: 'needs-owner', reason: 'owner question ask-1' }], questions: [], parked: ['45'] }), ['phase 45 waits for the owner: owner question ask-1']);
+});
+
 test('nextSteps: questions first, then what waits for the owner, then what the supervisor would do', () => {
   const phases = [phase('1', { complete: true }), phase('2'), phase('3')];
   assert.deepEqual(nextSteps({ supervisor: { running: false }, phases, lanes: [], questions: [] }), ['nothing runs: /turbo-autonomous starts the next phase (2 P2)']);

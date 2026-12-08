@@ -2017,6 +2017,36 @@ test('#43, m1: a card allow of hits a forged record calls soft allows no hard on
   assert.equal(readJson(recordFile(r.root, '3')).outcome, 'pushed');
 });
 
+// m-A of the review of ed971e9 (exp-r3b): an allow file whose last line has no newline (edited by hand) glued the
+// card's "# card" header to that line, so the forged card's fingerprints read as allowed at a terminal and a private
+// key block and a .pem file went out. Key lines joined at run time.
+test('#43, m-A: a card allow appended to an allow file with no final newline still goes under its own "# card" header; the forged hard hits stay refused', async () => {
+  const r = pushRepo();
+  const { ctx } = supervisorCtx(r);
+  const before = r.remoteHead();
+  const begin = ['-----BEGIN', `${'RSA PRIVATE'} KEY-----`].join(' ');
+  const end = ['-----END', `${'RSA PRIVATE'} KEY-----`].join(' ');
+  r.commit('docs/run.md', ['# staging', begin, createHash('sha512').update('m-A body').digest('base64'), end, ''].join('\n'));
+  r.commit('deploy/staging.pem', `${begin}\n${createHash('sha512').update('m-A pem').digest('base64')}\n${end}\n`);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual(rec.findings.map((f) => `${f.file} (${f.kind})`), ['deploy/staging.pem (forbidden name *.pem)', 'deploy/staging.pem (private key)', 'docs/run.md (private key)']);
+  // the owner's own allow file, its last line with no newline
+  fs.mkdirSync(path.dirname(allowFile(r.root)), { recursive: true });
+  fs.writeFileSync(allowFile(r.root), '# phase 2, refusal 1234abcd, by hand\n0123456789abcdef');
+  const soft = { ...rec, lines: rec.lines.map((l) => ({ ...l, file: Number.isInteger(l.line) ? l.file : 'logs/x.log', kind: Number.isInteger(l.line) ? CRED : 'forbidden name *.log' })) };
+  writeJsonAtomic(recordFile(r.root, '3'), soft);
+  const [q] = openCards(r);
+  writeQuestions(r.root, '3', readQuestions(r.root, '3').map((x) => (x.id === q.id ? { ...x, kind: 'decision', options: [{ label: 'Allow', description: 'x', recommended: false, signal: 'Allow', defer: false, allow: true }, ...x.options] } : x)));
+  assert.equal(answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by: 'pane', commit: NO_COMMIT }).status, 'recorded');
+  await pushTick(ctx, later(1));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, r.remoteHead()], ['refused', before]);
+  const text = fs.readFileSync(allowFile(r.root), 'utf8');
+  assert.match(text, /^0123456789abcdef\n# card, phase 3, /m);
+  assert.deepEqual([readAllowed(r.root).allowed.has('0123456789abcdef'), [...readAllowed(r.root).cardOnly].sort()], [true, [...rec.allowable].sort()]);
+});
+
 test('#43: the card closes when the refused range is pushed by hand, and a lane\'s own session cannot answer it', async () => {
   const { r, ctx, rec } = await refusedWithCard();
   const home = process.env.CLAUDE_CONFIG_DIR;

@@ -46,7 +46,7 @@ import { trustLine, trustState } from '../lib/trust.mjs';
 import { laneForPhase, laneLabel, lanesSummary, setupLines, supervisorLanes } from '../lib/lanes-state.mjs';
 import { loadLanePlugins } from '../lib/lane-plugins.mjs';
 import { findStrays, strayWatch } from '../lib/strays.mjs';
-import { IntegrateRefused, readyRecord } from '../lib/integrate.mjs';
+import { IntegrateRefused, droppedLine, readyRecord } from '../lib/integrate.mjs';
 import { ANNOTATE_USAGE, JOB_USAGE, jobLaneStatus, runAnnotateCommand } from '../lib/cli-jobs.mjs';
 import { runAwayCommand } from '../lib/away.mjs';
 import { autoAnswers, readAway } from '../lib/away-state.mjs';
@@ -461,11 +461,14 @@ function printLanes(sup, { root = null, attended, questions, lang, resumes = [],
   out(lanesSummary({ lanes: lanes.length, questions, next: sup.next || null }, lang));
   for (const l of lanes) {
     const closeWaits = closeWaitsLine(root, l, { lang, asked, running });
+    // #50: what the phase's integrates took from its own edits of the shared planning files
+    const dropped = root && l.job === 'phase' && l.phase != null ? droppedLine(root, l.phase) : null;
     if (l.path === 'build') {
       // Stage 6 B4: a build lane runs turbo-run build N, no session
       out(`lane ${l.key}: ${laneLabel(l)} · slot ${l.slot} ${l.slotPath} · ${buildPidWords(root, l)} · restarts ${l.restarts ?? 0} · since ${l.launchedAt || '-'}`);
       printBuildRows(root, l, lang);
       if (closeWaits) out(closeWaits);
+      if (dropped) out(dropped);
       continue;
     }
     out(`lane ${l.key}: ${laneLabel(l)} · slot ${l.slot} ${l.slotPath} · session ${l.sessionId || 'none yet'} · restarts ${l.restarts ?? 0} · since ${l.launchedAt || '-'}`);
@@ -480,6 +483,7 @@ function printLanes(sup, { root = null, attended, questions, lang, resumes = [],
     else if (l.installing) out(`  installing dependencies (${(l.installing.dirs || []).map((d) => d || 'the project root').join(', ')}; pid ${l.installing.pid}) since ${l.installing.since}; the session starts after it`);
     else if (!l.sessionId) out('  launch pending');
     else out(`  watch: claude attach ${l.sessionId}`);
+    if (dropped) out(dropped);
   }
   // Seen live 2026-12-02: a slot the supervisor refused at its last preparation (supervisor.json slotRefused): why fewer lanes run
   for (const [k, r] of Object.entries(sup.slotRefused && typeof sup.slotRefused === 'object' ? sup.slotRefused : {})) {

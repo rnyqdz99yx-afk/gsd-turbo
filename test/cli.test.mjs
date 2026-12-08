@@ -1714,6 +1714,16 @@ for (const lang of ['en', 'ru']) {
   });
 }
 
+// Issue #50: an integrate that took main's copy over the lane's own edits of the shared planning files is said under
+// the phase's lane (and so in turbo-run brief, which quotes status)
+test('status: #50 a phase lane whose integrate dropped its edits of the shared planning files says so under its lane', (t) => {
+  const { p, env } = slotsProject(t);
+  fs.writeFileSync(path.join(runDirOf(p.root), 'p4-integrate.json'), JSON.stringify({ phase: '4', state: 'integrated', dropped: [{ file: '.planning/STATE.md', hunks: 2 }, { file: '.planning/ROADMAP.md', hunks: 3, entries: ['999.1: Alpha', '999.2: Beta'] }] }));
+  const text = run(['status'], p.root, env);
+  assert.match(text, /^ {2}watch: claude attach abc111\n {2}integrate took main's copy of STATE\.md \(2 hunks\), ROADMAP\.md \(2 entries «999\.1: Alpha», «999\.2: Beta»\): the lane's own edits of them are dropped \(turbo's rule\); the phase's results stay in its directory$/m);
+  assert.equal(text.split(/\r?\n/).filter((l) => l.includes('integrate took main')).length, 1, 'lane 5 has no record');
+});
+
 test('v0.11.5: closeRefused reads GSD\'s words from a merge held after it went into main, and nothing else', () => {
   const held = (reason, extra = {}) => ({ state: 'needs-owner', afterMerge: true, reason, ...extra });
   assert.equal(closeRefused(held('phase.complete failed after the merge of phase 4: Gaps found; the merge stays')), 'Gaps found');

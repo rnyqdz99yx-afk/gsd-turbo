@@ -639,6 +639,46 @@ test('close in a slot: a refused integrate asks the owner instead of failing the
   assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
 });
 
+// Issue #50 (b): integrate said lost (the resolution staged left out hunks of the phase; nothing committed): the owner's
+// card at once, its details naming the files and the hunks. Try again: one resolver session told what is missing, then
+// integrate again; Go on: the next integrate commits that resolution (keepResolution).
+test('close in a slot: #50 a resolution that left out the phase\'s changes asks the owner; Try again runs the resolver, Go on keeps it', async (t) => {
+  const LOST = [{ file: 'src/a.js', hunks: 1, entries: ['line 3: «export const a = 3;»'], blob: 'b'.repeat(40) }];
+  for (const option of [1, 2]) {
+    const holder = {};
+    const opts = [];
+    let n = 0;
+    const lostOnce = (root, phase, o) => {
+      opts.push(o);
+      return ++n === 1 ? { state: 'lost', base: 'c'.repeat(40), main: 'main', lost: LOST } : integrateMain(root, phase, { git: holder.git });
+    };
+    const a = await slotRig(t, { integrate: lostOnce });
+    holder.git = a.git;
+    const seen = answerNext(t, a.p.slot, '5', option);
+    assert.equal(await runStep(a.ctx, 'close'), 'done', `option ${option}`);
+    assert.equal(seen[0].question, 'Phase 5: the merge with the main branch was resolved without some of this phase\'s changes. What should the build do?');
+    assert.deepEqual(seen[0].options.map((o) => o.label), ['Try again', 'Go on', 'Stop here']);
+    assert.ok(seen[0].details.includes('lost: src/a.js: line 3: «export const a = 3;»'), seen[0].details.join(' | '));
+    const sessions = a.r.f.calls();
+    if (option === 1) {
+      assert.equal(sessions.length, 1);
+      assert.ok(sessions[0].stdin.startsWith("The merge of the main branch into this phase's branch is resolved, but the resolution left out changes this phase made"), sessions[0].stdin);
+      assert.ok(sessions[0].stdin.includes('\n- src/a.js: line 3: «export const a = 3;»\n'));
+      assert.deepEqual(opts, [{}, {}]);
+    } else {
+      assert.equal(sessions.length, 0, 'Go on runs no resolver');
+      assert.deepEqual(opts, [{}, { keepResolution: true }]);
+    }
+    assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
+    assert.match(fs.readFileSync(path.join(logsDir(a.p.root), 'supervisor.log'), 'utf8'), /phase 5 build: integrate: the resolution left out changes of this phase: src\/a\.js \(line 3: «export const a = 3;»\)/);
+  }
+  // Stop here: the lane stops with the card's words
+  const s = await slotRig(t, { integrate: () => ({ state: 'lost', base: 'c'.repeat(40), main: 'main', lost: LOST }) });
+  answerNext(t, s.p.slot, '5', 3);
+  assert.equal(await runStep(s.ctx, 'close'), 'stopped');
+  assert.equal(readLaneStatus(s.p.root, '5').reason, 'phase 5 build stopped at step close: the merge with the main branch was resolved without some of this phase\'s changes');
+});
+
 // v0.8.1 (live run 2026-11-12, phase 36, twice): a report that waits only on UAT which already passes GSD's predicate
 // became a dead end at every close after an integrate that made it stale
 test('close in a slot: a stale report the verifier writes human_needed again is passed by GSD\'s UAT predicate, then ready', async (t) => {

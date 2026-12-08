@@ -153,6 +153,16 @@ test('#44, M-B: in a code file a token after a prefix and a dot or a colon, or r
     assert.equal(SECRET_RULES.filter(([, re]) => re.test(line)).length, 1, `only the credential rule matches ${line}`);
     assert.equal(codeCredential(line), true, line);
   }
+  // N3 of the re-review of ee5ae0e: a run with a / and letters of one case is a path or a URL's tail
+  const paths = [
+    `# ${kv('API_TOKEN', 'https://vault.internal/v1/secret/data/api-token', '=')}`,
+    `# ${kv('API_KEY', '/home/app/.config/service/api-key-v2.txt', '=')}`,
+    `# ${kv('DB_PASSWORD', 'secretKeyRef:postgres-credentials-v2/password', '=')}`,
+  ];
+  for (const line of paths) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), false, line);
+  }
 });
 
 // The read of 0.11.14 measured random tokens after a credential key in a code file that were no finding: 59 of 2000

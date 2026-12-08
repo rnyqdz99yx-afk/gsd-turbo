@@ -180,6 +180,78 @@ test('scanRange reads files git calls binary as text, and refuses Git LFS pointe
   ]);
 });
 
+// B1 of the read of 0.11.14: git's combined diff of a merge says only "Binary files differ" for a file it calls binary,
+// --text or not, so a line a conflict resolution added there went out unread. A lane's integrate merge resolves both
+// sides' change of a binary file with a token line; the slot merge (the main branch first) brings it to the main branch.
+function binaryMerge(file, attributes) {
+  const r = pushRepo();
+  if (attributes) r.commit('.gitattributes', attributes);
+  r.commit(file, '\0head\nline 1\nline 2\n');
+  r.sh('push', '-q', 'origin', 'main');
+  r.sh('checkout', '-q', '-b', 'lane');
+  r.commit(file, '\0head\nline lane\nline 2\n');
+  r.sh('checkout', '-q', 'main');
+  r.commit(file, '\0head\nline main\nline 2\n');
+  r.sh('push', '-q', 'origin', 'main');
+  const tip = r.sh('rev-parse', 'HEAD');
+  r.sh('checkout', '-q', 'lane');
+  r.sh('merge', '-q', '--no-commit', '-s', 'ours', 'main');
+  const line = `line ${GH}`;
+  fs.writeFileSync(path.join(r.root, file), `\0head\n${line}\nline 2\n`);
+  r.sh('add', '-A');
+  r.sh('commit', '-q', '--no-edit');
+  const integrate = r.sh('rev-parse', 'HEAD');
+  r.sh('checkout', '-q', 'main');
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'lane');
+  return { r, tip, sha: r.sh('rev-parse', 'HEAD'), integrate, line };
+}
+
+for (const [what, file, attributes] of [['a NUL byte', 'data/f.bin', null], ['a -diff attribute', 'deps.lock', 'deps.lock -diff\n']]) {
+  test(`#44, B1: a merge's own line in a file git calls binary (${what}) is read against each parent as text and refused, with its fingerprint`, () => {
+    const { r, tip, sha, integrate, line } = binaryMerge(file, attributes);
+    // git's combined diff of the merge names the file only
+    assert.match(r.sh('log', '-1', '-p', '--text', '--diff-merges=combined', '--format=', integrate), /^Binary files differ$/m);
+    const fps = new Map();
+    assert.deepEqual(scanRange(r.git, tip, sha, { fingerprints: fps }), [{ file, kind: 'github token' }]);
+    assert.deepEqual([...fps], [[scanFingerprint(file, 'github token', line), { commit: integrate, file, line: 2, kind: 'github token' }]]);
+    // the same from a project in a subfolder with diff.relative on: the file is read by its path from the root
+    r.sh('config', 'diff.relative', 'true');
+    fs.mkdirSync(path.join(r.root, 'app'), { recursive: true });
+    assert.deepEqual(scanRange(createGit(path.join(r.root, 'app'), { env: r.env }), tip, sha), [{ file, kind: 'github token' }]);
+  });
+}
+
+test('#44, B1: a line of a binary file that a merge takes from a parent is the parent\'s, not the merge\'s; a merge git cannot show as text against a parent is refused, with no fingerprint', () => {
+  const r = pushRepo();
+  r.commit('data/f.bin', '\0head\nline 1\nline 2\n');
+  r.sh('push', '-q', 'origin', 'main');
+  const tip = r.sh('rev-parse', 'HEAD');
+  r.sh('checkout', '-q', '-b', 'lane');
+  const lane = r.commit('data/f.bin', `\0head\nline ${GH}\nline 2\n`);
+  r.sh('checkout', '-q', 'main');
+  r.commit('data/f.bin', '\0head\nline 1\nline main\n');
+  // the merge keeps both sides' lines: against each parent it adds the other's, against both nothing
+  r.sh('merge', '-q', '--no-commit', '-s', 'ours', 'lane');
+  fs.writeFileSync(path.join(r.root, 'data', 'f.bin'), `\0head\nline ${GH}\nline main\n`);
+  r.sh('add', '-A');
+  r.sh('commit', '-q', '--no-edit');
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, tip, r.sh('rev-parse', 'HEAD'), { fingerprints: fps }), [{ file: 'data/f.bin', kind: 'github token' }]);
+  assert.deepEqual([...fps.values()], [{ commit: lane, file: 'data/f.bin', line: 2, kind: 'github token' }]);
+  // a combined diff that names a binary file, and a per-parent diff that still cannot show it as text
+  const patch = ['c'.repeat(40), '', 'diff --cc "b\\303\\244d.bin"', 'index 1111111,2222222..3333333', 'Binary files differ'].join('\n');
+  const git = (args) => {
+    if (args.includes('--name-only')) return Buffer.alloc(0);
+    if (args[0] === 'log' && args.includes('-p')) return patch;
+    if (args[0] === 'rev-parse') return `${'a'.repeat(40)}\n${'b'.repeat(40)}\n`;
+    if (args[0] === 'diff' && args.includes('--text')) return 'diff --git a/x b/x\nindex 1..2\nBinary files a/x and b/x differ\n';
+    return '';
+  };
+  const where = new Map();
+  assert.deepEqual(scanRange(git, 'b', 'h', { fingerprints: where }), [{ file: 'bäd.bin', kind: 'binary-merge-not-scanned' }]);
+  assert.deepEqual([...where], []);
+});
+
 test('scanRange scans every commit message of the range and names the commit, never the value', () => {
   const r = pushRepo();
   const base = r.sh('rev-parse', 'HEAD');

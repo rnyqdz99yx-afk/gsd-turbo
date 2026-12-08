@@ -133,6 +133,50 @@ test('#44, M1: in a code file a long high-entropy word stays a credential whatev
   assert.equal(codeCredential(call), false);
 });
 
+// The read of 0.11.14 measured random tokens after a credential key in a code file that were no finding: 59 of 2000
+// 20-digit hex, 8 of 24-digit hex, 96 of 20-character base62, 89 UUIDs, 1 of 32-digit hex (the hex entropy floor on
+// short words, the entropy floor on a UUID's dashes, a digit asked of a base62 word, the camel name shape). Tokens of a
+// deterministic generator (mulberry32), joined at run time: a random hex, base62 or UUID token of 20 characters or more
+// that the shared rule matches is a finding, every one. The shared rule itself (lib/secrets.mjs, the same in every file
+// and in the old guard) reads a word of letters only that starts in lowercase and has a capital after a lowercase
+// letter as a camelCase identifier, so such a token is no finding anywhere; only those are left out.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+test('#44: in a code file a random hex, base62 or UUID token of 20 characters or more after a credential key is a finding, every one of 300 per kind', () => {
+  const rnd = mulberry32(0x01114);
+  const HEXA = '0123456789abcdef';
+  const B62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const draw = (alphabet, n) => Array.from({ length: n }, () => alphabet[Math.floor(rnd() * alphabet.length)]).join('');
+  const uuid = () => {
+    const h = draw(HEXA, 32);
+    return [h.slice(0, 8), h.slice(8, 12), `4${h.slice(13, 16)}`, `${'89ab'[Math.floor(rnd() * 4)]}${h.slice(17, 20)}`, h.slice(20)].join('-');
+  };
+  const kinds = {
+    'hex 20': () => draw(HEXA, 20), 'hex 24': () => draw(HEXA, 24), 'hex 32': () => draw(HEXA, 32), 'hex 40': () => draw(HEXA, 40),
+    'HEX 20': () => draw(HEXA, 20).toUpperCase(), 'base62 20': () => draw(B62, 20), 'base62 24': () => draw(B62, 24),
+    'base62 32': () => draw(B62, 32), uuid, UUID: () => uuid().toUpperCase(),
+  };
+  const missed = {};
+  const identifiers = [];
+  for (const [kind, make] of Object.entries(kinds)) {
+    const words = Array.from({ length: 300 }, make);
+    const shared = words.filter((w) => SHARED.test(kv('token', w)));
+    identifiers.push(...words.filter((w) => !shared.includes(w)));
+    const out = shared.filter((w) => !codeCredential(kv('token', w)));
+    if (out.length) missed[kind] = out;
+  }
+  assert.deepEqual(missed, {});
+  for (const w of identifiers) assert.match(w, /^[a-z][A-Za-z]*[a-z][A-Z][A-Za-z]*$/, `only a camelCase-shaped word of letters is left to the shared rule: ${w}`);
+});
+
 // M1 (b) of the read of 0.11.14: a value that is code may still carry a quoted literal later in its expression, a
 // secret default being a common way one gets committed
 test('#44, M1: in a code file a call or an expression with a quoted literal default or argument is a credential; a call that names what it looks up is not', () => {

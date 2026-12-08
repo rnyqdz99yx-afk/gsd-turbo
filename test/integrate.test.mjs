@@ -496,6 +496,27 @@ test('issue #50 (b): a file both sides created (add/add) is kept when the resolu
   assert.deepEqual([lost.state, lost.lost.map((l) => [l.file, l.hunks, l.entries])], ['lost', [['src/index.js', 1, ["line 1: «export * from './a.js';»"]]]]);
 });
 
+// The 0.11.14 read's item 3: a regenerated file loses hundreds of hunks; turbo-run integrate's lost line names the first
+// 10 of a file, then how many more (the result and the record keep them all: --keep-resolution compares the record).
+test('issue #50 (b): turbo-run integrate names at most 10 lost hunks of a file, then how many more', async () => {
+  const before = Array.from({ length: 24 }, (_, k) => `export const v${k + 1} = 0;\n`).join('');
+  // the lane changes every other line (12 hunks), main every line: main's side wholesale loses all 12
+  const lane = before.split('\n').map((l, k) => (k % 2 === 0 && l ? l.replace('= 0;', '= 1;') : l)).join('\n');
+  const main = before.replaceAll('= 0;', '= 2;');
+  const p = laneProject({ files: { 'src/many.js': before } });
+  finishPhase(p, { code: { 'src/many.js': lane } });
+  p.writeMain('src/many.js', main);
+  p.commitMain('main side');
+  assert.equal(integrateMain(p.slot, '3', { git: p.git }).state, 'conflicts');
+  p.writeSlot('src/many.js', main);
+  p.inSlot('add', 'src/many.js');
+  const lines = [];
+  assert.equal(await runPhaseCommand('integrate', ['3'], { root: p.slot, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { slotGit: p.git } }), 5);
+  const first10 = Array.from({ length: 10 }, (_, k) => `line ${2 * k + 1}: «export const v${2 * k + 1} = 1;»`).join('; ');
+  assert.equal(lines[0], `lost: src/many.js: ${first10}; and 2 more`);
+  assert.equal(readJson(integrateFile(p.slot, '3'), null).lost[0].entries.length, 12, 'the record keeps them all');
+});
+
 // By design (the controller's ruling): one line both sides edited, combined, is no longer the lane's line; the owner's
 // card says whether the change was redone in another form (Go on) or is gone (Try again).
 test('issue #50 (b), A by design: lane bar(a), main foo(a, b), combined as bar(a, b): lost', () => {

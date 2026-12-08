@@ -19,8 +19,8 @@ import { readJson, writeJsonAtomic } from '../lib/fsx.mjs';
 import { requestFile } from '../lib/push.mjs';
 
 const mergeOf = (p) => p.inMain('rev-list', '--merges', '-n', '1', 'HEAD');
-// the supervisor's messages to the lane; the lane's own integrate leaves turbo notes too (#50: what it took from the
-// lane's STATE.md)
+// the supervisor's messages to the lane; the lane's own integrate can leave turbo notes in the same inbox (#50: what
+// it took from the lane's edits of ROADMAP.md or REQUIREMENTS.md beyond the phase's own)
 const supervisorMessages = (p) => readInbox(p.root, '3').filter((m) => m.kind !== 'note');
 
 // reconcile R6: merge_rounds is read through L1's mergeRounds (lib/config.mjs); lib/merge.mjs defines none of its own

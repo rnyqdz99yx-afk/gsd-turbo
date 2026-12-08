@@ -650,7 +650,7 @@ test('close in a slot: #50 a resolution that left out the phase\'s changes asks 
     let n = 0;
     const lostOnce = (root, phase, o) => {
       opts.push(o);
-      return ++n === 1 ? { state: 'lost', base: 'c'.repeat(40), main: 'main', lost: LOST } : integrateMain(root, phase, { git: holder.git });
+      return ++n === 1 ? { state: 'lost', base: 'c'.repeat(40), main: 'main', lost: LOST, mergeBase: 'd'.repeat(40), laneTip: 'e'.repeat(40) } : integrateMain(root, phase, { git: holder.git });
     };
     const a = await slotRig(t, { integrate: lostOnce });
     holder.git = a.git;
@@ -663,7 +663,7 @@ test('close in a slot: #50 a resolution that left out the phase\'s changes asks 
     if (option === 1) {
       assert.equal(sessions.length, 1);
       assert.ok(sessions[0].stdin.startsWith("The merge of the main branch into this phase's branch is resolved, but the resolution left out changes this phase made"), sessions[0].stdin);
-      assert.ok(sessions[0].stdin.includes('\n- src/a.js: line 3: «export const a = 3;»\n'));
+      assert.ok(sessions[0].stdin.includes(`since the merge base (git diff ${'d'.repeat(40)} ${'e'.repeat(40)} -- <file> shows them):\n- src/a.js: line 3: «export const a = 3;»\n`), sessions[0].stdin);
       assert.deepEqual(opts, [{}, {}]);
     } else {
       assert.equal(sessions.length, 0, 'Go on runs no resolver');

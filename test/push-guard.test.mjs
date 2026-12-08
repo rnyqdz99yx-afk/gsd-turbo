@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { maskOutput, forbiddenName } from '../lib/push-guard.mjs';
+import { maskOutput, forbiddenName, nameIsSoft } from '../lib/push-guard.mjs';
 import { SECRET_RULES } from '../lib/secrets.mjs';
 
 test('the push and CI sources and tests hold no line the push scan would refuse, so turbo can push gsd-turbo itself', () => {
@@ -49,6 +49,16 @@ test('#20: the committed .env templates are no forbidden names (their lines are 
   for (const file of ['.env', '.env.local', '.env.production', '.env.example.local', '.env.local.example', '.env.examples', '.env.example.bak', '.env-example', '.envrc']) {
     assert.equal(forbiddenName(file), 'forbidden name .env*', file);
   }
+});
+
+// #43: push.allow_names may relax only the names that are evidence, never a name that is a secret by itself
+test('#43: only *.log is a soft forbidden name; a name that also matches a hard entry is hard', () => {
+  for (const file of ['logs/run.log', 'evidence/m1.SQL.LOG', 'a.sql.log']) assert.equal(nameIsSoft(file), true, file);
+  for (const file of ['.env', '.env.log', 'x/bot.session', 'data/app.db', 'a.sqlite', 'cfg/accounts.json', 'certs/site.pem', 'id.key', 'README.md', 'lib/log.mjs', '']) {
+    assert.equal(nameIsSoft(file), false, file);
+  }
+  // the class leaves the finding as it was: .env.log is still refused as .env*
+  assert.equal(forbiddenName('.env.log'), 'forbidden name .env*');
 });
 
 test('maskOutput masks a whole private key block, not only its first line, and a block cut off at the end', () => {

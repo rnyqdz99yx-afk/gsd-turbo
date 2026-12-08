@@ -87,8 +87,8 @@ test('CI pending waits; red is told once per red commit and keeps the slot; gree
 test('#22: a refused push of the merge that the owner then pushes by hand releases the slot at the next check', async () => {
   const { p, m, sha, bare } = await merged({ push: { mode: 'after-phase', ci: 'none' }, remote: true });
   const id = mergeState(p.root, '3').pushRequestId;
-  // a refusal under this version's scan rules (scan: 2): an older one is scanned again
-  writeJsonAtomic(recordFile(p.root, '3'), { requestId: id, phase: '3', remote: 'origin', at: 'x', outcome: 'refused', branch: 'main', sha, findings: [{ file: 'a.log', kind: 'forbidden name *.log' }], scan: 2 });
+  // a refusal under this version's scan rules (scan: 3): an older one is scanned again
+  writeJsonAtomic(recordFile(p.root, '3'), { requestId: id, phase: '3', remote: 'origin', at: 'x', outcome: 'refused', branch: 'main', sha, findings: [{ file: 'a.log', kind: 'forbidden name *.log' }], scan: 3 });
   assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'needs-owner');
   assert.equal(readLaneStatus(p.root, '3').status, 'needs-owner');
   // not on the remote yet: the refusal stays

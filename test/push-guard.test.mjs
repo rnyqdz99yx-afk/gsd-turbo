@@ -217,6 +217,9 @@ test('#44, M1: in a code file a call or an expression with a quoted literal defa
     kv('API_TOKEN', `os.environ.get("API_TOKEN") if USE_ENV else "${lit}"`),
     kv('DB_PASSWORD', `ENV.fetch("DB_PASSWORD") { "${lit}" }`),
     `const ${kv('DB_PASSWORD', `readEnv("DB_PASSWORD", { fallback: "${lit}" });`)}`,
+    // N1 of the re-review of ee5ae0e: letters only, but no key: a random mix of cases
+    kv('DB_PASSWORD', `os.getenv("DB_PASSWORD", "${['xKqPzRt', 'WmNvBcDfG'].join('')}")`),
+    kv('API_TOKEN', `os.environ.get("API_TOKEN") or "${['qWeRtY', 'uIoP'].join('')}"`),
   ];
   for (const line of found) {
     assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
@@ -241,11 +244,46 @@ test('#44, M1: in a code file a call or an expression with a quoted literal defa
     kv('token', 'localStorage.getItem("token") || "anonymous";'),
     kv('secret', 'fs.readFileSync(path.join(__dirname, "keys", "jwt-secret.pem"), "utf8");'),
     kv('DB_PASSWORD', 'os.getenv("DB_PASSWORD", "postgres")'),
+    // N1: a key's parts are each of one case, one capitalized word or camel case
+    kv('token', 'headers.get("Authorization", "Bearer")'),
+    kv('token', 'config.get("authToken", "ServiceAccount.accessToken")'),
   ];
   for (const line of code) {
     assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
     assert.equal(codeCredential(line), false, line);
   }
+});
+
+// N1 of the re-review of ee5ae0e: a random default of a lookup, by its length and alphabet, is missed at most as often
+// as the reviewer measured after the fix (of 20000 each, its exp-defaults): a letters-only one only when it reads as a
+// key by chance (one case, one capitalized word, camel case)
+test('#44, N1: in a code file a random literal default of a lookup is a finding, missed no more often than measured', () => {
+  const rnd = mulberry32(0x11140);
+  const B62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const alphabets = { base62: B62, 'password chars': `${B62}!@#$%^&*` };
+  const forms = {
+    getenv: (l) => kv('DB_PASSWORD', `os.getenv("DB_PASSWORD", "${l}")`),
+    or: (l) => kv('API_TOKEN', `os.environ.get("API_TOKEN") or "${l}"`),
+  };
+  // the reviewer's post-fix misses per 20000: [getenv, or] by alphabet and length
+  const bound = {
+    base62: { 8: [737, 728], 12: [166, 165], 16: [37, 49], 24: [4, 1] },
+    'password chars': { 8: [401, 439], 12: [66, 57], 16: [14, 10], 24: [0, 0] },
+  };
+  const over = [];
+  for (const [alpha, chars] of Object.entries(alphabets)) {
+    for (const n of [8, 12, 16, 24]) {
+      Object.values(forms).forEach((form, f) => {
+        let missed = 0;
+        for (let i = 0; i < 20000; i++) {
+          const l = Array.from({ length: n }, () => chars[Math.floor(rnd() * chars.length)]).join('');
+          if (!codeCredential(form(l))) missed += 1;
+        }
+        if (missed > bound[alpha][n][f]) over.push(`${Object.keys(forms)[f]} ${alpha} ${n}: ${missed} > ${bound[alpha][n][f]}`);
+      });
+    }
+  }
+  assert.deepEqual(over, []);
 });
 
 test('#44: code files by their extension, any case; env, ini, yaml, properties, shell, json, markdown and extensionless files are not', () => {

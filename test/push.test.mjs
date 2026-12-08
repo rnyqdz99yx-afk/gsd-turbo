@@ -9,7 +9,7 @@ import { createGit, scanRange, scanFingerprint, allowFile, allowRefusal, readAll
 import { DEFAULTS, pushSettings } from '../lib/config.mjs';
 import { readJson, writeJsonAtomic } from '../lib/fsx.mjs';
 import { readInbox, inboxFile } from '../lib/inbox.mjs';
-import { readQuestions } from '../lib/questions.mjs';
+import { readQuestions, writeQuestions } from '../lib/questions.mjs';
 import { openQuestions } from '../lib/view.mjs';
 import { AnswerRefused, answerQuestion, deliveries } from '../lib/answers.mjs';
 import { autoChoice } from '../lib/auto-answer.mjs';
@@ -1528,8 +1528,17 @@ test('#43: a refused push raises one card for the owner: the hits in its details
   const q = cards[0];
   assert.equal(rec.card, q.id);
   assert.deepEqual([q.phase, q.kind, q.held, q.autoOk, q.allowOther, q.push], ['3', 'decision', true, false, false, { refusal: rec.refusal }]);
-  // the allow option first and recommended, then the hand push
-  assert.deepEqual(q.options.map((o) => [o.recommended, o.allow === true]), [[true, true], [false, false]]);
+  // the read of #43, F1: the hand push first and recommended (the pane's primary button), then the allow
+  assert.deepEqual(q.options.map((o) => [o.recommended, o.allow === true]), [[true, false], [false, true]]);
+  // what the pane and Telegram show (the question, the context, the options; never the details) names the first paths
+  // and kinds, and where the whole list is; never "the details below"
+  for (const want of ['`evidence/m1.sql.log`', '`evidence/m2.sql.log`', '(`forbidden name *.log`)', '`docs/a.md:1` (`credential assignment`)', '`src/conf.mjs:1` (`github token`)', '`turbo-run push-allow 3`']) {
+    assert.ok(q.context.includes(want), `${want} in ${q.context}`);
+  }
+  assert.doesNotMatch(q.context, /details/);
+  assert.ok([...q.context].length <= 600, q.context);
+  // F5: the refusal holds logs, so the allow option names the standing way out
+  assert.match(q.options.find((o) => o.allow).description, /`push\.allow_names`/);
   const details = q.details.join('\n');
   for (const want of [rec.refusal, 'evidence/m1.sql.log', 'evidence/m2.sql.log', 'forbidden name *.log', 'docs/a.md:1', 'credential assignment', 'src/conf.mjs:1', 'github token', `turbo-run push-allow 3 ${rec.refusal}`, 'git push origin main']) {
     assert.ok(details.includes(want), `${want} in ${details}`);
@@ -1550,12 +1559,19 @@ test('#43: a refused push raises one card for the owner: the hits in its details
   const card = openCards(ru.r)[0];
   assert.match(card.question, /[А-Яа-яЁё]/);
   assert.ok(card.details.join('\n').includes(`turbo-run push-allow 3 ${ru.rec.refusal}`));
+  for (const want of ['`evidence/m1.sql.log`', '`src/conf.mjs:1`', 'покажет каждую находку']) assert.ok(card.context.includes(want), `${want} in ${card.context}`);
+  assert.ok([...card.context].length <= 600, card.context);
+  assert.deepEqual(card.options.map((o) => [o.label, o.recommended]), [['Отправлю сам', true], ['Разрешить и отправить', false]]);
 });
+
+// the option of a push card that allows, by its place on the card (1-based), and the hand push's
+const allowOpt = (q) => q.options.findIndex((o) => o.allow === true) + 1;
+const handOpt = (q) => q.options.findIndex((o) => o.allow !== true) + 1;
 
 test('#43: answering the card with its allow option allows exactly that refusal, and the push goes through at the next check; the card never reaches a lane', async () => {
   const { r, ctx, rec, sha } = await refusedWithCard();
   const id = rec.card;
-  const res = answerQuestion({ root: r.root, phase: '3', id, option: 1, by: 'telegram', now: later(1), commit: NO_COMMIT });
+  const res = answerQuestion({ root: r.root, phase: '3', id, option: allowOpt(openCards(r)[0]), by: 'telegram', now: later(1), commit: NO_COMMIT });
   assert.equal(res.status, 'recorded');
   assert.deepEqual([...readAllowed(r.root).allowed].sort(), [...rec.allowable].sort());
   // acted on at the answer: closed, so no lane is ever handed it as its own answer
@@ -1569,14 +1585,16 @@ test('#43: answering the card with its allow option allows exactly that refusal,
 test('#43: the card\'s allow is never taken by turbo, a standing rule or the assistant, and an answer about another refusal allows nothing', async () => {
   const { r, ctx, rec } = await refusedWithCard();
   const id = rec.card;
+  const k = allowOpt(openCards(r)[0]);
+  assert.equal(k, 2);
   for (const by of ['auto', 'standing-rule', 'agent']) {
-    assert.throws(() => answerQuestion({ root: r.root, phase: '3', id, option: 1, by, commit: NO_COMMIT }), AnswerRefused, by);
+    assert.throws(() => answerQuestion({ root: r.root, phase: '3', id, option: k, by, commit: NO_COMMIT }), AnswerRefused, by);
   }
   assert.equal(readAllowed(r.root).allowed.size, 0);
   assert.equal(openCards(r)[0].id, id, 'still open');
   // the record now names another refusal (a later scan replaced it): the card's allow is refused, nothing recorded
   writeJsonAtomic(recordFile(r.root, '3'), { ...rec, refusal: 'feed0000' });
-  assert.throws(() => answerQuestion({ root: r.root, phase: '3', id, option: 1, by: 'session', commit: NO_COMMIT }), (e) => e instanceof AnswerRefused && /refused push/.test(e.message));
+  assert.throws(() => answerQuestion({ root: r.root, phase: '3', id, option: k, by: 'session', commit: NO_COMMIT }), (e) => e instanceof AnswerRefused && /refused push/.test(e.message));
   assert.equal(readAllowed(r.root).allowed.size, 0);
   writeJsonAtomic(recordFile(r.root, '3'), rec);
   // a new refusal (the next wave adds a log) replaces the card: the old one is gone, a new one names the new refusal
@@ -1587,10 +1605,10 @@ test('#43: the card\'s allow is never taken by turbo, a standing rule or the ass
   assert.notEqual(next.refusal, rec.refusal);
   assert.deepEqual(openCards(r).map((q) => [q.id, q.push.refusal]), [[next.card, next.refusal]]);
   assert.notEqual(next.card, id);
-  assert.throws(() => answerQuestion({ root: r.root, phase: '3', id, option: 1, by: 'session', commit: NO_COMMIT }), AnswerRefused);
+  assert.throws(() => answerQuestion({ root: r.root, phase: '3', id, option: k, by: 'session', commit: NO_COMMIT }), AnswerRefused);
   assert.equal(readAllowed(r.root).allowed.size, 0);
   // the assistant may say the owner pushes by hand: recorded, nothing allowed
-  assert.equal(answerQuestion({ root: r.root, phase: '3', id: next.card, option: 2, by: 'agent', commit: NO_COMMIT }).status, 'recorded');
+  assert.equal(answerQuestion({ root: r.root, phase: '3', id: next.card, option: handOpt(openCards(r)[0]), by: 'agent', commit: NO_COMMIT }).status, 'recorded');
   assert.equal(readAllowed(r.root).allowed.size, 0);
 });
 
@@ -1604,10 +1622,39 @@ test('#43: a refusal with nothing to allow (a Git LFS pointer) asks the owner to
   const [q] = openCards(r);
   assert.deepEqual([rec.allowable, q.id, q.kind, q.push, q.options.some((o) => o.allow)], [[], rec.card, 'human-action', { refusal: rec.refusal }, false]);
   assert.match(q.question, /push the branch by hand/);
+  assert.ok(q.context.includes('`art/big.psd` (`lfs-content-not-scanned`)'), q.context);
   assert.deepEqual(q.details.slice(0, 3), [`refusal ${rec.refusal}: commit ${rec.sha.slice(0, 7)} to origin/main`, 'push by hand: git push origin main', 'by hand only: art/big.psd (lfs-content-not-scanned)']);
   // its answer allows nothing and closes it
   assert.equal(answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by: 'session', commit: NO_COMMIT }).status, 'recorded');
   assert.deepEqual([readAllowed(r.root).allowed.size, openCards(r)], [0, []]);
+});
+
+// The owner's ruling on the read of #43: no one-click allow ever covers a file whose name marks it as a secret; F4: the
+// allow option is there only when it clears the whole refusal.
+test('#43: a refusal with a file whose name marks it as a secret gets no allow option; a forged one allows nothing; push-allow at a terminal still can', async () => {
+  const r = pushRepo();
+  const { ctx } = supervisorCtx(r);
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  r.commit('.env', 'FEATURE_X=false\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  const [q] = openCards(r);
+  assert.equal(rec.allowable.length, 2, 'both have fingerprints');
+  assert.deepEqual([q.id, q.kind, q.options.some((o) => o.allow)], [rec.card, 'human-action', false]);
+  for (const want of ['`.env` (`forbidden name .env*`)', '`evidence/m1.sql.log` (`forbidden name *.log`)', 'never allowed from this card', '`turbo-run push-allow 3`']) {
+    assert.ok(q.context.includes(want), `${want} in ${q.context}`);
+  }
+  // a card that offers the allow anyway (a hand-edited questions file) allows nothing at its answer
+  const forged = readQuestions(r.root, '3').map((x) => (x.id === q.id ? { ...x, kind: 'decision', options: [{ label: 'Allow', description: 'x', recommended: false, signal: 'Allow', defer: false, allow: true }, ...x.options] } : x));
+  writeQuestions(r.root, '3', forged);
+  assert.throws(() => answerQuestion({ root: r.root, phase: '3', id: q.id, option: 1, by: 'telegram', commit: NO_COMMIT }), (e) => e instanceof AnswerRefused && /marks it as a secret \(\.env\)/.test(e.message));
+  assert.throws(() => allowRefusal(r.root, '3', rec, { now: NOW, card: true }), /no card allows; nothing was allowed/);
+  assert.equal(readAllowed(r.root).allowed.size, 0);
+  // the owner's allow at a terminal lists them first and covers both
+  const lines = [];
+  assert.equal(await runPhaseCommand('push-allow', ['3', rec.refusal], { root: r.root, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { env: { TURBO_LANE: '' } } }), 0, lines.join('\n'));
+  assert.deepEqual([...readAllowed(r.root).allowed].sort(), [...rec.allowable].sort());
 });
 
 test('#43: the card closes when the refused range is pushed by hand, and a lane\'s own session cannot answer it', async () => {
@@ -1618,7 +1665,7 @@ test('#43: the card closes when the refused range is pushed by hand, and a lane\
   writeJsonAtomic(path.join(r.root, '.planning', 'turbo', 'run', 'supervisor.json'), { lane: { phase: '3', sessionId: JOB } });
   const answer = async (env) => {
     const lines = [];
-    const code = await runPhaseCommand('answer', ['3', rec.card, '--option', '1', '--by', 'session'], { root: r.root, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { env: { CLAUDE_CONFIG_DIR: home, TURBO_LANE: '', ...env }, supervisorAlive: () => false, commit: NO_COMMIT } });
+    const code = await runPhaseCommand('answer', ['3', rec.card, '--option', '2', '--by', 'session'], { root: r.root, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { env: { CLAUDE_CONFIG_DIR: home, TURBO_LANE: '', ...env }, supervisorAlive: () => false, commit: NO_COMMIT } });
     return { code, text: lines.join('\n') };
   };
   const lane = await answer({ CLAUDE_CODE_SESSION_ID: `${JOB}-1111-4111-8111-111111111111` });

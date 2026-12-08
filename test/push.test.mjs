@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { createGit, scanRange, scanFingerprint, allowFile, allowRefusal, readAllowed, requestPush, requestFile, recordFile, pushTick, describeRecord } from '../lib/push.mjs';
 import { DEFAULTS, pushSettings } from '../lib/config.mjs';
@@ -306,6 +307,35 @@ test('#44: a file version or a line the remote tip already holds is no finding, 
   r.commit('evidence/m2.sql.log', 'applied 2\n');
   const sha = r.commit('src/other.mjs', `${PW_LINE}\n`);
   assert.deepEqual(scanRange(r.git, tip, sha), [{ file: 'evidence/m2.sql.log', kind: 'forbidden name *.log' }, { file: 'src/other.mjs', kind: 'credential assignment' }]);
+});
+
+// #44: the shared credential rule matched code; in a code file the push scan asks for a quoted literal or a long
+// high-entropy bare word. Config files keep a bare value. Made-up values, joined at run time.
+test('#44: in a code file a constant, a destructured default or the next NAME= is no credential, a literal or a high-entropy word is; env, yaml, properties, shell and dotfiles keep a bare value', () => {
+  const r = pushRepo();
+  const base = r.sh('rev-parse', 'HEAD');
+  const kv = (key, value, sep = ' = ') => [key, value].join(sep);
+  const word = createHash('sha256').update('push test fixture word').digest('base64').replace(/=+$/, '');
+  const bare = `S3cret-${'x9'.repeat(3)}`;
+  r.commit('src/conf.mjs', [
+    `export const config = { ${kv('password', 'PASSWORD', ': ')} };`,
+    `const { ${kv('token', 'ADMIN_TOKEN')} } = {};`,
+    `run('${kv('API_TOKEN', ' NODE_ENV', '=')}=test node x.js');`,
+    `export const ${kv('password', `'${'k9'.repeat(5)}'`)};`,
+    `// ${kv('token', word)}`,
+  ].join('\n'));
+  r.commit('.env.example', `${kv('API_KEY', bare, '=')}\n`);
+  r.commit('config/app.yaml', `db:\n  ${kv('password', bare, ': ')}\n`);
+  r.commit('config/db.properties', `${kv('db.password', bare, '=')}\n`);
+  r.commit('deploy/run.sh', `export ${kv('API_TOKEN', bare, '=')}\n`);
+  const sha = r.commit('.dbrc', `${kv('password', bare, '=')}\n`);
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, base, sha, { fingerprints: fps }).filter((f) => f.kind === CRED).map((f) => f.file), ['.dbrc', '.env.example', 'config/app.yaml', 'config/db.properties', 'deploy/run.sh', 'src/conf.mjs']);
+  // in the code file, the literal and the high-entropy word only
+  assert.deepEqual([...fps.values()].filter((w) => w.file === 'src/conf.mjs').map((w) => w.line), [4, 5]);
+  // a real .env stays refused by its name, and its bare value by its line
+  const env = r.commit('.env', `${kv('API_KEY', bare, '=')}\n`);
+  assert.deepEqual(scanRange(r.git, sha, env), [{ file: '.env', kind: CRED }, { file: '.env', kind: 'forbidden name .env*' }]);
 });
 
 test('#44: a root commit in the range is scanned whole with log.showRoot off, and a project in a subfolder reads every path with diff.relative on', () => {

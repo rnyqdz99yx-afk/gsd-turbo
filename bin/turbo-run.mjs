@@ -509,10 +509,15 @@ function warnAllParked(root, range) {
   if (warning) out(warning);
 }
 
+// v0.11.14: whether parking holds a phase back in this project's run: a slots-mode scheduler (lib/scheduler.mjs
+// pickPhases) leaves a parked phase out; checkout mode (also lanes.mode slots on a safe-mode doctor) launches it. The
+// supervisor's record says which mode its run has; without one, the config.
+const parksHold = (sup, config) => (sup ? sup.lanesMode === 'slots' : lanesSettings(config.lanes).mode === 'slots');
+
 // v0.11.14 (live run 2026-12-07: a parked phase read as a dependency loop and status did not name it): the parked
-// phases (lib/park.mjs), a phase whose merge closed it left out. Slots mode only: checkout mode does not park.
-function printParked(root, config) {
-  if (lanesSettings(config.lanes).mode !== 'slots') return;
+// phases (lib/park.mjs), a phase whose merge closed it left out, where parking holds (parksHold).
+function printParked(root, config, sup) {
+  if (!parksHold(sup, config)) return;
   let parked = {};
   try {
     parked = readParked(root);
@@ -763,8 +768,9 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
   if (range) out(`range: phases ${rangeLabel(range)}${kept ? ' (kept from the previous run)' : ''}`);
   // a forgotten sitting holds every lane of the daemon about to start: say so, never let it look like a run
   printAttended(attendedPhases(root));
-  // v0.11.14: so does a forgotten park of every phase the run has left (slots mode: the scheduler starts no parked one)
-  if (!planOnly && lanesSettings(config.lanes).mode === 'slots') warnAllParked(root, range);
+  // v0.11.14: so does a forgotten park of every phase the run has left, where parking holds: a slots-mode run, which
+  // needs doctor's full mode (on safe mode one lane runs in this checkout and launches a parked phase)
+  if (!planOnly && r.mode === 'full' && lanesSettings(config.lanes).mode === 'slots') warnAllParked(root, range);
   const rangeArgs = [...(range?.from ? ['--from', range.from] : []), ...(range?.to ? ['--to', range.to] : []), ...(planOnly ? ['--plan-only'] : []), ...(logon ? ['--autostart'] : [])];
   // reconcile R10: a later start without --plan-only clears a kept plan-only mark (a daemon restart keeps it)
   const stored = readJson(supPath(root), null);
@@ -1436,7 +1442,7 @@ async function main() {
       const said = config.lang === 'ru' ? ['вопрос к вам: фаза', 'ответить'] : ['owner question: phase', 'answer'];
       for (const q of openQuestions(root).filter((x) => x.stopped)) out(`${said[0]} ${q.phase} — ${String(q.question).replace(/\s+/g, ' ')} (${said[1]}: /turbo-autonomous answer)`);
       printAttended(attended);
-      printParked(root, config);
+      printParked(root, config, sup);
       printAway(root, config);
       printLeftovers(leftovers);
       // v0.8: turbo's own failures that wait for the owner's yes (lib/report.mjs)
@@ -1615,9 +1621,9 @@ async function main() {
         }).filter((k) => k.rows.length),
         reports: reportsLine(config.lang),
         log,
-        // v0.11.14: a parked phase is never started (slots mode): ## Next names it and its undo, never «starts it»
+        // v0.11.14: a parked phase is never started where parking holds: ## Next names it and its undo, never «starts it»
         parked: (() => {
-          if (lanesSettings(config.lanes).mode !== 'slots') return [];
+          if (!parksHold(sup, config)) return [];
           try {
             return Object.keys(readParked(root));
           } catch {

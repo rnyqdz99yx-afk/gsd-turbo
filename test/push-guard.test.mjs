@@ -110,6 +110,29 @@ test('#44: in a code file a quoted literal or a long high-entropy bare word stay
   assert.equal(entropy('aaaa'), 0);
 });
 
+// M1 (a) of the read of 0.11.14: the word of a bare value ends at the first character outside a token's alphabet, so
+// a long high-entropy token followed by a \n escape, a backtick, &&, | or . is still one
+const TOK = createHash('sha256').update('push-guard fixture token').digest('base64url').slice(0, 24);
+test('#44, M1: in a code file a long high-entropy word stays a credential whatever character ends it', () => {
+  const assign = kv('API_TOKEN', TOK, '=');
+  assert.equal(codeCredential(kv('token', TOK)), true, 'the token on its own');
+  const lines = [
+    `cmd = "x"; s = 'a'+ "${assign}\\nNEXT=1"`,
+    `run(\`${assign}\`)`,
+    `run("${assign}&&node x.js")`,
+    `run("${assign}|sh")`,
+    `x = "${assign}.trim"`,
+  ];
+  for (const line of lines) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), true, line);
+  }
+  // a long word right before ( is the name of a call, as before
+  const call = kv('token', 'issueOAuth2TokenForUserId(req);');
+  assert.ok(SHARED.test(call));
+  assert.equal(codeCredential(call), false);
+});
+
 test('#44: code files by their extension, any case; env, ini, yaml, properties, shell, json, markdown and extensionless files are not', () => {
   for (const file of ['src/a.mjs', 'A.JS', 'b.ts', 'c.tsx', 'd.py', 'e.go', 'f.rb', 'g.java', 'h.cs', 'i.php', 'j.rs', 'k.kt']) assert.equal(isCodeFile(file), true, file);
   for (const file of ['.env', 'app/.env.local', 'cfg/app.ini', 'k8s/app.yaml', 'x.yml', 'db.properties', 'run.sh', 'a.json', 'README.md', 'Dockerfile', '.dbrc', '.js', 'notes.txt', '']) {

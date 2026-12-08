@@ -128,7 +128,9 @@ test('#44, M1: in a code file a long high-entropy word stays a credential whatev
     assert.equal(codeCredential(line), true, line);
   }
   // a long word right before ( is the name of a call when it is shaped like one, as before
-  for (const call of [kv('token', 'issueOAuth2TokenForUserId(req);'), kv('token', 'createHTTPClientWithRetries(cfg);')]) {
+  // N2 of the re-review of ee5ae0e: with any number of acronyms
+  const names = ['issueOAuth2TokenForUserId(req);', 'createHTTPClientWithRetries(cfg);', 'getJWTFromHTTPHeader(req);', 'fetchOAuthTokenFromAPI(code);', 'loadAPIKeyFromAWSSecrets();', 'parseJSONWebTokenFromURL(location.href);', 'GenerateJWTFromHTTPRequest(r)', 'CreateJWTForOAuthClient(client);', 'buildJWTWithRSASignature(claims);'];
+  for (const call of names.map((n) => kv('token', n))) {
     assert.ok(SHARED.test(call), call);
     assert.equal(codeCredential(call), false, call);
   }

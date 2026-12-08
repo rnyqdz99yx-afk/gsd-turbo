@@ -14,6 +14,8 @@ import { openQuestions } from '../lib/view.mjs';
 import { AnswerRefused, answerQuestion, deliveries } from '../lib/answers.mjs';
 import { autoChoice } from '../lib/auto-answer.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
+import { telegramTick } from '../lib/telegram.mjs';
+import { render, spanText } from '../mod/hooks/view-model.mjs';
 
 // built at run time: no token-shaped literal in this file
 const GH = `ghp_${'a1B2'.repeat(9)}`;
@@ -232,7 +234,12 @@ test('#21, #44: a merge is scanned against all its parents: a file only its othe
   r.sh('add', '-A');
   r.sh('commit', '-q', '--no-edit');
   const evil = r.sh('rev-parse', 'HEAD');
-  assert.deepEqual(scanRange(r.git, merged, evil), [{ file: 'run.log', kind: 'forbidden name *.log' }, { file: 'src/side.mjs', kind: 'github token' }]);
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, merged, evil, { fingerprints: fps }), [{ file: 'run.log', kind: 'forbidden name *.log' }, { file: 'src/side.mjs', kind: 'github token' }]);
+  // #44: the file the merge adds itself has its version's fingerprint, read from the merge's own line of git's
+  // combined raw output (one colon, mode, blob and status letter more per parent)
+  const blob = r.sh('rev-parse', `${evil}:run.log`);
+  assert.deepEqual(fps.get(scanFingerprint('run.log', 'forbidden name *.log', blob)), { commit: evil, file: 'run.log', kind: 'forbidden name *.log' });
 });
 
 // #44: the remote tip is what a push adds to. What it holds already is no finding of the push, the files and lines that
@@ -1536,7 +1543,7 @@ test('#43: a refused push raises one card for the owner: the hits in its details
     assert.ok(q.context.includes(want), `${want} in ${q.context}`);
   }
   assert.doesNotMatch(q.context, /details/);
-  assert.ok([...q.context].length <= 600, q.context);
+  assert.ok([...q.context].length <= 400, q.context);
   // F5: the refusal holds logs, so the allow option names the standing way out
   assert.match(q.options.find((o) => o.allow).description, /`push\.allow_names`/);
   const details = q.details.join('\n');
@@ -1559,9 +1566,33 @@ test('#43: a refused push raises one card for the owner: the hits in its details
   const card = openCards(ru.r)[0];
   assert.match(card.question, /[А-Яа-яЁё]/);
   assert.ok(card.details.join('\n').includes(`turbo-run push-allow 3 ${ru.rec.refusal}`));
-  for (const want of ['`evidence/m1.sql.log`', '`src/conf.mjs:1`', 'покажет каждую находку']) assert.ok(card.context.includes(want), `${want} in ${card.context}`);
-  assert.ok([...card.context].length <= 600, card.context);
+  for (const want of ['`evidence/m1.sql.log`', '`src/conf.mjs:1`', '`docs/a.md:1`', 'покажет их все']) assert.ok(card.context.includes(want), `${want} in ${card.context}`);
+  assert.ok([...card.context].length <= 400, card.context);
   assert.deepEqual(card.options.map((o) => [o.label, o.recommended]), [['Отправлю сам', true], ['Разрешить и отправить', false]]);
+});
+
+// F1 of the read of #43, where the owner answers: the pane (which cuts a card's context at 400 characters) and
+// Telegram (which gives the options their room first) draw the context whole, its first paths in it.
+test('#43: the pane and Telegram show the card\'s context whole, with its first paths, in English and in Russian', async () => {
+  // a bot token's shape, built at run time; the chat id is made up
+  const env = { TURBO_TELEGRAM_TOKEN: `${'123456789'}:${'B'.repeat(35)}`, TURBO_TELEGRAM_CHAT: '4242' };
+  for (const lang of ['en', 'ru']) {
+    const { r } = await refusedWithCard(lang);
+    const [q] = openCards(r);
+    assert.ok(q.context.includes('`evidence/m1.sql.log`'), q.context);
+    const pane = spanText(render({ v: 1, at: NOW.toISOString(), supervisor: { running: true, pid: 1, finished: false, halted: false, failingSince: null, updatedAt: NOW.toISOString() }, range: { from: '3', to: '3' }, lanes: [], questions: [q] }));
+    assert.ok(pane.includes(q.context), `${lang} pane: ${pane}`);
+    const sent = [];
+    let n = 0;
+    const telegram = async (method, body) => {
+      if (method === 'sendMessage') sent.push(body.text);
+      return method === 'sendMessage' ? { message_id: 101 + sent.length } : method === 'getUpdates' ? [] : {};
+    };
+    const config = { ...structuredClone(DEFAULTS), lang, notify: { desktop: false, telegram: true }, answer: { telegram: true } };
+    await telegramTick({ root: r.root, config, deps: { env, telegram, nonce: () => String(++n).padStart(8, '0'), log: () => {}, notify: async () => {}, now: () => NOW } }, NOW, { open: [q] });
+    assert.equal(sent.length, 1, lang);
+    assert.ok(sent[0].includes(q.context), `${lang} telegram: ${sent[0]}`);
+  }
 });
 
 // the option of a push card that allows, by its place on the card (1-based), and the hand push's
@@ -1642,9 +1673,10 @@ test('#43: a refusal with a file whose name marks it as a secret gets no allow o
   const [q] = openCards(r);
   assert.equal(rec.allowable.length, 2, 'both have fingerprints');
   assert.deepEqual([q.id, q.kind, q.options.some((o) => o.allow)], [rec.card, 'human-action', false]);
-  for (const want of ['`.env` (`forbidden name .env*`)', '`evidence/m1.sql.log` (`forbidden name *.log`)', 'never allowed from this card', '`turbo-run push-allow 3`']) {
+  for (const want of ['`.env` (`forbidden name .env*`)', '`evidence/m1.sql.log` (`forbidden name *.log`)', 'No file named as a secret is allowed from this card', '`turbo-run push-allow 3`']) {
     assert.ok(q.context.includes(want), `${want} in ${q.context}`);
   }
+  assert.ok([...q.context].length <= 400, q.context);
   // a card that offers the allow anyway (a hand-edited questions file) allows nothing at its answer
   const forged = readQuestions(r.root, '3').map((x) => (x.id === q.id ? { ...x, kind: 'decision', options: [{ label: 'Allow', description: 'x', recommended: false, signal: 'Allow', defer: false, allow: true }, ...x.options] } : x));
   writeQuestions(r.root, '3', forged);

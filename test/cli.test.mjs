@@ -1714,6 +1714,69 @@ for (const lang of ['en', 'ru']) {
   });
 }
 
+// Issue #50: an integrate that took main's copy over the lane's own edits of the shared planning files is said under
+// the phase's lane (and so in turbo-run brief, which quotes status)
+test('status: #50 a phase lane whose integrate dropped its edits of the shared planning files says so under its lane', (t) => {
+  const { p, env } = slotsProject(t);
+  fs.writeFileSync(path.join(runDirOf(p.root), 'p4-integrate.json'), JSON.stringify({ phase: '4', state: 'integrated', dropped: [{ file: '.planning/ROADMAP.md', hunks: 3, entries: ['999.1: Alpha', '999.2: Beta'] }, { file: '.planning/REQUIREMENTS.md', hunks: 2 }] }));
+  const text = run(['status'], p.root, env);
+  assert.match(text, /^ {2}watch: claude attach abc111\n {2}integrate took main's copy of ROADMAP\.md \(2 entries «999\.1: Alpha», «999\.2: Beta»\), REQUIREMENTS\.md \(2 hunks\): the lane's own edits of them are dropped \(turbo's rule\); the phase's results stay in its directory$/m);
+  assert.equal(text.split(/\r?\n/).filter((l) => l.includes('integrate took main')).length, 1, 'lane 5 has no record');
+});
+
+// v0.11.14 (live run 2026-12-07): status did not say that the only phase of the range was parked
+test('status: the parked phases, each with the command that takes it back; one closed by its merge is left out', (t) => {
+  const { p, env } = slotsProject(t);
+  fs.writeFileSync(path.join(runDirOf(p.root), 'parked.json'), JSON.stringify({ 45: { at: '2026-12-03T10:00:00.000Z', by: 'session' }, 7: { at: '2026-12-01T10:00:00.000Z', by: 'pane' }, 3: { at: '2026-11-01T10:00:00.000Z', by: 'pane' } }));
+  fs.writeFileSync(path.join(runDirOf(p.root), 'p3-merge.json'), JSON.stringify({ v: 1, phase: '3', state: 'merged', completed: true }));
+  const lines = run(['status'], p.root, env).split(/\r?\n/).filter((l) => l.startsWith('parked: '));
+  assert.deepEqual(lines, [
+    'parked: phase 7 since 2026-12-01T10:00:00.000Z: turbo never starts it while it is parked, and the phases after it do not wait for it (take it back: turbo-run park 7 --undo)',
+    'parked: phase 45 since 2026-12-03T10:00:00.000Z: turbo never starts it while it is parked, and the phases after it do not wait for it (take it back: turbo-run park 45 --undo)',
+  ]);
+});
+
+// v0.11.14 (live run 2026-12-07: `start --only 45` with 45 parked days before): start says so before its supervisor
+// starts (bin/turbo-run.mjs warnAllParked, GSD's phase list through the fake gsd-tools), where parking holds: a
+// slots-mode run, so a git project whose slots start builds (in a temp folder, trusted in the test's Claude home)
+function parkedStartProject(t) {
+  const p = fakeProject({ phases: [{ number: '44', name: 'four', phase_complete: true }, { number: '45', name: 'five', phase_complete: false }], config: { notify: { desktop: false, telegram: false }, lanes: { mode: 'slots', dir: path.join(tmpDir('parked-slots'), 'app.turbo') } } });
+  t.after(() => {
+    const pid = readSup(p.root)?.pid;
+    if (pid) try { process.kill(pid); } catch { /* gone */ }
+  });
+  const git = (...a) => execFileSync('git', a, { cwd: p.root, env: ISOLATED, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  fs.writeFileSync(path.join(p.root, '.gitignore'), 'fake-bin/\nclaude-home/\nempty-home/\n.claude/\n');
+  fs.writeFileSync(path.join(p.root, '.planning', 'turbo', '.gitignore'), 'run/\nlogs/\nlocks/\n');
+  fs.writeFileSync(path.join(p.root, '.planning', 'ROADMAP.md'), '# Roadmap\n');
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'test');
+  git('config', 'commit.gpgsign', 'false');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'project');
+  fs.writeFileSync(path.join(p.root, 'claude-home', '.claude.json'), `${JSON.stringify({ projects: {} }, null, 2)}\n`);
+  fs.mkdirSync(runDirOf(p.root), { recursive: true });
+  fs.writeFileSync(path.join(runDirOf(p.root), 'parked.json'), JSON.stringify({ 45: { at: '2026-12-03T10:00:00.000Z', by: 'session' } }));
+  return p;
+}
+
+test('start (slots mode, doctor full): every unfinished phase of the range parked → a warning with the undo command', async (t) => {
+  const p = parkedStartProject(t);
+  const r = await runAsync(['start', '--only', '45'], p.root, p.env);
+  assert.doesNotMatch(r.stdout, /needs full mode/, r.stdout + r.stderr);
+  assert.match(r.stdout, /^warn every unfinished phase of phases 45–45 is parked \(45\): the supervisor starts none of them; take one back first: turbo-run park 45 --undo$/m, r.stdout + r.stderr);
+});
+
+test('start: no parked warning where parking holds nothing (doctor safe: one lane in this checkout, which launches a parked phase)', async (t) => {
+  const p = parkedStartProject(t);
+  const home = path.join(p.root, 'empty-home');
+  fs.mkdirSync(home, { recursive: true });
+  const r = await runAsync(['start', '--only', '45'], p.root, { ...p.env, CLAUDE_CONFIG_DIR: home });
+  assert.match(r.stdout, /^warn lanes\.mode slots needs full mode/m, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /is parked/);
+});
+
 test('v0.11.5: closeRefused reads GSD\'s words from a merge held after it went into main, and nothing else', () => {
   const held = (reason, extra = {}) => ({ state: 'needs-owner', afterMerge: true, reason, ...extra });
   assert.equal(closeRefused(held('phase.complete failed after the merge of phase 4: Gaps found; the merge stays')), 'Gaps found');

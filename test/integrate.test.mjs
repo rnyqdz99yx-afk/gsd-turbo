@@ -260,6 +260,8 @@ test('issue #50: the hunk check, the entry names; turbo-run integrate prints wha
   assert.deepEqual(missingHunks([h(1, 1, [], ['  three();  '])], res, ''), [], 'reindented');
   assert.deepEqual(missingHunks([h(1, 1, ['  "a": "1"'], ['  "b": "2"', '  "c": "3",'])], res, ''), [], 'a trailing comma gained or lost');
   assert.deepEqual(missingHunks([h(1, 1, [], ['import c;', 'import a;'])], res, ''), [h(1, 1, [], ['import c;', 'import a;'])], 'out of order');
+  // together (a's report): the added lines only together, as before
+  assert.deepEqual(missingHunks([h(1, 1, [], ['import a;', 'import c;']), h(1, 1, [], ['import a;', 'import b;  '])], res, '', { together: true }), [h(1, 1, [], ['import a;', 'import c;'])], 'together');
   // a heading rewritten (the base's words), a new entry (the lane's), a body line (the heading above it in the base)
   const base = '# R\n\n### 1: One\nbody\n### 2: Two\nbody\n';
   assert.deepEqual(hunkEntries([h(3, 3, ['### 1: One'], ['### 1: One ✓']), h(6, 7, [], ['### 3: Three']), h(6, 6, ['body'], ['body 2'])], base, ''), ['1: One', '3: Three', '2: Two']);
@@ -587,6 +589,27 @@ test('issue #50 (b): turbo-run integrate names at most 10 lost hunks of a file, 
   const first10 = Array.from({ length: 10 }, (_, k) => `line ${2 * k + 1}: «export const v${2 * k + 1} = 1;»`).join('; ');
   assert.equal(lines[0], `lost: src/many.js: ${first10}; and 2 more`);
   assert.equal(readJson(integrateFile(p.slot, '3'), null).lost[0].entries.length, 12, 'the record keeps them all');
+});
+
+// The controller's ruling after the line-by-line fix: (a) is a report, not a refusal (a false alarm costs nothing, a miss
+// repeats #50), so it keeps the contiguous comparison; (b) holds the lines in order. One round, the same shape in both:
+// a multi-line lane hunk whose lines stand in order, but apart, in main's ROADMAP.md (another entry) and in the
+// resolution of a code conflict.
+test('issue #50: a lane hunk whose lines stand in order but apart is still reported by (a) and kept by (b)', () => {
+  const roadmap = (alpha, beta) => `# Roadmap\n\n## Backlog\n\n### 999.1: Alpha\n${alpha}\n\n### 999.2: Beta\n${beta}\n`;
+  const p = laneProject({ files: { '.planning/ROADMAP.md': roadmap('Status: open', 'Status: open'), 'src/run.js': 'one();\ntwo();\n' } });
+  p.writeSlot('.planning/ROADMAP.md', roadmap('Status: done\nDone in: phase 3', 'Status: open'));
+  finishPhase(p, { code: { 'src/run.js': 'one();\nlaneA();\nlaneB();\ntwo();\n' } });
+  // main's Beta holds the lane's two Alpha lines in order, its own line between them
+  p.writeMain('.planning/ROADMAP.md', roadmap('Status: open', 'Status: done\nOwner: main\nDone in: phase 3'));
+  p.writeMain('src/run.js', 'one();\nmainA();\ntwo();\n');
+  p.commitMain('main side');
+  assert.deepEqual(integrateMain(p.slot, '3', { git: p.git }).conflicts, ['src/run.js']);
+  p.writeSlot('src/run.js', 'one();\nlaneA();\nmainA();\nlaneB();\ntwo();\n');
+  p.inSlot('add', 'src/run.js');
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.equal(r.state, 'merged', '(b): the lane\'s lines in order, main\'s between them');
+  assert.deepEqual(r.dropped, [{ file: '.planning/ROADMAP.md', hunks: 1, entries: ['999.1: Alpha'] }], '(a): not together in main\'s copy');
 });
 
 // By design (the controller's ruling): one line both sides edited, combined, is no longer the lane's line; the owner's

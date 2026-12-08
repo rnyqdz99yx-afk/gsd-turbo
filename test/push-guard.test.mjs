@@ -189,6 +189,14 @@ test('#44, M1: in a code file a call or an expression with a quoted literal defa
     `const ${kv('API_KEY', `readEnv('API_KEY') ?? \`${lit}\`;`)}`,
     `$${kv('password', `getenv('DB_PASSWORD') ?: '${lit}';`)}`,
     kv('secret', `base64.b64decode("${lit}")`),
+    // M-A of the review of ed971e9: a literal is judged by its shape wherever it stands in the expression, after a
+    // keyword argument, in a conditional, a block or an object as much as after , or (
+    kv('DB_PASSWORD', `config("DB_PASSWORD", default="${lit}")`),
+    kv('DB_PASSWORD', `os.getenv("DB_PASSWORD", default="${lit}")`),
+    kv('DB_PASSWORD', `env.str("DB_PASSWORD", default="${lit}")`),
+    kv('API_TOKEN', `os.environ.get("API_TOKEN") if USE_ENV else "${lit}"`),
+    kv('DB_PASSWORD', `ENV.fetch("DB_PASSWORD") { "${lit}" }`),
+    `const ${kv('DB_PASSWORD', `readEnv("DB_PASSWORD", { fallback: "${lit}" });`)}`,
   ];
   for (const line of found) {
     assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
@@ -204,6 +212,15 @@ test('#44, M1: in a code file a call or an expression with a quoted literal defa
     kv('token', 'hashlib.sha256(raw).hexdigest()'),
     // a literal after the statement ends is not the value's
     `${kv('token', 'getToken();')} log(x, "${lit}")`,
+    // M-A: a literal that names what the code looks up, wherever it stands; a letter-only default such as postgres is
+    // a name too (the controller's accepted cost)
+    kv('token', 'getattr(settings, "GITHUB_TOKEN", None)'),
+    `const ${kv('token', '_.get(config, "auth.token");')}`,
+    kv('TOKEN', 'os.path.join(BASE_DIR, "token.json")'),
+    kv('token', 'cookies.get(req, "session_token");'),
+    kv('token', 'localStorage.getItem("token") || "anonymous";'),
+    kv('secret', 'fs.readFileSync(path.join(__dirname, "keys", "jwt-secret.pem"), "utf8");'),
+    kv('DB_PASSWORD', 'os.getenv("DB_PASSWORD", "postgres")'),
   ];
   for (const line of code) {
     assert.ok(SHARED.test(line), `the shared rule matches ${line}`);

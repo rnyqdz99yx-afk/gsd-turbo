@@ -836,7 +836,30 @@ const heldCases = [
     r.commit('src/conf.mjs', `export const ${['token', `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)};`].join(' = ')}\n`);
     return r;
   }, [{ file: 'src/conf.mjs', kind: 'credential assignment' }]],
+  // M-A of the review of ed971e9: a literal default anywhere in the value's expression
+  heldFiles('M-A, a literal default after a keyword, in a conditional, a block or an object', (lit) => [
+    ['app/a.py', ['DB_PASSWORD', `config("DB_PASSWORD", default="${lit}")`]],
+    ['app/b.py', ['DB_PASSWORD', `os.getenv("DB_PASSWORD", default="${lit}")`]],
+    ['app/c.py', ['DB_PASSWORD', `env.str("DB_PASSWORD", default="${lit}")`]],
+    ['app/d.py', ['API_TOKEN', `os.environ.get("API_TOKEN") if USE_ENV else "${lit}"`]],
+    ['config/e.rb', ['DB_PASSWORD', `ENV.fetch("DB_PASSWORD") { "${lit}" }`]],
+    ['src/f.mjs', ['const DB_PASSWORD', `readEnv("DB_PASSWORD", { fallback: "${lit}" });`]],
+  ]),
 ];
+// one commit of code files, each with one credential line [key, value] joined at run time
+function heldFiles(what, lines) {
+  const files = lines(`S3cret-${'x9'.repeat(3)}`);
+  return [what, () => {
+    const r = pushRepo();
+    for (const [file, [key, value]] of files) {
+      fs.mkdirSync(path.dirname(path.join(r.root, file)), { recursive: true });
+      fs.writeFileSync(path.join(r.root, file), `${[key, value].join(' = ')}\n`);
+    }
+    r.sh('add', '-A');
+    r.sh('commit', '-q', '-m', 'code lines');
+    return r;
+  }, files.map(([file]) => ({ file, kind: 'credential assignment' })).sort((a, b) => (a.file < b.file ? -1 : 1))];
+}
 for (const [what, make, findings] of heldCases) {
   test(`the read of 0.11.14, R5: a refusal 0.11.13 recorded for ${what} stays held when the update scans it again`, async () => {
     const r = make();

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { DEFAULTS, GATE_NAMES, LANE_MODES, loadConfig, initConfig, deepMerge, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, planDraftsSettings, pushSettings, EFFORTS, BUILD_ROLES, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight } from '../lib/config.mjs';
+import { DEFAULTS, GATE_NAMES, LANE_MODES, loadConfig, initConfig, deepMerge, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, planDraftsSettings, pushSettings, allowNames, EFFORTS, BUILD_ROLES, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight } from '../lib/config.mjs';
 import { findProjectRoot, turboDir, claudeHome } from '../lib/paths.mjs';
 import { writeJsonAtomic, readJson } from '../lib/fsx.mjs';
 
@@ -233,6 +233,18 @@ test('pushSettings: off by default; every key validated; a bad value is a one-li
   fs.mkdirSync(path.join(root, '.planning', 'turbo'), { recursive: true });
   fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), JSON.stringify({ push: { mode: 'after-phase' } }));
   assert.deepEqual(pushSettings(loadConfig(root).push), { ...DEFAULTS.push, mode: 'after-phase' });
+});
+
+// #43: push.allow_names is read by the push work from the remote branch (lib/push.mjs), never from this file; a typo in
+// it here is still a one-line config error, and the settings the run keeps never carry it.
+test('#43: push.allow_names is a list of relative path masks; anything else is a one-line config error', () => {
+  assert.deepEqual(allowNames(undefined), []);
+  assert.deepEqual(allowNames([' **/*.sql.log ', 'evidence/*.log']), ['**/*.sql.log', 'evidence/*.log']);
+  assert.deepEqual(pushSettings({ mode: 'after-phase', allow_names: ['**/*.sql.log'] }), { ...DEFAULTS.push, mode: 'after-phase' });
+  for (const bad of ['**/*.log', [''], [3], ['logs\\*.log'], ['/logs/*.log'], ['C:/logs/*.log'], ['../x/*.log']]) {
+    assert.throws(() => allowNames(bad), { message: /^invalid turbo config push\.allow_names: / }, JSON.stringify(bad));
+    assert.throws(() => pushSettings({ allow_names: bad }), { message: /^invalid turbo config push\.allow_names: / }, JSON.stringify(bad));
+  }
 });
 
 test('lanes (Stage 4 L0): defaults, a valid hand-edited value, and every invalid one stops with the key named', () => {

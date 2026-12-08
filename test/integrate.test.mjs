@@ -409,6 +409,32 @@ test('issue #50 (b): a merge its resolver committed itself is checked the same: 
   assert.equal(readJson(integrateFile(ok.slot, '3'), null).state, 'integrated');
 });
 
+// The 0.11.14 read's m2 (EXP6): after lost on a merge its resolver committed, the lane commits its put-back itself. HEAD
+// is no longer that merge; the lost record's committed still names the round, so the put-back is checked the same.
+test('issue #50 (b): after lost on a merge its resolver committed, a put-back the lane commits itself is checked against that round', () => {
+  const p = codeConflict();
+  const base = p.inMain('rev-parse', 'HEAD');
+  const laneTip = p.inSlot('rev-parse', 'HEAD');
+  p.writeSlot('src/app.js', 'export const app = 2;\n');
+  p.inSlot('add', 'src/app.js');
+  p.inSlot('commit', '-q', '--no-edit');
+  const merge = p.inSlot('rev-parse', 'HEAD');
+  assert.equal(integrateMain(p.slot, '3', { git: p.git }).state, 'lost');
+  // a put-back that still drops the lane's app = 3, committed by the lane: one parent, on top of the merge
+  p.writeSlot('src/app.js', 'export const app = 2;\nexport const laneOnly = true;\n');
+  p.commitSlot('fix: put the lane\'s line back');
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual([r.state, r.lost?.map((l) => l.entries), r.laneTip], ['lost', [['line 1: «export const app = 3;»']], laneTip]);
+  const rec = readJson(integrateFile(p.slot, '3'), null);
+  assert.deepEqual([rec.state, rec.base, rec.committed, rec.laneTip], ['lost', base, merge, laneTip]);
+  assert.throws(() => readyRecord(p.slot, '3', { base, git: p.git }), IntegrateRefused);
+  // the put-back done right, committed by the lane: kept, nothing for turbo to commit, the round ends
+  p.writeSlot('src/app.js', '// main had app = 2\nexport const app = 3;\nexport const laneOnly = true;\n');
+  const fixed = p.commitSlot('fix: the lane\'s change on top of main\'s');
+  assert.deepEqual([integrateMain(p.slot, '3', { git: p.git }).state, p.inSlot('rev-parse', 'HEAD')], ['merged', fixed]);
+  assert.equal(readyRecord(p.slot, '3', { base, git: p.git }).base, base);
+});
+
 // Issue #50 (b), the 0.11.14 read's B1: the check refused correct resolutions of the most common conflict shapes. Each
 // round below is a real conflict (the check runs on conflicted files only), resolved as the resolver's prompt asks:
 // main's change kept, the lane's redone on top of it. before: the lane's files before its edits (git mv first when

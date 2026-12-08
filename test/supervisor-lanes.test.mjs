@@ -354,6 +354,35 @@ test('a parked phase holds no phase after it: the next one starts beside its lan
   assert.ok(h.logs.some((l) => l === 'phase 2: started without parked phase 1; told in its inbox'), h.logs.join('\n'));
 });
 
+// v0.11.14 (live run 2026-12-07, `start --only 45`): every dependency closed, the only phase of the range parked and no
+// lane of it: the run's end called it a dependency loop and sent the owner to ROADMAP.md. It names the parked phase and
+// the command that takes it back; a real loop beside it is still a loop.
+test('v0.11.14: no lane and the phases left are parked: the run end names them and turbo-run park N --undo, not a dependency loop', async () => {
+  const { parkPhase, unparkPhase } = await import('../lib/park.mjs');
+  const h = lanesHarness({ phases: [P('44', [], true), P('45', ['44'])] });
+  parkPhase(h.root, '45', { by: 'session', now: new Date(h.at()) });
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), []);
+  assert.ok(h.logs.includes('no ready phase: phase 45 is parked, and a parked phase is never started (take it back: turbo-run park 45 --undo); waiting'), h.logs.join('\n'));
+  assert.ok(!h.logs.some((l) => /wait on each other/.test(l)), h.logs.join('\n'));
+  assert.deepEqual(h.notes, [{ key: 'phasesParked', vars: { phases: '45', undo: 'turbo-run park 45 --undo' } }]);
+  // said once; taken back, the phase starts
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.equal(h.notes.length, 1);
+  unparkPhase(h.root, '45');
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['45']);
+
+  // a parked phase and two that wait on each other: both said, each in its own notice
+  const m = lanesHarness({ phases: [P('1'), P('2', ['3']), P('3', ['2'])] });
+  parkPhase(m.root, '1', { by: 'session', now: new Date(m.at()) });
+  await tick(freshLanes(), m.ctx);
+  assert.ok(m.logs.includes('no ready phase: phase 1 is parked, and a parked phase is never started (take it back: turbo-run park 1 --undo); 2, 3 wait on each other; waiting'), m.logs.join('\n'));
+  assert.deepEqual(m.notes, [{ key: 'phasesParked', vars: { phases: '1', undo: 'turbo-run park 1 --undo' } }, { key: 'noReadyPhase', vars: { phases: '2, 3' } }]);
+});
+
 test('v0.10.2: a slot that installs its dependencies holds its phase without a session; done → prepared again and launched; failed → refused once; a restart adopts a running install', async () => {
   const h = lanesHarness({ phases: [P('1')] });
   const st = { 1: { state: 'running' } };

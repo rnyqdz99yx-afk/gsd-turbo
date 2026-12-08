@@ -49,6 +49,11 @@ export function tmpGitRepo() {
   git('config', 'commit.gpgsign', 'false');
   git('config', 'core.autocrlf', 'false');
   git('config', 'core.hooksPath', path.join(dir, '.git', 'hooks'));
+  // No background auto-maintenance: after a commit git may run `maintenance run --auto --detach`, whose
+  // .git/objects/maintenance.lock comes and goes on its own and made the --help tests' «nothing changed» snapshot of
+  // .git differ on the macOS runner (release-0.11.14 CI, 2026-12-08).
+  git('config', 'maintenance.auto', 'false');
+  git('config', 'gc.auto', '0');
   fs.writeFileSync(path.join(dir, 'README.md'), '# t\n');
   git('add', '-A');
   git('commit', '-q', '-m', 'init');

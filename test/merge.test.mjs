@@ -19,6 +19,9 @@ import { readJson, writeJsonAtomic } from '../lib/fsx.mjs';
 import { requestFile } from '../lib/push.mjs';
 
 const mergeOf = (p) => p.inMain('rev-list', '--merges', '-n', '1', 'HEAD');
+// the supervisor's messages to the lane; the lane's own integrate leaves turbo notes too (#50: what it took from the
+// lane's STATE.md)
+const supervisorMessages = (p) => readInbox(p.root, '3').filter((m) => m.kind !== 'note');
 
 // reconcile R6: merge_rounds is read through L1's mergeRounds (lib/config.mjs); lib/merge.mjs defines none of its own
 test('merge rounds come from lib/config.mjs: 3 by default, and lib/merge.mjs has no copy of its own', () => {
@@ -60,7 +63,7 @@ test('HEAD != base: a reintegrate message in the lane\'s inbox, once per ready r
   const msg = readInbox(p.root, '3').at(-1);
   assert.deepEqual([msg.kind, msg.base, msg.round, msg.of], ['reintegrate', moved, 1, 3]);
   assert.equal((await mergeReady(m.ctx, laneOf(p))).outcome, 'wait');
-  assert.equal(readInbox(p.root, '3').length, 1, 'no second message for the same ready record');
+  assert.equal(supervisorMessages(p).length, 1, 'no second message for the same ready record');
   reportReady(p);
   assert.equal((await mergeReady(m.ctx, laneOf(p))).outcome, 'merged');
   assert.equal(mergeState(p.root, '3').rounds, 0);
@@ -80,7 +83,7 @@ test('HEAD != base only by other phases\' planning files (prep merges): merged a
   assert.equal(r.outcome, 'merged', r.reason);
   const merge = mergeOf(p);
   assert.deepEqual([p.inMain('rev-parse', `${merge}^1`), p.inMain('rev-parse', `${merge}^2`)], [moved, rec.head]);
-  assert.equal(readInbox(p.root, '3').length, 0, 'no reintegrate message');
+  assert.equal(supervisorMessages(p).length, 0, 'no reintegrate message');
   assert.equal(mergeState(p.root, '3').rounds, 0);
   assert.ok(m.logs.some((l) => /^merge p3: main moved to [0-9a-f]{12} after the lane's base [0-9a-f]{12} only in other phases' directories \(2 files\): merged without another round$/.test(l)), m.logs.join('\n'));
 
@@ -111,7 +114,7 @@ test('HEAD != base only by turbo\'s own records under .planning/turbo (answer co
   const merge = mergeOf(p);
   assert.deepEqual([p.inMain('rev-parse', `${merge}^1`), p.inMain('rev-parse', `${merge}^2`)], [moved, rec.head]);
   assert.equal(p.inMain('show', `${merge}:.planning/turbo/answers/p3.json`), '[{"id":"ask-2"}]');
-  assert.equal(readInbox(p.root, '3').length, 0, 'no reintegrate message');
+  assert.equal(supervisorMessages(p).length, 0, 'no reintegrate message');
   assert.equal(mergeState(p.root, '3').rounds, 0);
   assert.ok(m.logs.some((l) => /^merge p3: main moved to [0-9a-f]{12} after the lane's base [0-9a-f]{12} only in turbo's own records and other phases' directories \(3 files\): merged without another round$/.test(l)), m.logs.join('\n'));
 
@@ -201,7 +204,7 @@ test('an uncommitted owner answer neither blocks the merge nor costs a round; it
   assert.equal(r.outcome, 'merged', r.reason);
   assert.equal(p.inMain('status', '--porcelain', '--untracked-files=no'), '');
   assert.equal(p.inMain('show', 'HEAD:.planning/turbo/answers/p9.json'), '[{"id":"9-01-t1"}]');
-  assert.equal(readInbox(p.root, '3').length, 0);
+  assert.equal(supervisorMessages(p).length, 0);
 });
 
 test('a lane tip that moved after ready is never merged (Review Focus 4)', async () => {

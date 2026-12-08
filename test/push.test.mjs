@@ -2058,6 +2058,39 @@ test('#43, m-A: a card allow appended to an allow file with no final newline sti
   assert.deepEqual([readAllowed(r.root).allowed.has('0123456789abcdef'), [...readAllowed(r.root).cardOnly].sort()], [true, [...rec.allowable].sort()]);
 });
 
+// N4 of the re-review of ee5ae0e (its exp-honoured): the tick that scans an allowed refusal again ran out of its
+// budget after the scan, before the push; the next tick resumed it and told the allow a second time.
+test('#43, N4: the allow is told once when the push waits for the next tick after its scan', async () => {
+  const r = pushRepo();
+  const { ctx, notes } = supervisorCtx(r);
+  let base = NOW.getTime();
+  let jump = false;
+  let arm = false;
+  ctx.deps.now = () => new Date(base + (jump ? 24 * 3600e3 : 0));
+  const inner = ctx.deps.git;
+  // the clock jumps past the tick's budget right after the scan's last git call (the commit messages)
+  ctx.deps.git = (args, opts) => {
+    const out = inner(args, opts);
+    if (arm && args.includes('--format=%H%n%B')) jump = true;
+    return out;
+  };
+  const sha = r.commit('docs/notes.md', `${['API_TOKEN', 'abc123def456'].join('=')}\n`);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, new Date(base));
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.equal(rec.outcome, 'refused');
+  allowRefusal(r.root, '3', rec, { now: new Date(base) });
+  arm = true;
+  await pushTick(ctx, new Date(base + 60e3));
+  assert.equal(readJson(recordFile(r.root, '3')).deferred?.requestId, rec.requestId);
+  arm = false;
+  jump = false;
+  base += 120e3;
+  await pushTick(ctx, new Date(base));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, r.remoteHead()], ['pushed', sha]);
+  assert.deepEqual(notes.map((n) => n.key), ['pushRefused', 'pushAllowed']);
+});
+
 test('#43: the card closes when the refused range is pushed by hand, and a lane\'s own session cannot answer it', async () => {
   const { r, ctx, rec } = await refusedWithCard();
   const home = process.env.CLAUDE_CONFIG_DIR;

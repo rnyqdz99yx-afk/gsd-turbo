@@ -435,6 +435,24 @@ test('issue #50 (b): after lost on a merge its resolver committed, a put-back th
   assert.equal(readyRecord(p.slot, '3', { base, git: p.git }).base, base);
 });
 
+// The 0.11.14 read's m1 (EXP1): the resolver committed the merge with main's side, then one more commit, then integrate.
+// HEAD was no merge, so a fresh round found main merged already and recorded integrated, the lane's line gone.
+test('issue #50 (b): a merge its resolver committed with one more commit on top is still that round\'s merge, and checked', () => {
+  const p = codeConflict();
+  const base = p.inMain('rev-parse', 'HEAD');
+  const laneTip = p.inSlot('rev-parse', 'HEAD');
+  p.writeSlot('src/app.js', 'export const app = 2;\n');
+  p.inSlot('add', 'src/app.js');
+  p.inSlot('commit', '-q', '--no-edit');
+  const merge = p.inSlot('rev-parse', 'HEAD');
+  p.writeSlot('src/extra.js', 'export const extra = 1;\n');
+  p.commitSlot('feat: extra');
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual([r.state, r.lost?.map((l) => l.entries), r.laneTip], ['lost', [['line 1: «export const app = 3;»']], laneTip]);
+  const rec = readJson(integrateFile(p.slot, '3'), null);
+  assert.deepEqual([rec.state, rec.base, rec.committed, rec.laneTip], ['lost', base, merge, laneTip]);
+});
+
 // Issue #50 (b), the 0.11.14 read's B1: the check refused correct resolutions of the most common conflict shapes. Each
 // round below is a real conflict (the check runs on conflicted files only), resolved as the resolver's prompt asks:
 // main's change kept, the lane's redone on top of it. before: the lane's files before its edits (git mv first when

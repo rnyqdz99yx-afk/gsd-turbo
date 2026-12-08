@@ -1718,9 +1718,9 @@ for (const lang of ['en', 'ru']) {
 // the phase's lane (and so in turbo-run brief, which quotes status)
 test('status: #50 a phase lane whose integrate dropped its edits of the shared planning files says so under its lane', (t) => {
   const { p, env } = slotsProject(t);
-  fs.writeFileSync(path.join(runDirOf(p.root), 'p4-integrate.json'), JSON.stringify({ phase: '4', state: 'integrated', dropped: [{ file: '.planning/STATE.md', hunks: 2 }, { file: '.planning/ROADMAP.md', hunks: 3, entries: ['999.1: Alpha', '999.2: Beta'] }] }));
+  fs.writeFileSync(path.join(runDirOf(p.root), 'p4-integrate.json'), JSON.stringify({ phase: '4', state: 'integrated', dropped: [{ file: '.planning/ROADMAP.md', hunks: 3, entries: ['999.1: Alpha', '999.2: Beta'] }, { file: '.planning/REQUIREMENTS.md', hunks: 2 }] }));
   const text = run(['status'], p.root, env);
-  assert.match(text, /^ {2}watch: claude attach abc111\n {2}integrate took main's copy of STATE\.md \(2 hunks\), ROADMAP\.md \(2 entries «999\.1: Alpha», «999\.2: Beta»\): the lane's own edits of them are dropped \(turbo's rule\); the phase's results stay in its directory$/m);
+  assert.match(text, /^ {2}watch: claude attach abc111\n {2}integrate took main's copy of ROADMAP\.md \(2 entries «999\.1: Alpha», «999\.2: Beta»\), REQUIREMENTS\.md \(2 hunks\): the lane's own edits of them are dropped \(turbo's rule\); the phase's results stay in its directory$/m);
   assert.equal(text.split(/\r?\n/).filter((l) => l.includes('integrate took main')).length, 1, 'lane 5 has no record');
 });
 
@@ -1734,6 +1734,31 @@ test('status: the parked phases, each with the command that takes it back; one c
     'parked: phase 7 since 2026-12-01T10:00:00.000Z: turbo never starts it while it is parked, and the phases after it do not wait for it (take it back: turbo-run park 7 --undo)',
     'parked: phase 45 since 2026-12-03T10:00:00.000Z: turbo never starts it while it is parked, and the phases after it do not wait for it (take it back: turbo-run park 45 --undo)',
   ]);
+});
+
+// v0.11.14 (live run 2026-12-07: `start --only 45` with 45 parked days before): start says so before its supervisor
+// starts (bin/turbo-run.mjs warnAllParked, GSD's phase list through the fake gsd-tools)
+test('start: every unfinished phase of the range parked → a warning with the undo command; a phase left to start → none', async (t) => {
+  const p = fakeProject({ phases: [{ number: '44', name: 'four', phase_complete: true }, { number: '45', name: 'five', phase_complete: false }, { number: '46', name: 'six', phase_complete: false }], config: { notify: { desktop: false, telegram: false }, lanes: { mode: 'slots' } } });
+  const stopDaemon = () => {
+    const pid = readSup(p.root)?.pid;
+    if (pid) try { process.kill(pid); } catch { /* gone */ }
+  };
+  t.after(stopDaemon);
+  fs.mkdirSync(runDirOf(p.root), { recursive: true });
+  fs.writeFileSync(path.join(runDirOf(p.root), 'parked.json'), JSON.stringify({ 45: { at: '2026-12-03T10:00:00.000Z', by: 'session' } }));
+  // doctor in safe mode (no turbo-phase skill in this Claude home): slots mode builds no slot, which needs a git project
+  const home = path.join(p.root, 'empty-home');
+  fs.mkdirSync(home, { recursive: true });
+  const env = { ...p.env, CLAUDE_CONFIG_DIR: home };
+  const r = await runAsync(['start', '--only', '45'], p.root, env);
+  assert.match(r.stdout, /^warn every unfinished phase of phases 45–45 is parked \(45\): the supervisor starts none of them; take one back first: turbo-run park 45 --undo$/m, r.stdout + r.stderr);
+  stopDaemon();
+  await waitFor(() => !readSup(p.root)?.pid || null, 5000);
+  writeSup(p.root, { ...readSup(p.root), pid: null });
+  const all = await runAsync(['start', '--all'], p.root, env);
+  assert.match(all.stdout, /^warn lanes\.mode slots needs full mode/m, 'the second start ran its checks too');
+  assert.doesNotMatch(all.stdout, /is parked/, 'phase 46 can start');
 });
 
 test('v0.11.5: closeRefused reads GSD\'s words from a merge held after it went into main, and nothing else', () => {

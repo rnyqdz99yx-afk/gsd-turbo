@@ -318,6 +318,31 @@ test('#44: a file version or a line the remote tip already holds is no finding, 
   assert.deepEqual(scanRange(r.git, tip, sha), [{ file: 'evidence/m2.sql.log', kind: 'forbidden name *.log' }, { file: 'src/other.mjs', kind: 'credential assignment' }]);
 });
 
+// B2 of the read of 0.11.14: the private-key rule matches the header line only, the same for every key of a type, so a
+// header the tip's version of the file shows hid a new key added under it. What the tip holds is no finding for the
+// credential assignment only; a line in a secret's exact form is a finding whenever a commit of the range adds it.
+// Header and body joined at run time.
+test('#44, B2: a private key added under a header line the remote tip\'s version of the file already shows is refused; so is a token line the tip holds, added again', () => {
+  const r = pushRepo();
+  const fork = r.sh('rev-parse', 'HEAD');
+  const begin = `    -----BEGIN ${'OPENSSH PRIVATE'} KEY-----`;
+  const end = `    -----END ${'OPENSSH PRIVATE'} KEY-----`;
+  const doc = ['# Deploy', 'The key file looks like this:', begin, '    <your key>', end, ''];
+  r.commit('README.md', doc.join('\n'));
+  r.commit('src/conf.mjs', `export const t = '${GH}';\n`);
+  r.sh('push', '-q', 'origin', 'main');
+  const tip = r.sh('rev-parse', 'HEAD');
+  const body = createHash('sha256').update('B2 fixture key body').digest('base64');
+  const sha = r.commit('README.md', [...doc, 'The staging box:', begin, `    ${body}`, end, ''].join('\n'));
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, tip, sha, { fingerprints: fps }), [{ file: 'README.md', kind: 'private key' }]);
+  assert.deepEqual([...fps.values()].map((w) => [w.file, w.line, w.kind]), [['README.md', 8, 'private key']]);
+  // the token line the tip holds, made again by a branch forked before it (a cherry-pick)
+  r.sh('checkout', '-q', '-b', 'lane', fork);
+  const again = r.commit('src/conf.mjs', `export const t = '${GH}';\n`);
+  assert.deepEqual(scanRange(r.git, tip, again), [{ file: 'src/conf.mjs', kind: 'github token' }]);
+});
+
 // #44: the shared credential rule matched code; in a code file the push scan asks for a quoted literal or a long
 // high-entropy bare word. Config files keep a bare value. Made-up values, joined at run time.
 test('#44: in a code file a constant, a destructured default or the next NAME= is no credential, a literal or a high-entropy word is; env, yaml, properties, shell and dotfiles keep a bare value', () => {

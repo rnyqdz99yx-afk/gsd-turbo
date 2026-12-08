@@ -21,6 +21,28 @@ test('spans joins whole numbers that follow each other', () => {
   assert.equal(spans([]), '');
 });
 
+// #50: turbo's integrate note comes with an integrate that dropped the lane's edits of the shared planning files; two
+// of them must not push the owner's three newest notes out of the block (the lane's status line says the same)
+test('briefText: turbo\'s integrate notes stay out of the standing notes, so the owner\'s three newest stay; --all-notes shows them', () => {
+  const owner = (n) => ({ phase: '2', by: 'owner', at: `2026-11-1${n}T10:00:00.000Z`, text: `owner note ${n}` });
+  const integrate = (n) => ({ phase: '2', by: 'turbo', about: 'integrate', at: `2026-11-1${n}T11:00:00.000Z`, text: `turbo integrate took the main branch's copy of ROADMAP.md ${n}` });
+  const parked = { phase: '2', by: 'turbo', at: '2026-11-18T09:00:00.000Z', text: 'Phase 1 is parked by the owner' };
+  const data = { project: 'app', at: '2026-11-19T12:34:56.000Z', turbo: '0.11.14', gsd: 'x', notes: [owner(1), owner(2), owner(3), integrate(4), integrate(5)] };
+  const block = (text) => text.split('## Standing notes of the open phases (every role of the phase reads them)\n\n')[1].split('\n\n')[0].split('\n');
+  assert.deepEqual(block(briefText(data)), [
+    '- phase 2, owner, 2026-11-11 10:00 UTC: owner note 1',
+    '- phase 2, owner, 2026-11-12 10:00 UTC: owner note 2',
+    '- phase 2, owner, 2026-11-13 10:00 UTC: owner note 3',
+  ]);
+  // turbo's other notes (a parked phase, the main branch moved) stay in it as before
+  assert.ok(block(briefText({ ...data, notes: [...data.notes, parked] })).includes('- phase 2, turbo, 2026-11-18 09:00 UTC: Phase 1 is parked by the owner'));
+  // only integrate notes: no block at all
+  assert.doesNotMatch(briefText({ ...data, notes: [integrate(4)] }), /## Standing notes/);
+  const all = block(briefText(data, { allNotes: true }));
+  assert.equal(all.length, 5);
+  assert.equal(all.at(-1), "- phase 2, turbo, 2026-11-15 11:00 UTC: turbo integrate took the main branch's copy of ROADMAP.md 5");
+});
+
 // v0.11.14 (live run 2026-12-07): the only open phase was parked and ## Next read «nothing to do until it asks»
 test('nextSteps: a parked phase without a lane is never «the next phase»: it is named with the command that takes it back', () => {
   const phases = [phase('44', { complete: true }), phase('45'), phase('46')];

@@ -6,7 +6,9 @@ import { tmpDir } from './helpers/tmp.mjs';
 import { ACTION_PLAN, writePhase } from './helpers/plans.mjs';
 import { readAnswers, readQuestions, refreshQuestions, stopQuestion } from '../lib/questions.mjs';
 import { AnswerRefused, answerQuestion } from '../lib/answers.mjs';
-import { allParkedWarning, parkPhase, parkedFile, parkedNote, readParked, unparkPhase } from '../lib/park.mjs';
+import { allParkedWarning, parkPhase, parkedFile, parkedNote, readParked, startParkedWarning, unparkPhase } from '../lib/park.mjs';
+import { phasesKey, writePhasesCache } from '../lib/brief.mjs';
+import { runDir as runDirOf } from '../lib/paths.mjs';
 import { pickPhases } from '../lib/scheduler.mjs';
 import { appendInbox, formatInboxMessage, notesBlock, phaseNotes } from '../lib/inbox.mjs';
 import { rolePrompt } from '../lib/roles.mjs';
@@ -39,6 +41,38 @@ test('allParkedWarning: every unfinished phase of the range parked → a warning
   assert.equal(allParkedWarning(phases, { 45: {} }), null, '46 is not parked');
   assert.equal(allParkedWarning(phases, {}, { from: '45', to: '45' }), null);
   assert.equal(allParkedWarning(phases, { 44: {} }, { from: '44', to: '44' }), null, 'a finished range warns of nothing');
+});
+
+// turbo-run start's side (bin/turbo-run.mjs warnAllParked): GSD's list read only when something is parked, the brief's
+// cache first; a list that cannot be read warns of nothing
+test('startParkedWarning: nothing parked reads no phase list; the brief\'s cache before GSD; GSD failing warns of nothing', () => {
+  const root = tmpDir('park-start');
+  fs.mkdirSync(path.join(root, '.planning', 'turbo', 'run'), { recursive: true });
+  const phases = [P('44', [], true), P('45', ['44'])];
+  let reads = 0;
+  const loadPhases = () => {
+    reads += 1;
+    return phases;
+  };
+  const failing = () => {
+    reads += 1;
+    throw new Error('gsd-core not found');
+  };
+  assert.equal(startParkedWarning(root, null, { loadPhases }), null);
+  assert.equal(reads, 0, 'nothing parked: GSD is not asked');
+  parkPhase(root, '45', { by: 'session', now: NOW });
+  const line = 'warn every unfinished phase of phases 45–45 is parked (45): the supervisor starts none of them; take one back first: turbo-run park 45 --undo';
+  assert.equal(startParkedWarning(root, { from: '45', to: '45' }, { loadPhases }), line);
+  assert.equal(reads, 1);
+  assert.equal(startParkedWarning(root, null, { loadPhases: failing }), null);
+  // the brief's cache of GSD's list, while the roadmap and the phase files are as it read them: GSD is not asked
+  writePhasesCache(runDirOf(root), phasesKey(root), { milestone: 'v1', phases });
+  reads = 0;
+  assert.equal(startParkedWarning(root, { from: '45', to: '45' }, { loadPhases: failing }), line);
+  assert.equal(reads, 0);
+  assert.equal(startParkedWarning(root, null, { loadPhases: () => [...phases, P('46')] }), line.replace('phases 45–45', 'the milestone'), 'the cache wins');
+  fs.writeFileSync(parkedFile(root), '{ torn');
+  assert.equal(startParkedWarning(root, null, { loadPhases }), null, 'an unreadable mark warns of nothing');
 });
 
 test('the scheduler never launches a parked phase, and no phase after it waits for it', () => {

@@ -47,7 +47,7 @@ import { laneForPhase, laneLabel, lanesSummary, setupLines, supervisorLanes } fr
 import { loadLanePlugins } from '../lib/lane-plugins.mjs';
 import { findStrays, strayWatch } from '../lib/strays.mjs';
 import { IntegrateRefused, droppedLine, readyRecord } from '../lib/integrate.mjs';
-import { allParkedWarning, readParked } from '../lib/park.mjs';
+import { readParked, startParkedWarning } from '../lib/park.mjs';
 import { ANNOTATE_USAGE, JOB_USAGE, jobLaneStatus, runAnnotateCommand } from '../lib/cli-jobs.mjs';
 import { runAwayCommand } from '../lib/away.mjs';
 import { autoAnswers, readAway } from '../lib/away-state.mjs';
@@ -497,27 +497,15 @@ function printAttended(attended) {
   for (const a of attended) out(`attended: phase ${a.phase}${a.at ? ` since ${a.at}` : ''} in the owner's session (hand it back: turbo-run attend ${a.phase} --done)`);
 }
 
-// v0.11.14: start's warning when every unfinished phase of its range is parked (lib/park.mjs allParkedWarning). GSD's
-// phase list is read only when something is parked (brief's cache first); a list that cannot be read warns of nothing.
+// v0.11.14: start's warning when every unfinished phase of its range is parked (lib/park.mjs startParkedWarning).
 function warnAllParked(root, range) {
-  let parked = {};
-  try {
-    parked = readParked(root);
-  } catch {
-    return;
-  }
-  if (!Object.keys(parked).length) return;
-  let phases = readPhasesCache(runDir(root), phasesKey(root))?.phases;
-  if (!phases) {
-    try {
+  const warning = startParkedWarning(root, range, {
+    loadPhases: () => {
       const core = gsdCoreDir(root);
-      if (!core) return;
-      phases = loadPhases(root, core).phases;
-    } catch {
-      return;
-    }
-  }
-  const warning = allParkedWarning(phases, parked, range);
+      if (!core) throw new Error('gsd-core not found');
+      return loadPhases(root, core).phases;
+    },
+  });
   if (warning) out(warning);
 }
 

@@ -672,6 +672,20 @@ test('close in a slot: #50 a resolution that left out the phase\'s changes asks 
     assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
     assert.match(fs.readFileSync(path.join(logsDir(a.p.root), 'supervisor.log'), 'utf8'), /phase 5 build: integrate: the resolution left out changes of this phase: src\/a\.js \(line 3: «export const a = 3;»\)/);
   }
+  // a file with hundreds of lost hunks (a regenerated one): the log line and the resolver's prompt name the first 10,
+  // then how many more (the resolver's git diff shows them all)
+  {
+    const many = [{ file: 'package-lock.json', hunks: 12, entries: Array.from({ length: 12 }, (_, k) => `line ${k + 1}: «"v${k + 1}"»`), blob: 'b'.repeat(40) }];
+    const first10 = many[0].entries.slice(0, 10).join('; ');
+    let n = 0;
+    const holder = {};
+    const a = await slotRig(t, { integrate: (root, phase) => (++n === 1 ? { state: 'lost', base: 'c'.repeat(40), main: 'main', lost: many, mergeBase: 'd'.repeat(40), laneTip: 'e'.repeat(40) } : integrateMain(root, phase, { git: holder.git })) });
+    holder.git = a.git;
+    answerNext(t, a.p.slot, '5', 1);
+    assert.equal(await runStep(a.ctx, 'close'), 'done');
+    assert.ok(a.r.f.calls()[0].stdin.includes(`-- <file> shows them):\n- package-lock.json: ${first10}; and 2 more\n`), a.r.f.calls()[0].stdin);
+    assert.ok(fs.readFileSync(path.join(logsDir(a.p.root), 'supervisor.log'), 'utf8').includes(`integrate: the resolution left out changes of this phase: package-lock.json (${first10}; and 2 more)\n`));
+  }
   // Stop here: the lane stops with the card's words
   const s = await slotRig(t, { integrate: () => ({ state: 'lost', base: 'c'.repeat(40), main: 'main', lost: LOST }) });
   answerNext(t, s.p.slot, '5', 3);

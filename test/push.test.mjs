@@ -207,7 +207,7 @@ test('a signed commit is scanned like any other when log.showSignature is on: it
   ]);
 });
 
-test('#21: a merge is scanned against its first parent: a file only its other side lacks is no finding; whatever a commit of the range adds still is', () => {
+test('#21, #44: a merge is scanned against all its parents: a file only its other side lacks is no finding; whatever a commit of the range adds still is', () => {
   const r = pushRepo();
   const fork = r.sh('rev-parse', 'HEAD');
   // another phase's work, already on the remote (pushed by hand): a forbidden file and a secret-shaped line
@@ -234,7 +234,106 @@ test('#21: a merge is scanned against its first parent: a file only its other si
   assert.deepEqual(scanRange(r.git, merged, evil), [{ file: 'run.log', kind: 'forbidden name *.log' }, { file: 'src/side.mjs', kind: 'github token' }]);
 });
 
-test('scanRange shows merges against their first parent whatever log.diffMerges says, and a header of any diff form starts a new file', () => {
+// #44: the remote tip is what a push adds to. What it holds already is no finding of the push, the files and lines that
+// turbo's own integrate merge (the main branch merged into the lane) brought in from it included; what only the local
+// main branch has still is. Synthetic values, joined at run time.
+const PW_LINE = ['export const password', `'${'k9'.repeat(5)}'`].join(' = ');
+
+test('#44: what a lane\'s integrate merge brings from the main branch and the remote already holds is no finding, files and lines, also once the remote moved on; the push goes through', async () => {
+  const r = pushRepo();
+  r.sh('checkout', '-q', '-b', 'lane');
+  r.commit('src/lane.mjs', 'export const l = 1;\n');
+  // the owner's work on the main branch, pushed by hand while the lane runs: an evidence log and a credential line
+  r.sh('checkout', '-q', 'main');
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  r.commit('src/db.mjs', `${PW_LINE}\n`);
+  r.sh('push', '-q', 'origin', 'main');
+  // turbo integrates the main branch into the lane, and the lane goes on
+  r.sh('checkout', '-q', 'lane');
+  r.sh('merge', '-q', '--no-edit', 'main');
+  r.commit('src/lane2.mjs', 'export const m = 2;\n');
+  // the owner changes the log again and pushes: the version the lane took in is in the remote's history, not at its tip
+  r.sh('checkout', '-q', 'main');
+  r.commit('evidence/m1.sql.log', 'applied 1 again\n');
+  r.sh('push', '-q', 'origin', 'main');
+  // the lane's merge into the main branch, the main branch first
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'lane');
+  const sha = r.sh('rev-parse', 'HEAD');
+  const tip = r.sh('rev-parse', 'refs/remotes/origin/main');
+  assert.deepEqual(scanRange(r.git, tip, sha), []);
+  const { ctx, notes } = supervisorCtx(r);
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, r.remoteHead(), notes], ['pushed', sha, []]);
+});
+
+test('#44: what only the local main branch has, or what a merge adds itself, is still a finding, named by the commit that brings it', () => {
+  const r = pushRepo();
+  const tip = r.sh('rev-parse', 'refs/remotes/origin/main');
+  r.sh('checkout', '-q', '-b', 'lane');
+  r.commit('src/lane.mjs', 'export const l = 1;\n');
+  // committed on the main branch and never pushed: this push would publish it
+  r.sh('checkout', '-q', 'main');
+  const local = r.commit('evidence/m2.sql.log', 'applied 2\n');
+  // an integrate merge that adds a line of its own as it resolves
+  r.sh('checkout', '-q', 'lane');
+  r.sh('merge', '-q', '--no-edit', '--no-commit', 'main');
+  fs.writeFileSync(path.join(r.root, 'src', 'lane.mjs'), `export const l = 1;\nexport const t = '${GH}';\n`);
+  r.sh('add', '-A');
+  r.sh('commit', '-q', '--no-edit');
+  const merge = r.sh('rev-parse', 'HEAD');
+  r.sh('checkout', '-q', 'main');
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'lane');
+  const sha = r.sh('rev-parse', 'HEAD');
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, tip, sha, { fingerprints: fps }), [{ file: 'evidence/m2.sql.log', kind: 'forbidden name *.log' }, { file: 'src/lane.mjs', kind: 'github token' }]);
+  // the merge's own line, with the fingerprint of its text (as a commit with one parent would add it)
+  assert.deepEqual(fps.get(scanFingerprint('src/lane.mjs', 'github token', `export const t = '${GH}';`)), { commit: merge, file: 'src/lane.mjs', line: 2, kind: 'github token' });
+  assert.deepEqual([...fps.values()].filter((w) => w.kind === 'forbidden name *.log').map((w) => w.commit), [local]);
+});
+
+test('#44: a file version or a line the remote tip already holds is no finding, whichever commit brings it again; another version, another file or a new line is', () => {
+  const r = pushRepo();
+  const fork = r.sh('rev-parse', 'HEAD');
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  r.commit('src/db.mjs', `export const a = 1;\n${PW_LINE}\n`);
+  r.sh('push', '-q', 'origin', 'main');
+  const tip = r.sh('rev-parse', 'HEAD');
+  // a branch forked before them makes the same things again, as a cherry-pick would
+  r.sh('checkout', '-q', '-b', 'lane', fork);
+  r.commit('evidence/m1.sql.log', 'applied 1\n');
+  r.commit('src/db.mjs', `${PW_LINE}\nexport const b = 2;\n`);
+  r.commit('evidence/m2.sql.log', 'applied 2\n');
+  const sha = r.commit('src/other.mjs', `${PW_LINE}\n`);
+  assert.deepEqual(scanRange(r.git, tip, sha), [{ file: 'evidence/m2.sql.log', kind: 'forbidden name *.log' }, { file: 'src/other.mjs', kind: 'credential assignment' }]);
+});
+
+test('#44: a root commit in the range is scanned whole with log.showRoot off, and a project in a subfolder reads every path with diff.relative on', () => {
+  const r = pushRepo();
+  const tip = r.sh('rev-parse', 'HEAD');
+  // an unrelated history merged in: its root commit holds a log the merge takes over unchanged
+  const other = tmpDir('orphan');
+  const sh = (...a) => execFileSync('git', a, { cwd: other, env: r.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  sh('init', '-q', '-b', 'main');
+  sh('config', 'user.email', 'test@example.invalid');
+  sh('config', 'user.name', 'test');
+  fs.writeFileSync(path.join(other, 'boot.log'), 'booted\n');
+  sh('add', '-A');
+  sh('commit', '-q', '-m', 'unrelated root');
+  r.sh('fetch', '-q', other, 'main:other');
+  r.sh('merge', '-q', '--no-edit', '--allow-unrelated-histories', 'other');
+  r.sh('config', 'log.showRoot', 'false');
+  const merged = r.sh('rev-parse', 'HEAD');
+  assert.deepEqual(scanRange(r.git, tip, merged), [{ file: 'boot.log', kind: 'forbidden name *.log' }]);
+  // a project in a subfolder of the repository: a file outside it is still scanned, by its path from the root
+  r.sh('config', 'diff.relative', 'true');
+  r.commit('app/src/a.mjs', 'export const a = 1;\n');
+  const sha = r.commit('data/app.db', 'x');
+  fs.mkdirSync(path.join(r.root, 'app'), { recursive: true });
+  assert.deepEqual(scanRange(createGit(path.join(r.root, 'app'), { env: r.env }), merged, sha), [{ file: 'data/app.db', kind: 'forbidden name *.db' }]);
+});
+
+test('#44: scanRange shows merges against all their parents whatever log.diffMerges, log.showRoot or diff.relative say; a line is added only when no parent has it; a header of any diff form starts a new file', () => {
   // a combined-diff header (log.diffMerges=combined) after another file's hunk
   const patch = [
     'diff --git a/x.mjs b/x.mjs',
@@ -244,7 +343,11 @@ test('scanRange shows merges against their first parent whatever log.diffMerges 
     'diff --cc y.mjs',
     '--- a/y.mjs',
     '+++ b/y.mjs',
-    '@@@ -1,1 -1,1 +1,2 @@@',
+    '@@@ -1,1 -1,1 +1,4 @@@',
+    // in the first parent, not the second; in the second, not the first: a parent has each, so neither is added
+    ` +const a = '${GH}';`,
+    `+ const b = '${GH}x';`,
+    // in neither parent, at line 3 of the merge: added
     `++const t = '${GH}';`,
   ].join('\n');
   const calls = [];
@@ -252,9 +355,13 @@ test('scanRange shows merges against their first parent whatever log.diffMerges 
     calls.push(args);
     return args.includes('--name-only') ? Buffer.alloc(0) : args.includes('-p') ? patch : '';
   };
-  assert.deepEqual(scanRange(git, 'b', 'h'), [{ file: 'y.mjs', kind: 'github token' }]);
-  for (const a of calls.filter((c) => c.includes('-p') || c.includes('--name-only'))) {
-    assert.ok(a.includes('--diff-merges=first-parent') && !a.includes('-m'), a.join(' '));
+  const fps = new Map();
+  assert.deepEqual(scanRange(git, 'b', 'h', { fingerprints: fps }), [{ file: 'y.mjs', kind: 'github token' }]);
+  // the text without the merge's marks: the same fingerprint as the same line added by a commit with one parent
+  assert.deepEqual([...fps], [[scanFingerprint('y.mjs', 'github token', `const t = '${GH}';`), { commit: null, file: 'y.mjs', line: 3, kind: 'github token' }]]);
+  for (const a of calls.filter((c) => c[0] === 'log' && (c.includes('-p') || c.includes('--name-only')))) {
+    for (const flag of ['--diff-merges=combined', '--root', '--no-relative']) assert.ok(a.includes(flag), `${flag} in ${a.join(' ')}`);
+    assert.ok(!a.includes('-m'), a.join(' '));
   }
   assert.ok(calls.find((c) => c.includes('-p')).includes('--text'));
 });
@@ -262,9 +369,9 @@ test('scanRange shows merges against their first parent whatever log.diffMerges 
 test('a git older than 2.31 fails the scan with its version and the version the scan needs', () => {
   const git = (args) => {
     if (args[0] === 'version') return 'git version 2.30.2\n';
-    throw Object.assign(new Error('fatal: unrecognized argument: --diff-merges=first-parent'), { status: 128 });
+    throw Object.assign(new Error('fatal: unrecognized argument: --diff-merges=combined'), { status: 128 });
   };
-  assert.throws(() => scanRange(git, 'b', 'h'), (e) => e.message === "git version 2.30.2: turbo's push scan needs git 2.31 or newer (--diff-merges); fatal: unrecognized argument: --diff-merges=first-parent");
+  assert.throws(() => scanRange(git, 'b', 'h'), (e) => e.message === "git version 2.30.2: turbo's push scan needs git 2.31 or newer (--diff-merges); fatal: unrecognized argument: --diff-merges=combined");
 });
 
 test('scanRange refuses a file name it cannot read as UTF-8 instead of skipping it', () => {
@@ -338,7 +445,13 @@ test('the supervisor pushes the requested head once: fetch, ancestor check, scan
   assert.equal(r.remoteHead(), sha);
   const rec = readJson(recordFile(r.root, '3'));
   assert.deepEqual([rec.outcome, rec.sha, rec.branch, rec.remote, rec.at, rec.lastPush.ci], ['pushed', sha, 'main', 'origin', NOW.toISOString(), { state: 'none', reason: 'push.ci is none' }]);
-  assert.deepEqual(calls.map(sub), ['symbolic-ref', 'merge-base', 'config', 'fetch', 'merge-base', 'merge-base', 'log', 'log', 'log', 'push']);
+  // #44: the remote tip is read once after the fetch (rev-parse) and the scan starts from that commit; the tree diff
+  // between it and the head is what the mask-widened check reads
+  assert.deepEqual(calls.map(sub), ['symbolic-ref', 'merge-base', 'config', 'fetch', 'rev-parse', 'merge-base', 'merge-base', 'log', 'diff', 'log', 'log', 'push']);
+  const tip = calls[5].at(-1);
+  assert.match(tip, /^[0-9a-f]{40}$/);
+  assert.equal(calls.find((a) => sub(a) === 'log' && a.includes('-p')).at(-1), `${tip}..${sha}`);
+  assert.deepEqual(calls.find((a) => sub(a) === 'diff').slice(-2), [tip, sha]);
   const push = calls.at(-1);
   // config cannot widen the push: no mirror, no tags that follow, no submodule pushes
   assert.deepEqual(push, ['-c', 'remote.origin.mirror=false', 'push', '--quiet', '--no-follow-tags', '--no-recurse-submodules', 'origin', `${sha}:refs/heads/main`]);
@@ -1335,6 +1448,29 @@ test('#43: a range that adds a mask to push.allow_names is refused until the own
   await pushTick(ctx, later(4));
   assert.deepEqual(readJson(recordFile(r.root, '3')).findings, [{ file: TURBO_CONFIG, kind: 'push.allow_names widened', note: 'adds **/*.sql.log' }]);
   assert.equal(r.remoteHead(), dropped);
+});
+
+// F2 of the read of #43: the check read only the files the range's commits change, so a merge that took the config of
+// an older remote commit, whose other parent is the remote tip, brought back a mask the owner had dropped unseen.
+test('#43: a merge that takes back a mask the owner dropped, from a parent the remote holds, is refused as widened', async () => {
+  const r = pushRepo();
+  ownerConfig(r, ['**/*.sql.log']);
+  const older = r.sh('rev-parse', 'HEAD');
+  ownerConfig(r, []);
+  // ordinary work on the older commit, merged with the remote tip keeping its own side: no commit of the range shows
+  // the config, and the tree it pushes has the mask again
+  r.sh('checkout', '-q', '-b', 'side', older);
+  r.commit('src/a.mjs', 'export const a = 1;\n');
+  r.sh('merge', '-q', '-s', 'ours', '--no-edit', 'main');
+  r.sh('checkout', '-q', 'main');
+  r.sh('merge', '-q', '--ff-only', 'side');
+  const { ctx } = supervisorCtx(r);
+  const before = r.remoteHead();
+  ask(r, ctx.config.push);
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.outcome, rec.findings], ['refused', [{ file: TURBO_CONFIG, kind: 'push.allow_names widened', note: 'adds **/*.sql.log' }]]);
+  assert.equal(r.remoteHead(), before);
 });
 
 // #43, C: a refused push held the phase's slot with nothing but a log line and a notification; the owner now gets one

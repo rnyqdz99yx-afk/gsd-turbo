@@ -133,6 +133,40 @@ test('#44, M1: in a code file a long high-entropy word stays a credential whatev
   assert.equal(codeCredential(call), false);
 });
 
+// M1 (b) of the read of 0.11.14: a value that is code may still carry a quoted literal later in its expression, a
+// secret default being a common way one gets committed
+test('#44, M1: in a code file a call or an expression with a quoted literal default or argument is a credential; a call that names what it looks up is not', () => {
+  const lit = `S3cret-${'x9'.repeat(3)}`;
+  const found = [
+    kv('DB_PASSWORD', `os.getenv("DB_PASSWORD", "${lit}")`),
+    kv('API_TOKEN', `os.environ.get("API_TOKEN") or "${lit}"`),
+    kv('DB_PASSWORD', `ENV.fetch('DB_PASSWORD', '${lit}')`),
+    `const ${kv('API_KEY', `readEnv('API_KEY') || '${lit}';`)}`,
+    `const ${kv('API_KEY', `readEnv('API_KEY') ?? \`${lit}\`;`)}`,
+    `$${kv('password', `getenv('DB_PASSWORD') ?: '${lit}';`)}`,
+    kv('secret', `base64.b64decode("${lit}")`),
+  ];
+  for (const line of found) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), true, line);
+  }
+  const code = [
+    kv('password', 'getpass()'),
+    kv('DB_PASSWORD', 'os.getenv("DB_PASSWORD")'),
+    kv('password', `request.POST.get('password', '')`),
+    kv('token', 'request.headers.get("x-api-key")'),
+    kv('password', 'pathlib.Path("/run/secrets/db_password").read_text()'),
+    kv('token', 'requests.post("https://auth.example.com/oauth2/token").json()'),
+    kv('token', 'hashlib.sha256(raw).hexdigest()'),
+    // a literal after the statement ends is not the value's
+    `${kv('token', 'getToken();')} log(x, "${lit}")`,
+  ];
+  for (const line of code) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), false, line);
+  }
+});
+
 test('#44: code files by their extension, any case; env, ini, yaml, properties, shell, json, markdown and extensionless files are not', () => {
   for (const file of ['src/a.mjs', 'A.JS', 'b.ts', 'c.tsx', 'd.py', 'e.go', 'f.rb', 'g.java', 'h.cs', 'i.php', 'j.rs', 'k.kt']) assert.equal(isCodeFile(file), true, file);
   for (const file of ['.env', 'app/.env.local', 'cfg/app.ini', 'k8s/app.yaml', 'x.yml', 'db.properties', 'run.sh', 'a.json', 'README.md', 'Dockerfile', '.dbrc', '.js', 'notes.txt', '']) {

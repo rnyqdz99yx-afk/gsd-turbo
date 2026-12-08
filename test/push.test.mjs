@@ -444,6 +444,26 @@ test('#44: in a code file a constant, a destructured default or the next NAME= i
   assert.deepEqual(scanRange(r.git, sha, env), [{ file: '.env', kind: CRED }, { file: '.env', kind: 'forbidden name .env*' }]);
 });
 
+// M1 (b) of the read of 0.11.14: a secret default in a call is a common way a real one is committed
+test('#44, M1: in a Python or Ruby file a literal default of an environment lookup is a credential; the lookup alone is not', () => {
+  const r = pushRepo();
+  const base = r.sh('rev-parse', 'HEAD');
+  const kv = (key, value) => [key, value].join(' = ');
+  const lit = `S3cret-${'x9'.repeat(3)}`;
+  r.commit('app/settings.py', [
+    'import os',
+    kv('DB_PASSWORD', `os.getenv("DB_PASSWORD", "${lit}")`),
+    kv('API_TOKEN', `os.environ.get("API_TOKEN") or "${lit}"`),
+    kv('DB_USER_PASSWORD', 'os.getenv("DB_USER_PASSWORD")'),
+    kv('password', 'getpass()'),
+    '',
+  ].join('\n'));
+  const sha = r.commit('config/app.rb', `${kv('DB_PASSWORD', `ENV.fetch('DB_PASSWORD', '${lit}')`)}\n`);
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, base, sha, { fingerprints: fps }), [{ file: 'app/settings.py', kind: CRED }, { file: 'config/app.rb', kind: CRED }]);
+  assert.deepEqual([...fps.values()].map((w) => [w.file, w.line]).sort(), [['app/settings.py', 2], ['app/settings.py', 3], ['config/app.rb', 1]]);
+});
+
 test('#44: a root commit in the range is scanned whole with log.showRoot off, and a project in a subfolder reads every path with diff.relative on', () => {
   const r = pushRepo();
   const tip = r.sh('rev-parse', 'HEAD');

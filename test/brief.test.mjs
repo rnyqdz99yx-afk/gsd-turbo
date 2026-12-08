@@ -21,6 +21,23 @@ test('spans joins whole numbers that follow each other', () => {
   assert.equal(spans([]), '');
 });
 
+// the rulings on the read of #43: a refused push stands, its card answered or not, until it is pushed
+test('nextSteps: a standing refusal comes right after the questions, and names the lane that waits only for it', () => {
+  const phases = [phase('2'), phase('3')];
+  const line = 'push refused: phase 2 · nothing was pushed: logs/a.log (forbidden name *.log) · push by hand (git push origin main) or check and allow at a terminal (turbo-run push-allow 2)';
+  const lanes = [
+    { phase: '2', status: 'needs-owner', reason: 'refused: logs/a.log (forbidden name *.log); nothing was pushed' },
+    { phase: '3', status: 'needs-owner', reason: 'UAT sign-off' },
+  ];
+  assert.deepEqual(nextSteps({ supervisor: { running: true }, phases, lanes, questions: [{ id: 'ask-1' }], refusals: [{ phase: '2', line }] }), [
+    '1 question(s) wait for an answer: judge each from the logs, then /turbo-autonomous answer (turbo-run questions --json has the details)',
+    line,
+    'phase 3 waits for the owner: UAT sign-off',
+  ]);
+  // with no lane at all (the supervisor stopped), the refusal is still named
+  assert.deepEqual(nextSteps({ supervisor: { running: false }, phases, lanes: [], questions: [], refusals: [{ phase: '2', line }] }), [line]);
+});
+
 test('nextSteps: questions first, then what waits for the owner, then what the supervisor would do', () => {
   const phases = [phase('1', { complete: true }), phase('2'), phase('3')];
   assert.deepEqual(nextSteps({ supervisor: { running: false }, phases, lanes: [], questions: [] }), ['nothing runs: /turbo-autonomous starts the next phase (2 P2)']);

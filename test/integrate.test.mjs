@@ -475,6 +475,33 @@ test('issue #50 (b), X1: a git failure while looking for the resolver\'s merge s
   assert.equal(readJson(integrateFile(p.slot, '3'), null).state, 'lost');
 });
 
+// The re-review of e38b626, m3 (G2): git rev-parse -q --verify answers «no such commit» (exit 1) for an object it
+// cannot read either (a locked pack), so 1e315d3's gone() could take the failure of the search for the base gone. The
+// search runs again without the base: a merge of the base on HEAD's first parents means it is there, and integrate
+// stops; a fresh round only when no such merge exists.
+test('issue #50 (b), G2: a search that fails on a base git calls missing, while HEAD holds a merge of it, stops integrate', () => {
+  const p = codeConflict();
+  const base = p.inMain('rev-parse', 'HEAD');
+  p.writeSlot('src/app.js', 'export const app = 2;\n');
+  p.inSlot('add', 'src/app.js');
+  p.inSlot('commit', '-q', '--no-edit');
+  const head = p.inSlot('rev-parse', 'HEAD');
+  const unreadable = (dir, args, opts) => {
+    if (args[0] === 'rev-list' && args.includes(`^${base}`)) throw new Error(`git rev-list in ${dir} failed: fatal: bad object ${base}`);
+    if (args[0] === 'rev-parse' && args[1] === '-q' && args[2] === '--verify' && String(args[3]).endsWith('^{commit}')) return null;
+    return p.git(dir, args, opts);
+  };
+  assert.throws(() => integrateMain(p.slot, '3', { git: unreadable }), /^Error: git rev-list in .* failed: fatal: bad object [0-9a-f]{40}$/);
+  assert.deepEqual([readJson(integrateFile(p.slot, '3'), null).state, p.inSlot('rev-parse', 'HEAD'), read(p.slot, 'src/app.js')], ['conflicts', head, 'export const app = 2;\n'], 'nothing changed');
+  // a record whose base this clone really lacks, and no merge of it on HEAD's line: a fresh round, as before
+  const q = laneProject();
+  finishPhase(q);
+  const file = integrateFile(q.slot, '3');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ phase: '3', main: 'main', branch: 'turbo/p3', base: '0123456789abcdef0123456789abcdef01234567', state: 'conflicts', conflicts: ['src/app.js'], conflicted: ['src/app.js'], at: '2026-12-01T00:00:00.000Z' }));
+  assert.deepEqual([integrateMain(q.slot, '3', { git: q.git }).state, readJson(file, null).state], ['shared', 'integrated']);
+});
+
 // The review of f05243c, X3: integrate failed after git merge but before it recorded the conflicts (here main's
 // STATE.md could not be written: a file another program holds), so the record stayed at merging with no conflicted
 // list. The lane resolved with main's side, and the next integrate had no file to check: merged, the loss committed.

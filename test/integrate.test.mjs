@@ -453,6 +453,34 @@ test('issue #50 (b): a merge its resolver committed with one more commit on top 
   assert.deepEqual([rec.state, rec.base, rec.committed, rec.laneTip], ['lost', base, merge, laneTip]);
 });
 
+// The search above walks HEAD's first parents only: a record left in conflicts by an earlier job of the phase (the
+// record is never removed) must not take another lane's merge of that base, which reached this branch through main's
+// history, for its round.
+test('issue #50 (b): a stale conflicts record never takes another lane\'s merge of its base, reached through main, for its round', () => {
+  const p = laneProject();
+  finishPhase(p);
+  const fork = p.inMain('rev-parse', 'HEAD');
+  p.inMain('checkout', '-q', '-b', 'px', fork);
+  p.writeMain('src/side.js', 'export const side = 1;\n');
+  p.commitMain('feat: side');
+  p.inMain('checkout', '-q', 'main');
+  p.writeMain('src/b.js', 'export const b = 1;\n');
+  const staleBase = p.commitMain('feat: b');
+  // the other lane integrates main at staleBase, then main merges that lane
+  p.inMain('checkout', '-q', 'px');
+  p.inMain('merge', '-q', '--no-ff', '--no-edit', 'main');
+  p.inMain('checkout', '-q', 'main');
+  p.inMain('merge', '-q', '--no-ff', '--no-edit', 'px');
+  const mainHead = p.inMain('rev-parse', 'HEAD');
+  p.inSlot('fetch', '-q', 'origin');
+  p.inSlot('merge', '-q', '--no-ff', '--no-edit', 'origin/main');
+  const file = integrateFile(p.slot, '3');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ phase: '3', main: 'main', branch: 'turbo/p3', base: staleBase, state: 'conflicts', conflicts: ['src/app.js'], conflicted: ['src/app.js'], at: '2026-12-01T00:00:00.000Z' }));
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual([r.base, readJson(file, null).committed], [mainHead, undefined], 'a fresh round at main\'s tip');
+});
+
 // Issue #50 (b), the 0.11.14 read's B1: the check refused correct resolutions of the most common conflict shapes. Each
 // round below is a real conflict (the check runs on conflicted files only), resolved as the resolver's prompt asks:
 // main's change kept, the lane's redone on top of it. before: the lane's files before its edits (git mv first when

@@ -1694,21 +1694,22 @@ test('#43: a refusal with a file whose name marks it as a secret gets no allow o
 
 // The controller's ruling on the read of #43: a line in a secret's exact form (a key block, a provider's token) gets no
 // one-click allow either. Each hard rule from a real scan of a real commit; made-up values, joined at run time.
-const HARD_LINES = {
-  'private key': `-----BEGIN ${'RSA PRIVATE'} KEY-----`,
-  'aws access key': `AKIA${'Q'.repeat(16)}`,
-  'github token': GH,
-  'slack token': `xox${'b'}-${'1'.repeat(12)}`,
-  'api key': `sk-${'z'.repeat(24)}`,
-  jwt: ['eyJ', 'a'.repeat(12), '.', 'b'.repeat(12), '.', 'c'.repeat(12)].join(''),
-  'bot token': `${'123456789'}:${'A'.repeat(35)}`,
-  'bearer token': `Bearer ${'x'.repeat(24)}`,
-};
+// [rule, line] pairs (a rule name before a colon would itself read as a credential assignment to the self-scan)
+const HARD_LINES = [
+  ['private key', `-----BEGIN ${'RSA PRIVATE'} KEY-----`],
+  ['aws access key', `AKIA${'Q'.repeat(16)}`],
+  ['github token', GH],
+  ['slack token', `xox${'b'}-${'1'.repeat(12)}`],
+  ['api key', `sk-${'z'.repeat(24)}`],
+  ['jwt', ['eyJ', 'a'.repeat(12), '.', 'b'.repeat(12), '.', 'c'.repeat(12)].join('')],
+  ['bot token', `${'123456789'}:${'A'.repeat(35)}`],
+  ['bearer token', `Bearer ${'x'.repeat(24)}`],
+];
 
 test('#43: a refusal holding a line in a secret\'s exact form gets no allow option, for each such rule; a credential assignment alone keeps it', () => {
   const r = pushRepo();
   // every rule of the scan but the credential assignment is hard, and each is checked below
-  assert.deepEqual(SECRET_RULES.map(([rule]) => rule).filter((rule) => !lineRuleIsSoft(rule)).sort(), Object.keys(HARD_LINES).sort());
+  assert.deepEqual(SECRET_RULES.map(([rule]) => rule).filter((rule) => !lineRuleIsSoft(rule)).sort(), HARD_LINES.map(([rule]) => rule).sort());
   const cardOf = (phase, base, sha) => {
     const where = new Map();
     const findings = scanRange(r.git, base, sha, { fingerprints: where });
@@ -1717,7 +1718,7 @@ test('#43: a refusal holding a line in a secret\'s exact form gets no allow opti
     const id = raisePushCard(r.root, phase, rec, { now: NOW });
     return { rec, q: readQuestions(r.root, phase).find((x) => x.id === id) };
   };
-  Object.entries(HARD_LINES).forEach(([rule, text], i) => {
+  HARD_LINES.forEach(([rule, text], i) => {
     const base = r.sh('rev-parse', 'HEAD');
     const { rec, q } = cardOf(`h${i}`, base, r.commit(`notes/n${i}.md`, `see ${text}\n`));
     assert.ok(rec.findings.some((f) => f.kind === rule), `${rule}: ${JSON.stringify(rec.findings)}`);

@@ -564,6 +564,41 @@ test('issue #50 (b), H: the lane renamed a file and edited it, main edited it at
   assert.deepEqual([lost.state, lost.lost.map((l) => [l.file, l.hunks, l.entries])], ['lost', [['src/new.js', 1, ['line 5: «export const e = 50;»']]]]);
 });
 
+// The review of f05243c, a silent regression of the rename pairing: the lane only moved a file; main created its own
+// file at the new path (N1, N1b) or deleted the old one (N1d). The lane's side is its moved file, as at 4b99f0d: one
+// hunk of its whole text. Paired with the old path it had no hunk at all, and main's file kept read as merged.
+const UTIL = Array.from({ length: 12 }, (_, k) => `export function util${k}(x) { return x + ${k}; }\n`).join('');
+const HELP = "export const helper = () => 'main';\nexport const other = 2;\n";
+const movedRound = ({ main = {}, mainDrops = null, result }) => {
+  const p = laneProject({ files: { 'src/util.js': UTIL } });
+  p.inSlot('mv', 'src/util.js', 'src/helpers.js');
+  finishPhase(p, { code: {} });
+  for (const [rel, text] of Object.entries(main)) p.writeMain(rel, text);
+  if (mainDrops) {
+    p.inMain('rm', '-q', '--cached', mainDrops); // out of main's commit only; the file stays on disk
+    p.inMain('commit', '-q', '-m', 'main side');
+  } else p.commitMain('main side');
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual([r.state, r.conflicts], ['conflicts', ['src/helpers.js']], 'a real conflict');
+  if (result === null) p.inSlot('rm', '-q', '--cached', 'src/helpers.js'); // the resolution drops the file (index only)
+  else {
+    p.writeSlot('src/helpers.js', result);
+    p.inSlot('add', 'src/helpers.js');
+  }
+  return integrateMain(p.slot, '3', { git: p.git });
+};
+
+test('issue #50 (b), N1: the lane moved a file, main created its own at that path; main\'s file kept: lost; both: kept', () => {
+  const n1 = movedRound({ main: { 'src/helpers.js': HELP }, result: HELP });
+  assert.deepEqual([n1.state, n1.lost?.map((l) => [l.file, l.hunks])], ['lost', [['src/helpers.js', 1]]]);
+  assert.equal(movedRound({ main: { 'src/helpers.js': HELP }, result: UTIL + HELP }).state, 'merged', 'N1b');
+});
+
+test('issue #50 (b), N1d: the lane moved a file, main deleted it; the moved file dropped: lost', () => {
+  const r = movedRound({ mainDrops: 'src/util.js', result: null });
+  assert.deepEqual([r.state, r.lost?.map((l) => [l.file, l.hunks])], ['lost', [['src/helpers.js', 1]]]);
+});
+
 // The independent review of f05243c: the mirror forms of C and D. A line the lane only gave a comma or re-indented
 // (equal, compared as the check compares, to a line its hunk removed) is not the lane's change: main's edit of that line
 // must not make the hunk lost.

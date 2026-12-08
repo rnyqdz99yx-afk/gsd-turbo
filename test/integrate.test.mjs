@@ -564,6 +564,55 @@ test('issue #50 (b), H: the lane renamed a file and edited it, main edited it at
   assert.deepEqual([lost.state, lost.lost.map((l) => [l.file, l.hunks, l.entries])], ['lost', [['src/new.js', 1, ['line 5: «export const e = 50;»']]]]);
 });
 
+// The independent review of f05243c: the mirror forms of C and D. A line the lane only gave a comma or re-indented
+// (equal, compared as the check compares, to a line its hunk removed) is not the lane's change: main's edit of that line
+// must not make the hunk lost.
+const PKG = (deps) => `{\n  "name": "demo",\n  "dependencies": {\n${deps}\n  }\n}\n`;
+test('issue #50 (b), CM: the lane appended after the last key of a JSON object, main changed that key; main\'s value, the comma, the lane\'s key: kept; main\'s side: lost', () => {
+  const round = (deps) => resolvedRound({
+    before: { 'package.json': PKG('    "a": "1"') },
+    lane: { 'package.json': PKG('    "a": "1",\n    "b": "2"') },
+    main: { 'package.json': PKG('    "a": "1.5"') },
+    result: { 'package.json': PKG(deps) },
+  });
+  assert.equal(round('    "a": "1.5",\n    "b": "2"').state, 'merged');
+  assert.equal(round('    "a": "1.5"').state, 'lost', 'CM2');
+});
+
+const RUN = (body) => `export function run(x) {\n${body}\n}\n`;
+test('issue #50 (b), DM: the lane wrapped a block in an if, main edited a line inside; the if around main\'s line: kept; main\'s side: lost', () => {
+  const round = (body) => resolvedRound({
+    before: { 'src/run.js': RUN('  one();\n  two();') },
+    lane: { 'src/run.js': RUN('  if (x) {\n    one();\n    two();\n  }') },
+    main: { 'src/run.js': RUN('  one();\n  two(2);') },
+    result: { 'src/run.js': RUN(body) },
+  });
+  assert.equal(round('  if (x) {\n    one();\n    two(2);\n  }').state, 'merged');
+  assert.equal(round('  one();\n  two(2);').state, 'lost', 'DM2');
+});
+
+test('issue #50 (b), DT: the lane wrapped a block in try, main edited a line inside; the try around main\'s line: kept', () => {
+  const FETCH = (body) => `export async function run() {\n${body}\n}\n`;
+  const r = resolvedRound({
+    before: { 'src/run.js': FETCH('  const r = await fetchIt();\n  return r.json();') },
+    lane: { 'src/run.js': FETCH('  try {\n    const r = await fetchIt();\n    return r.json();\n  } catch (err) {\n    log(err);\n  }') },
+    main: { 'src/run.js': FETCH('  const r = await fetchIt({ timeout: 5 });\n  return r.json();') },
+    result: { 'src/run.js': FETCH('  try {\n    const r = await fetchIt({ timeout: 5 });\n    return r.json();\n  } catch (err) {\n    log(err);\n  }') },
+  });
+  assert.equal(r.state, 'merged');
+});
+
+test('issue #50 (b), P: both sides appended to package.json\'s scripts and dependencies; the scripts sorted: kept', () => {
+  const SCRIPTS = (s, deps) => `{\n  "name": "demo",\n  "version": "1.0.0",\n  "scripts": {\n${s}\n  },\n  "dependencies": {\n${deps}\n  }\n}\n`;
+  const r = resolvedRound({
+    before: { 'package.json': SCRIPTS('    "test": "node --test"', '    "a": "1"') },
+    lane: { 'package.json': SCRIPTS('    "test": "node --test",\n    "lint": "eslint ."', '    "a": "1",\n    "b": "2"') },
+    main: { 'package.json': SCRIPTS('    "test": "node --test",\n    "build": "tsc"', '    "a": "1",\n    "c": "3"') },
+    result: { 'package.json': SCRIPTS('    "build": "tsc",\n    "lint": "eslint .",\n    "test": "node --test"', '    "a": "1",\n    "b": "2",\n    "c": "3"') },
+  });
+  assert.equal(r.state, 'merged');
+});
+
 test('issue #50 (b), G (the control): both sides added lines at the same spot; both blocks verbatim: kept', () => {
   const r = resolvedRound({
     before: { 'src/run.js': 'one();\ntwo();\n' },

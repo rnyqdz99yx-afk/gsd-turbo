@@ -250,9 +250,16 @@ test('issue #50 (a): main\'s ROADMAP.md is kept by the rule, and what the lane l
 
 test('issue #50: the hunk check, the entry names; turbo-run integrate prints what was dropped after its usual lines', async () => {
   const h = (old, at, del, add) => ({ old, at, del, add });
-  // added lines found together and in order, blank lines and trailing spaces aside; removed lines found again
+  // added lines found in order, blank lines aside; removed lines found again
   assert.deepEqual(missingHunks([h(1, 1, [], ['a', '', 'b  ']), h(1, 1, [], ['b', 'a']), h(3, 2, ['x'], []), h(4, 3, [''], [''])], 'a\n\nb\nx\n', 'a\nb\n'), [h(1, 1, [], ['b', 'a']), h(3, 2, ['x'], [])]);
   assert.deepEqual(missingHunks([h(1, 1, [], ['a'])], null, 'a\n'), [h(1, 1, [], ['a'])], 'no file in the result holds nothing');
+  // line by line (the 0.11.14 read's B1): the added lines need not stand together, each is compared trimmed at both
+  // ends and without a trailing comma; their order still counts
+  const res = 'import a;\nimport b;\nimport c;\nif (x) {\n    three();\n}\n  "b": "2",\n  "c": "3"\n';
+  assert.deepEqual(missingHunks([h(1, 1, [], ['import a;', 'import c;'])], res, ''), [], 'scattered');
+  assert.deepEqual(missingHunks([h(1, 1, [], ['  three();  '])], res, ''), [], 'reindented');
+  assert.deepEqual(missingHunks([h(1, 1, ['  "a": "1"'], ['  "b": "2"', '  "c": "3",'])], res, ''), [], 'a trailing comma gained or lost');
+  assert.deepEqual(missingHunks([h(1, 1, [], ['import c;', 'import a;'])], res, ''), [h(1, 1, [], ['import c;', 'import a;'])], 'out of order');
   // a heading rewritten (the base's words), a new entry (the lane's), a body line (the heading above it in the base)
   const base = '# R\n\n### 1: One\nbody\n### 2: Two\nbody\n';
   assert.deepEqual(hunkEntries([h(3, 3, ['### 1: One'], ['### 1: One ✓']), h(6, 7, [], ['### 3: Three']), h(6, 6, ['body'], ['body 2'])], base, ''), ['1: One', '3: Three', '2: Two']);
@@ -400,4 +407,97 @@ test('issue #50 (b): a merge its resolver committed itself is checked the same: 
   const okMerge = ok.inSlot('rev-parse', 'HEAD');
   assert.deepEqual([integrateMain(ok.slot, '3', { git: ok.git }).state, ok.inSlot('rev-parse', 'HEAD')], ['merged', okMerge]);
   assert.equal(readJson(integrateFile(ok.slot, '3'), null).state, 'integrated');
+});
+
+// Issue #50 (b), the 0.11.14 read's B1: the check refused correct resolutions of the most common conflict shapes. Each
+// round below is a real conflict (the check runs on conflicted files only), resolved as the resolver's prompt asks:
+// main's change kept, the lane's redone on top of it. before: the lane's files before its edits (git mv first when
+// renamed); lane, main: their edits; result: the resolution staged. -> the second integrate's answer
+const resolvedRound = ({ before = {}, renamed = null, lane, main, result }) => {
+  const p = laneProject({ files: before });
+  if (renamed) p.inSlot('mv', ...renamed);
+  finishPhase(p, { code: lane });
+  for (const [rel, text] of Object.entries(main)) p.writeMain(rel, text);
+  p.commitMain('main side');
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual([r.state, r.conflicts], ['conflicts', Object.keys(result)], 'a real conflict');
+  for (const [rel, text] of Object.entries(result)) {
+    p.writeSlot(rel, text);
+    p.inSlot('add', rel);
+  }
+  return integrateMain(p.slot, '3', { git: p.git });
+};
+
+test('issue #50 (b), B: both sides added imports at the same spot; the three sorted, main\'s between the lane\'s two: kept', () => {
+  const IMPORTS = "import { x } from './x.js';\n\nexport const run = () => x();\n";
+  const r = resolvedRound({
+    before: { 'src/run.js': IMPORTS },
+    lane: { 'src/run.js': `import { a } from './a.js';\nimport { c } from './c.js';\n${IMPORTS}` },
+    main: { 'src/run.js': `import { b } from './b.js';\n${IMPORTS}` },
+    result: { 'src/run.js': `import { a } from './a.js';\nimport { b } from './b.js';\nimport { c } from './c.js';\n${IMPORTS}` },
+  });
+  assert.equal(r.state, 'merged');
+});
+
+test('issue #50 (b), C: both sides appended a key to one JSON object; the lane\'s key gained a comma: kept', () => {
+  const PKG = (deps) => `{\n  "name": "demo",\n  "dependencies": {\n${deps}\n  }\n}\n`;
+  const r = resolvedRound({
+    before: { 'package.json': PKG('    "a": "1"') },
+    lane: { 'package.json': PKG('    "a": "1",\n    "b": "2"') },
+    main: { 'package.json': PKG('    "a": "1",\n    "c": "3"') },
+    result: { 'package.json': PKG('    "a": "1",\n    "b": "2",\n    "c": "3"') },
+  });
+  assert.equal(r.state, 'merged');
+});
+
+test('issue #50 (b), D: main wrapped a block in an if, the lane added a line in it; that line reindented: kept', () => {
+  const r = resolvedRound({
+    before: { 'src/run.js': 'export function run(x) {\n  one();\n  two();\n}\n' },
+    lane: { 'src/run.js': 'export function run(x) {\n  one();\n  two();\n  three();\n}\n' },
+    main: { 'src/run.js': 'export function run(x) {\n  if (x) {\n    one();\n    two();\n  }\n}\n' },
+    result: { 'src/run.js': 'export function run(x) {\n  if (x) {\n    one();\n    two();\n    three();\n  }\n}\n' },
+  });
+  assert.equal(r.state, 'merged');
+});
+
+test('issue #50 (b), G (the control): both sides added lines at the same spot; both blocks verbatim: kept', () => {
+  const r = resolvedRound({
+    before: { 'src/run.js': 'one();\ntwo();\n' },
+    lane: { 'src/run.js': 'one();\nlaneA();\nlaneB();\ntwo();\n' },
+    main: { 'src/run.js': 'one();\nmainA();\ntwo();\n' },
+    result: { 'src/run.js': 'one();\nlaneA();\nlaneB();\nmainA();\ntwo();\n' },
+  });
+  assert.equal(r.state, 'merged');
+});
+
+test('issue #50 (b): a file both sides created (add/add) is kept when the resolution holds the lane\'s lines in its order, lost when it is main\'s file', () => {
+  const both = (result) => resolvedRound({
+    lane: { 'src/index.js': "export * from './a.js';\nexport * from './shared.js';\n" },
+    main: { 'src/index.js': "export * from './b.js';\nexport * from './shared.js';\n" },
+    result: { 'src/index.js': result },
+  });
+  assert.equal(both("export * from './a.js';\nexport * from './b.js';\nexport * from './shared.js';\n").state, 'merged');
+  const lost = both("export * from './b.js';\nexport * from './shared.js';\n");
+  assert.deepEqual([lost.state, lost.lost.map((l) => [l.file, l.hunks, l.entries])], ['lost', [['src/index.js', 1, ["line 1: «export * from './a.js';»"]]]]);
+});
+
+// By design (the controller's ruling): one line both sides edited, combined, is no longer the lane's line; the owner's
+// card says whether the change was redone in another form (Go on) or is gone (Try again).
+test('issue #50 (b), A by design: lane bar(a), main foo(a, b), combined as bar(a, b): lost', () => {
+  const r = resolvedRound({
+    before: { 'src/run.js': 'export const v = foo(a);\n' },
+    lane: { 'src/run.js': 'export const v = bar(a);\n' },
+    main: { 'src/run.js': 'export const v = foo(a, b);\n' },
+    result: { 'src/run.js': 'export const v = bar(a, b);\n' },
+  });
+  assert.deepEqual([r.state, r.lost.map((l) => l.entries)], ['lost', [['line 1: «export const v = bar(a);»']]]);
+});
+
+test('issue #50 (b), EXP4 by design: the lane\'s note on a line main changed, combined on main\'s line: lost', () => {
+  const r = resolvedRound({
+    lane: { 'src/app.js': 'export const app = 1; // lane note\n' },
+    main: { 'src/app.js': 'export const app = 2;\n' },
+    result: { 'src/app.js': 'export const app = 2; // lane note\n' },
+  });
+  assert.deepEqual([r.state, r.lost.map((l) => l.entries)], ['lost', [['line 1: «export const app = 1; // lane note»']]]);
 });

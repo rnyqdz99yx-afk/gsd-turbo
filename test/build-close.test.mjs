@@ -681,8 +681,10 @@ test('close in a slot: #50 a resolution that left out the phase\'s changes asks 
     const holder = {};
     const a = await slotRig(t, { integrate: (root, phase) => (++n === 1 ? { state: 'lost', base: 'c'.repeat(40), main: 'main', lost: many, mergeBase: 'd'.repeat(40), laneTip: 'e'.repeat(40) } : integrateMain(root, phase, { git: holder.git })) });
     holder.git = a.git;
-    answerNext(t, a.p.slot, '5', 1);
+    const asked = answerNext(t, a.p.slot, '5', 1);
     assert.equal(await runStep(a.ctx, 'close'), 'done');
+    // the card's details in the same words
+    assert.ok(asked[0].details.includes(`lost: package-lock.json: ${first10}; and 2 more`), asked[0].details.join(' | '));
     assert.ok(a.r.f.calls()[0].stdin.includes(`-- <file> shows them):\n- package-lock.json: ${first10}; and 2 more\n`), a.r.f.calls()[0].stdin);
     assert.ok(fs.readFileSync(path.join(logsDir(a.p.root), 'supervisor.log'), 'utf8').includes(`integrate: the resolution left out changes of this phase: package-lock.json (${first10}; and 2 more)\n`));
   }

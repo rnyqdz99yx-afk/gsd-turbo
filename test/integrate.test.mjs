@@ -746,10 +746,10 @@ test('issue #50 (b), U: the lane removed an if, main edited inside it; main\'s w
 
 const TRIED = (call, other = '') => `export async function run() {\n  try {\n    const r = await ${call};\n    return r.json();\n  } catch (err) {\n    log(err);\n  }\n}\n${other}`;
 const BARE = (call, other = '') => `export async function run() {\n  const r = await ${call};\n  return r.json();\n}\n${other}`;
-const unwrapRound = (other, result) => resolvedRound({
+const unwrapRound = (other, result, mainOf = TRIED) => resolvedRound({
   before: { 'src/run.js': TRIED('fetchIt()', other) },
   lane: { 'src/run.js': BARE('fetchIt()', other) },
-  main: { 'src/run.js': TRIED('fetchIt({ timeout: 5 })', other) },
+  main: { 'src/run.js': mainOf('fetchIt({ timeout: 5 })', other) },
   result: { 'src/run.js': result('fetchIt({ timeout: 5 })', other) },
 });
 test('issue #50 (b), UT: the lane removed a try/catch, main edited inside it; main\'s try kept: lost; main\'s line unwrapped: kept', () => {
@@ -761,6 +761,43 @@ test('issue #50 (b), UTd: the same with a second try/catch in the file that nobo
   const OTHER = '\nexport async function other() {\n  try {\n    return await load();\n  } catch (err) {\n    log(err);\n  }\n}\n';
   assert.equal(unwrapRound(OTHER, TRIED).state, 'lost', 'UTd1');
   assert.equal(unwrapRound(OTHER, BARE).state, 'merged', 'UTd2');
+});
+
+// The final re-review of d5c62cc, m1: main also added a block of its own to the file (a function, one with its own
+// try). Its closing } (its try) lifted the count over the lane's, so the correct unwrap read as lost. The lines main
+// added since the merge base count for the result too.
+const NEWFN = '\nexport function three() {\n  return 3;\n}\n';
+const NEWTRY = '\nexport async function four() {\n  try {\n    return await other();\n  } catch (err) {\n    log(err);\n  }\n}\n';
+test('issue #50 (b), U2fn: the lane removed an if, main edited inside it and added a function; unwrapped: kept; main\'s wrapper kept: lost', () => {
+  const round = (body) => resolvedRound({
+    before: { 'src/run.js': RUN('  if (x) {\n    one();\n    two();\n  }') },
+    lane: { 'src/run.js': RUN('  one();\n  two();') },
+    main: { 'src/run.js': `${RUN('  if (x) {\n    one();\n    two(2);\n  }')}${NEWFN}` },
+    result: { 'src/run.js': `${RUN(body)}${NEWFN}` },
+  });
+  assert.equal(round('  one();\n  two(2);').state, 'merged', 'U2fn');
+  assert.equal(round('  if (x) {\n    one();\n    two(2);\n  }').state, 'lost', 'U1fn');
+});
+
+// The final re-review of d5c62cc, a nit: the wrapper hunk's label names the removed line the result holds too often,
+// not just the hunk's first removed line. Here the resolution kept a wrapper under another condition: its if (x) is
+// gone, its } is the lane's removed line kept.
+test('issue #50 (b), U1y: the lane removed an if, the resolution kept a wrapper under another condition: lost, named by the } it kept', () => {
+  const r = resolvedRound({
+    before: { 'src/run.js': RUN('  if (x) {\n    one();\n    two();\n  }') },
+    lane: { 'src/run.js': RUN('  one();\n  two();') },
+    main: { 'src/run.js': RUN('  if (x) {\n    one();\n    two(2);\n  }') },
+    result: { 'src/run.js': RUN('  if (y) {\n    one();\n    two(2);\n  }') },
+  });
+  assert.deepEqual([r.state, r.lost?.map((l) => l.entries)], ['lost', [['line 2: removed «}»']]]);
+});
+
+test('issue #50 (b), UT2fn: the lane removed a try/catch, main edited inside it and added a function: kept', () => {
+  assert.equal(unwrapRound('', (call) => BARE(call, NEWFN), (call) => TRIED(call, NEWFN)).state, 'merged');
+});
+
+test('issue #50 (b), UT2try: the same, main\'s added function with a try of its own: kept', () => {
+  assert.equal(unwrapRound('', (call) => BARE(call, NEWTRY), (call) => TRIED(call, NEWTRY)).state, 'merged');
 });
 
 test('issue #50 (b), P: both sides appended to package.json\'s scripts and dependencies; the scripts sorted: kept', () => {

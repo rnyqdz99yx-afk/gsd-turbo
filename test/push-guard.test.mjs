@@ -97,6 +97,9 @@ test('#44: in a code file a quoted literal or a long high-entropy bare word stay
     `// ${kv('token', WORD.slice(0, 24))}`,
     kv('secret', `${HEX.slice(0, 20)};`),
     `${kv('TOKEN', '', '=')} ${kv('API_KEY', WORD, '=')}`,
+    // a short made-up prefix before hex digits: snake-shaped, but no name (a word of a name is shorter than 20)
+    `// ${kv('token', `acme_v1_${HEX.slice(0, 40)}`)}`,
+    kv('TOKEN', `ACME_${HEX.slice(0, 40).toUpperCase()}`),
   ];
   for (const line of lines) {
     assert.ok(SHARED.test(line), `the shared rule matches ${line}`);

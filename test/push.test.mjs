@@ -805,6 +805,54 @@ test('a refusal recorded under older scan rules is scanned again: a range only t
   assert.deepEqual(notes, []);
 });
 
+// The read of 0.11.14 (R5): the update scans a refusal recorded under older rules again at its first tick, and a
+// line the old guard refused but the new rules missed (B1) went out with no one answering. Each line the read found
+// stays held: the refusal 0.11.13 recorded (scan 2), its allow file untouched, is scanned again and refused again.
+const OLD_KEY = ['-----BEGIN', `${'OPENSSH PRIVATE'} KEY-----`].join(' ');
+const heldCases = [
+  ['B1, a binary merge', () => binaryMerge('deps.lock', 'deps.lock -diff\n').r, [{ file: 'deps.lock', kind: 'github token' }]],
+  ['B2, a key under a header the tip shows', () => {
+    const r = pushRepo();
+    const doc = ['The key file looks like this:', `    ${OLD_KEY}`, '    <your key>', ''];
+    r.commit('README.md', doc.join('\n'));
+    r.sh('push', '-q', 'origin', 'main');
+    r.commit('README.md', [...doc, `    ${OLD_KEY}`, `    ${createHash('sha256').update('held key body').digest('base64')}`, ''].join('\n'));
+    return r;
+  }, [{ file: 'README.md', kind: 'private key' }]],
+  ['M1 (a), a token before &&', () => {
+    const r = pushRepo();
+    const tok = createHash('sha256').update('held token').digest('base64url').slice(0, 24);
+    r.commit('src/run.mjs', `run("${['API_TOKEN', tok].join('=')}&&node x.js");\n`);
+    return r;
+  }, [{ file: 'src/run.mjs', kind: 'credential assignment' }]],
+  ['M1 (b), a literal default of a lookup', () => {
+    const r = pushRepo();
+    r.commit('app/settings.py', `${['DB_PASSWORD', `os.getenv("DB_PASSWORD", "S3cret-${'x9'.repeat(3)}")`].join(' = ')}\n`);
+    return r;
+  }, [{ file: 'app/settings.py', kind: 'credential assignment' }]],
+  ['a UUID after a credential key', () => {
+    const r = pushRepo();
+    const h = createHash('sha256').update('held uuid 3').digest('hex');
+    r.commit('src/conf.mjs', `export const ${['token', `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)};`].join(' = ')}\n`);
+    return r;
+  }, [{ file: 'src/conf.mjs', kind: 'credential assignment' }]],
+];
+for (const [what, make, findings] of heldCases) {
+  test(`the read of 0.11.14, R5: a refusal 0.11.13 recorded for ${what} stays held when the update scans it again`, async () => {
+    const r = make();
+    const { ctx, notes, logs } = supervisorCtx(r);
+    const before = r.remoteHead();
+    const sha = r.sh('rev-parse', 'HEAD');
+    const req = ask(r, ctx.config.push).request;
+    writeJsonAtomic(recordFile(r.root, '3'), { requestId: req.id, phase: '3', remote: 'origin', at: NOW.toISOString(), outcome: 'refused', branch: 'main', sha, findings, refusal: '0123abcd', allowable: [], lines: [], scan: 2, allowSeen: readAllowed(r.root).stamp });
+    await pushTick(ctx, later(1));
+    assert.ok(logs.includes(`push p3: the refusal of ${sha.slice(0, 7)} was made under older scan rules; scanning it again`), logs.join('\n'));
+    const rec = readJson(recordFile(r.root, '3'));
+    assert.deepEqual([rec.outcome, rec.scan, rec.findings, r.remoteHead()], ['refused', 3, findings, before]);
+    assert.deepEqual(notes.map((n) => n.key), ['pushRefused']);
+  });
+}
+
 test('a failing pre-push hook runs (no --no-verify) and fails the push: recorded, masked, notified; the next request tries again', async () => {
   const r = pushRepo();
   const { ctx, notes } = supervisorCtx(r);

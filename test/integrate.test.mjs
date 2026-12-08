@@ -496,6 +496,27 @@ test('issue #50 (b), X3: a failure after git merge leaves the conflicted files r
   assert.deepEqual([r.state, r.lost?.map((l) => l.file)], ['lost', ['src/app.js']]);
 });
 
+// The review of f05243c, m3: the first-parent search masked the prev.committed fallback. The one shape only the
+// fallback holds: after lost on the resolver's merge, the lane started again from its own tip and merged that merge in
+// (HEAD holds it as a second parent only, off its first-parent line), then committed a put-back that still drops.
+test('issue #50 (b): the merge a lost state recorded, held by HEAD only off its first-parent line, is still the round (the prev.committed fallback)', () => {
+  const p = codeConflict();
+  const laneTip = p.inSlot('rev-parse', 'HEAD');
+  p.writeSlot('src/app.js', 'export const app = 2;\n');
+  p.inSlot('add', 'src/app.js');
+  p.inSlot('commit', '-q', '--no-edit');
+  const merge = p.inSlot('rev-parse', 'HEAD');
+  assert.equal(integrateMain(p.slot, '3', { git: p.git }).state, 'lost');
+  p.inSlot('checkout', '-q', '-B', 'turbo/p3', laneTip);
+  p.inSlot('merge', '-q', '--no-ff', '--no-edit', merge);
+  assert.deepEqual([p.inSlot('rev-parse', 'HEAD^1'), p.inSlot('rev-parse', 'HEAD^2')], [laneTip, merge]);
+  p.writeSlot('src/app.js', 'export const app = 2;\nexport const laneOnly = true;\n');
+  p.commitSlot('fix: put the lane\'s line back');
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual([r.state, r.laneTip], ['lost', laneTip]);
+  assert.equal(readJson(integrateFile(p.slot, '3'), null).committed, merge);
+});
+
 // The search above walks HEAD's first parents only: a record left in conflicts by an earlier job of the phase (the
 // record is never removed) must not take another lane's merge of that base, which reached this branch through main's
 // history, for its round.

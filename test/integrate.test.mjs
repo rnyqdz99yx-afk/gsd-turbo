@@ -483,6 +483,21 @@ test('issue #50 (b): a stale conflicts record never takes another lane\'s merge 
   assert.deepEqual([r.base, readJson(file, null).committed], [mainHead, undefined], 'a fresh round at main\'s tip');
 });
 
+// The read's m2 edge: a lost record whose committed merge is gone from the clone (git merge-base --is-ancestor exits
+// 128 on it) is a record whose merge HEAD does not hold: the search goes on, here to a fresh round; never a plain Error.
+test('issue #50 (b): a lost record whose committed merge is gone from the clone gives a fresh round, not a crash', async () => {
+  const p = laneProject();
+  finishPhase(p);
+  const file = integrateFile(p.slot, '3');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const gone = '0123456789abcdef0123456789abcdef01234567';
+  fs.writeFileSync(file, JSON.stringify({ phase: '3', main: 'main', branch: 'turbo/p3', base: p.inMain('rev-parse', 'HEAD'), state: 'lost', conflicted: ['src/app.js'], lost: [{ file: 'src/app.js', hunks: 1, entries: ['line 1: «x»'], blob: null }], committed: gone, laneTip: gone, at: '2026-12-01T00:00:00.000Z' }));
+  const lines = [];
+  assert.equal(await runPhaseCommand('integrate', ['3'], { root: p.slot, out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), deps: { slotGit: p.git } }), 0, lines.join(' | '));
+  assert.match(lines[0], /^integrated main at [0-9a-f]{12} \(main had not moved; took STATE\.md, ROADMAP\.md and REQUIREMENTS\.md from it\)$/);
+  assert.equal(readJson(file, null).state, 'integrated');
+});
+
 // Issue #50 (b), the 0.11.14 read's B1: the check refused correct resolutions of the most common conflict shapes. Each
 // round below is a real conflict (the check runs on conflicted files only), resolved as the resolver's prompt asks:
 // main's change kept, the lane's redone on top of it. before: the lane's files before its edits (git mv first when

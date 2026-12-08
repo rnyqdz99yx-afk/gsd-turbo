@@ -455,6 +455,26 @@ test('issue #50 (b): a merge its resolver committed with one more commit on top 
   assert.deepEqual([rec.state, rec.base, rec.committed, rec.laneTip], ['lost', base, merge, laneTip]);
 });
 
+// The review of f05243c, X1: a git failure while integrate looks for the resolver's merge (a timeout, a locked file) was
+// taken for a base gone from the clone: a fresh round, «already up to date», integrated with the lane's line lost. Only
+// a merge or a base the clone no longer has is passed over; any other failure stops integrate.
+test('issue #50 (b), X1: a git failure while looking for the resolver\'s merge stops integrate instead of integrating the loss', () => {
+  const p = codeConflict();
+  p.writeSlot('src/app.js', 'export const app = 2;\n');
+  p.inSlot('add', 'src/app.js');
+  p.inSlot('commit', '-q', '--no-edit');
+  const failing = (pred) => (dir, args, opts) => {
+    if (pred(args)) throw new Error(`git ${args[0]} in ${dir} failed: timed out after 120 s`);
+    return p.git(dir, args, opts);
+  };
+  assert.throws(() => integrateMain(p.slot, '3', { git: failing((a) => a[0] === 'rev-list' && a.includes('--first-parent')) }), /^Error: git rev-list in .* timed out after 120 s$/);
+  assert.equal(readJson(integrateFile(p.slot, '3'), null).state, 'conflicts', 'nothing recorded as integrated');
+  assert.equal(integrateMain(p.slot, '3', { git: p.git }).state, 'lost', 'git working again: the same round');
+  // the lost state recorded the merge: a failing ancestry check stops integrate the same way
+  assert.throws(() => integrateMain(p.slot, '3', { git: failing((a) => a[0] === 'merge-base' && a[1] === '--is-ancestor') }), /^Error: git merge-base in .* timed out after 120 s$/);
+  assert.equal(readJson(integrateFile(p.slot, '3'), null).state, 'lost');
+});
+
 // The search above walks HEAD's first parents only: a record left in conflicts by an earlier job of the phase (the
 // record is never removed) must not take another lane's merge of that base, which reached this branch through main's
 // history, for its round.

@@ -779,6 +779,19 @@ test('issue #50 (b), U2fn: the lane removed an if, main edited inside it and add
   assert.equal(round('  if (x) {\n    one();\n    two(2);\n  }').state, 'lost', 'U1fn');
 });
 
+// The final re-review of d5c62cc, a nit: the wrapper hunk's label names the removed line the result holds too often,
+// not just the hunk's first removed line. Here the resolution kept a wrapper under another condition: its if (x) is
+// gone, its } is the lane's removed line kept.
+test('issue #50 (b), U1y: the lane removed an if, the resolution kept a wrapper under another condition: lost, named by the } it kept', () => {
+  const r = resolvedRound({
+    before: { 'src/run.js': RUN('  if (x) {\n    one();\n    two();\n  }') },
+    lane: { 'src/run.js': RUN('  one();\n  two();') },
+    main: { 'src/run.js': RUN('  if (x) {\n    one();\n    two(2);\n  }') },
+    result: { 'src/run.js': RUN('  if (y) {\n    one();\n    two(2);\n  }') },
+  });
+  assert.deepEqual([r.state, r.lost?.map((l) => l.entries)], ['lost', [['line 2: removed «}»']]]);
+});
+
 test('issue #50 (b), UT2fn: the lane removed a try/catch, main edited inside it and added a function: kept', () => {
   assert.equal(unwrapRound('', (call) => BARE(call, NEWFN), (call) => TRIED(call, NEWFN)).state, 'merged');
 });

@@ -673,7 +673,9 @@ test('issue #50 (b), CM: the lane appended after the last key of a JSON object, 
     result: { 'package.json': PKG(deps) },
   });
   assert.equal(round('    "a": "1.5",\n    "b": "2"').state, 'merged');
-  assert.equal(round('    "a": "1.5"').state, 'lost', 'CM2');
+  const cm2 = round('    "a": "1.5"');
+  // the label names the lane's own line the resolution lacks, not the hunk's first added line (its "a": "1",)
+  assert.deepEqual([cm2.state, cm2.lost.map((l) => l.entries)], ['lost', [['line 5: «"b": "2"»']]], 'CM2');
 });
 
 const RUN = (body) => `export function run(x) {\n${body}\n}\n`;
@@ -711,13 +713,16 @@ test('issue #50 (b), P: both sides appended to package.json\'s scripts and depen
 });
 
 test('issue #50 (b), G (the control): both sides added lines at the same spot; both blocks verbatim: kept', () => {
-  const r = resolvedRound({
+  const round = (result) => resolvedRound({
     before: { 'src/run.js': 'one();\ntwo();\n' },
     lane: { 'src/run.js': 'one();\nlaneA();\nlaneB();\ntwo();\n' },
     main: { 'src/run.js': 'one();\nmainA();\ntwo();\n' },
-    result: { 'src/run.js': 'one();\nlaneA();\nlaneB();\nmainA();\ntwo();\n' },
+    result: { 'src/run.js': result },
   });
-  assert.equal(r.state, 'merged');
+  assert.equal(round('one();\nlaneA();\nlaneB();\nmainA();\ntwo();\n').state, 'merged');
+  // laneB dropped: the label names it, the first line the check could not find, at its line in the lane's file
+  const g2 = round('one();\nlaneA();\nmainA();\ntwo();\n');
+  assert.deepEqual([g2.state, g2.lost.map((l) => l.entries)], ['lost', [['line 3: «laneB();»']]]);
 });
 
 test('issue #50 (b): a file both sides created (add/add) is kept when the resolution holds the lane\'s lines in its order, lost when it is main\'s file', () => {

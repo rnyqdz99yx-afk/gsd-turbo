@@ -701,6 +701,41 @@ test('issue #50 (b), DT: the lane wrapped a block in try, main edited a line ins
   assert.equal(r.state, 'merged');
 });
 
+// The re-review of e38b626, M1: the reverse of DM and DT. The lane removed a wrapper (an if, a try) and main edited a
+// line inside it. The lane's kept lines all equal removed ones, so no line of its own is left to require, yet the
+// wrapper's lines it removed are its change: a resolution that keeps main's wrapper holds such a line more often than
+// the lane's file does, and is lost.
+test('issue #50 (b), U: the lane removed an if, main edited inside it; main\'s wrapper kept: lost; main\'s line unwrapped: kept', () => {
+  const round = (body) => resolvedRound({
+    before: { 'src/run.js': RUN('  if (x) {\n    one();\n    two();\n  }') },
+    lane: { 'src/run.js': RUN('  one();\n  two();') },
+    main: { 'src/run.js': RUN('  if (x) {\n    one();\n    two(2);\n  }') },
+    result: { 'src/run.js': RUN(body) },
+  });
+  const u1 = round('  if (x) {\n    one();\n    two(2);\n  }');
+  assert.deepEqual([u1.state, u1.lost?.map((l) => l.entries)], ['lost', [['line 2: removed «if (x) {»']]], 'U1');
+  assert.equal(round('  one();\n  two(2);').state, 'merged', 'U2');
+});
+
+const TRIED = (call, other = '') => `export async function run() {\n  try {\n    const r = await ${call};\n    return r.json();\n  } catch (err) {\n    log(err);\n  }\n}\n${other}`;
+const BARE = (call, other = '') => `export async function run() {\n  const r = await ${call};\n  return r.json();\n}\n${other}`;
+const unwrapRound = (other, result) => resolvedRound({
+  before: { 'src/run.js': TRIED('fetchIt()', other) },
+  lane: { 'src/run.js': BARE('fetchIt()', other) },
+  main: { 'src/run.js': TRIED('fetchIt({ timeout: 5 })', other) },
+  result: { 'src/run.js': result('fetchIt({ timeout: 5 })', other) },
+});
+test('issue #50 (b), UT: the lane removed a try/catch, main edited inside it; main\'s try kept: lost; main\'s line unwrapped: kept', () => {
+  assert.equal(unwrapRound('', TRIED).state, 'lost', 'UT1');
+  assert.equal(unwrapRound('', BARE).state, 'merged', 'UT2');
+});
+
+test('issue #50 (b), UTd: the same with a second try/catch in the file that nobody touched: lost; kept', () => {
+  const OTHER = '\nexport async function other() {\n  try {\n    return await load();\n  } catch (err) {\n    log(err);\n  }\n}\n';
+  assert.equal(unwrapRound(OTHER, TRIED).state, 'lost', 'UTd1');
+  assert.equal(unwrapRound(OTHER, BARE).state, 'merged', 'UTd2');
+});
+
 test('issue #50 (b), P: both sides appended to package.json\'s scripts and dependencies; the scripts sorted: kept', () => {
   const SCRIPTS = (s, deps) => `{\n  "name": "demo",\n  "version": "1.0.0",\n  "scripts": {\n${s}\n  },\n  "dependencies": {\n${deps}\n  }\n}\n`;
   const r = resolvedRound({

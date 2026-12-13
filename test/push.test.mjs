@@ -263,6 +263,40 @@ test('scanRange scans every commit message of the range and names the commit, ne
   assert.ok(!JSON.stringify(findings).includes(GH));
 });
 
+// 0.11.16: three refusals in a row were sentences and built values (a controller's journal, 2026-12-13). Every line is
+// joined at run time, and every value is made up.
+test('0.11.16: a sentence after a credential key in a commit message or a Markdown file, and a template built from code, are no findings; the same words in a yaml file are', () => {
+  const r = pushRepo();
+  const base = r.sh('rev-parse', 'HEAD');
+  const sentence = ['This is no sec', 'ret: published in the handbook'].join('');
+  const quotedCode = ['(`const pass', 'word = …fixture`)'].join('');
+  r.commit('docs/summary.md', `# Summary\n\n- ${sentence}\n- the rule is shown as ${quotedCode}\n`);
+  r.commit('test/routes.test.js', `call(m, p, body, { ${['tok', 'en: `${SERVICE_TOKEN}x`'].join('')} });\n`);
+  r.sh('commit', '-q', '--allow-empty', '-m', 'docs: the handbook', '-m', sentence);
+  const clean = r.sh('rev-parse', 'HEAD');
+  assert.deepEqual(scanRange(r.git, base, clean), []);
+  // a file that is not prose keeps the shared rule: there a bare word after a key is a value
+  const yaml = r.commit('config/app.yml', `${sentence}\n`);
+  assert.deepEqual(scanRange(r.git, clean, yaml), [{ file: 'config/app.yml', kind: 'credential assignment' }]);
+});
+
+test('0.11.16: a value planted in a commit message or a Markdown file is still refused: a digit, NAME=value, a quoted literal', () => {
+  const r = pushRepo();
+  const base = r.sh('rev-parse', 'HEAD');
+  const planted = ['pass', 'word: ', 'hunter2'.repeat(2)].join('');
+  const md = r.commit('docs/runbook.md', `# Runbook\n\n${planted}\n`);
+  assert.deepEqual(scanRange(r.git, base, md), [{ file: 'docs/runbook.md', kind: 'credential assignment' }]);
+  const env = r.commit('docs/env.md', `Run with ${['ADMIN_PASS', 'WORD=', 'plainletters'].join('')} set.\n`);
+  assert.deepEqual(scanRange(r.git, md, env), [{ file: 'docs/env.md', kind: 'credential assignment' }]);
+  const quoted = r.commit('docs/api.md', `{ ${['pass', 'word: ', "'plainletters'"].join('')} }\n`);
+  assert.deepEqual(scanRange(r.git, env, quoted), [{ file: 'docs/api.md', kind: 'credential assignment' }]);
+  r.sh('commit', '-q', '--allow-empty', '-m', 'deploy', '-m', planted);
+  const msg = r.sh('rev-parse', 'HEAD');
+  const findings = scanRange(r.git, quoted, msg);
+  assert.deepEqual(findings, [{ file: `(commit message ${msg.slice(0, 7)})`, kind: 'credential assignment' }]);
+  assert.ok(!JSON.stringify(findings).includes('hunter2'));
+});
+
 test('a signed commit is scanned like any other when log.showSignature is on: its files and its message', (t) => {
   const r = pushRepo();
   const key = path.join(tmpDir('sig'), 'key');

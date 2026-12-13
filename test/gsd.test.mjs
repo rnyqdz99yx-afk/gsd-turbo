@@ -20,7 +20,8 @@ test('versionInRange', () => {
   assert.equal(versionInRange('1.22.0'), true);
   assert.equal(versionInRange('1.23.0'), true);
   assert.equal(versionInRange('1.24.0'), true);
-  assert.equal(versionInRange('1.25.0'), false);
+  assert.equal(versionInRange('1.25.0'), true);
+  assert.equal(versionInRange('1.26.0'), false);
   assert.equal(versionInRange('1.15.4'), false);
   assert.equal(versionInRange('garbage'), false);
 });

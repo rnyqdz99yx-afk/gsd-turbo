@@ -343,6 +343,12 @@ test('0.11.16: a built template stays a credential when its own text is one, whe
     // a ${…} that holds a brace or a backtick is not read: the whole stays a quoted literal
     kv('token', '`${pick({ a: 1 })}x`', ': '),
     kv('token', '`${isProd ? `a` : `b`}x`', ': '),
+    // a quoted literal inside a ${…} is a fallback value: not read either
+    kv('token', "`Bearer ${process.env.API_TOKEN || 'dev-token-12345'}`", ': '),
+    kv('const password', '`${env.DB_PASSWORD ?? "k9x2m4q7w3z8p5r1"}`'),
+    // its own text is a word with digits at its end, or a URL that carries a user and a password
+    kv('password', '`Summer2024${suffix}`', ': '),
+    kv('token', '`https://admin:hunter2hunter2@host.example/${path}`', ': '),
     // the template does not close on the line
     kv('token', '`${SERVICE_TOKEN}x', ': '),
     // a computed template, then a literal that is a value

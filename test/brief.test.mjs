@@ -174,6 +174,10 @@ test('0.11.16: the brief names an owner request file once, and of many only thos
   });
   assert.match(page, /## Turbo now\n\n- supervisor: not running\n- range: phases 15\.1–15\.1\n\n## Owner request files\n\n- \.planning\/turbo\/run\/p15\.1-owner\.md\n- \.planning\/turbo\/run\/p15-owner\.md\n- \.planning\/turbo\/run\/p14\.7-owner\.md\n- and 4 of earlier phases \(turbo-run status lists every file\)\n\n## Next/);
   assert.equal(page.split('-owner.md').length - 1, 3, page);
+  // with the phase list read, a file left is one of an open phase: every one is named
+  const known = briefText({ project: 'demo', at: 'x', turbo: '0.11.16', gsd: '?', phases: ['3', '6.1', '8', '14.7', '15', '15.1', '9'].map((n) => phase(n)), ownerRequests: files });
+  assert.equal(known.split('-owner.md').length - 1, 7, known);
+  assert.ok(!known.includes('of earlier phases'), known);
   // a file only the status names is still listed, once
   const only = briefText({ project: 'demo', at: 'x', turbo: '0.11.16', gsd: '?', status: ['owner request: .planning/turbo/run/p7-owner.md'] });
   assert.equal(only.split('p7-owner.md').length - 1, 1, only);

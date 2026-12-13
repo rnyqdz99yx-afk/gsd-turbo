@@ -155,10 +155,33 @@ test('v0.9.2: the brief names no owner request file of a closed phase, in its ow
     ownerRequests: ['.planning/turbo/run/p33-owner.md', '.planning/turbo/run/p36-owner.md', '.planning/turbo/run/p37-owner.md'],
   });
   assert.ok(!page.includes('p33-owner.md') && !page.includes('p36-owner.md'), page);
-  assert.equal(page.split('p37-owner.md').length - 1, 2, page);
+  // 0.11.16: once, in its own block; the status line that names it is not quoted too
+  assert.equal(page.split('p37-owner.md').length - 1, 1, page);
+  assert.match(page, /## Owner request files\n\n- \.planning\/turbo\/run\/p37-owner\.md\n/);
   // no phases read (GSD did not answer): every file stays
   const blind = briefText({ project: 'demo', at: 'x', turbo: '0.9.2', gsd: '?', phases: [], ownerRequests: ['.planning/turbo/run/p33-owner.md'] });
   assert.ok(blind.includes('p33-owner.md'), blind);
+});
+
+test('0.11.16: the brief names an owner request file once, and of many only those of the latest phases with a count of the rest', () => {
+  // a session start reads no phases, so no file is known to be history: a project with 23 of them had each printed
+  // twice, as a status line and in the block
+  const files = ['3', '6.1', '8', '14.7', '15', '15.1', '9'].map((n) => `.planning/turbo/run/p${n}-owner.md`);
+  const page = briefText({
+    project: 'demo', at: '2026-12-13T00:00:00.000Z', turbo: '0.11.16', gsd: '?', phasesError: 'not read at the session start',
+    status: ['supervisor: not running', ...files.map((f) => `owner request: ${f}`), 'range: phases 15.1–15.1'],
+    ownerRequests: files,
+  });
+  assert.match(page, /## Turbo now\n\n- supervisor: not running\n- range: phases 15\.1–15\.1\n\n## Owner request files\n\n- \.planning\/turbo\/run\/p15\.1-owner\.md\n- \.planning\/turbo\/run\/p15-owner\.md\n- \.planning\/turbo\/run\/p14\.7-owner\.md\n- and 4 of earlier phases \(turbo-run status lists every file\)\n\n## Next/);
+  assert.equal(page.split('-owner.md').length - 1, 3, page);
+  // with the phase list read, a file left is one of an open phase: every one is named
+  const known = briefText({ project: 'demo', at: 'x', turbo: '0.11.16', gsd: '?', phases: ['3', '6.1', '8', '14.7', '15', '15.1', '9'].map((n) => phase(n)), ownerRequests: files });
+  assert.equal(known.split('-owner.md').length - 1, 7, known);
+  assert.ok(!known.includes('of earlier phases'), known);
+  // a file only the status names is still listed, once
+  const only = briefText({ project: 'demo', at: 'x', turbo: '0.11.16', gsd: '?', status: ['owner request: .planning/turbo/run/p7-owner.md'] });
+  assert.equal(only.split('p7-owner.md').length - 1, 1, only);
+  assert.match(only, /## Turbo now\n\n- no status\n\n## Owner request files\n\n- \.planning\/turbo\/run\/p7-owner\.md\n/);
 });
 
 test('v0.10.0: brief --session-start prints the page, framed, for a project turbo runs in; nothing anywhere else, exit 0 always', () => {

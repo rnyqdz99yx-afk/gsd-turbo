@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import { maskOutput, forbiddenName, nameIsSoft, codeCredential, isCodeFile, entropy, ENTROPY_MIN, ENTROPY_MIN_HEX, CREDENTIAL_RULE } from '../lib/push-guard.mjs';
+import { maskOutput, forbiddenName, nameIsSoft, codeCredential, proseCredential, isCodeFile, isProseFile, entropy, ENTROPY_MIN, ENTROPY_MIN_HEX, CREDENTIAL_RULE } from '../lib/push-guard.mjs';
 import { SECRET_RULES } from '../lib/secrets.mjs';
 
 test('the push and CI sources and tests hold no line the push scan would refuse, so turbo can push gsd-turbo itself', () => {
@@ -313,4 +313,108 @@ test('maskOutput masks a whole private key block, not only its first line, and a
   assert.equal(maskOutput(['before', begin, ...body, end, 'after'].join('\n')), ['before', '[secret]', 'after'].join('\n'));
   assert.equal(maskOutput(['before', begin, ...body].join('\n')), ['before', '[secret]'].join('\n'));
   for (const line of body) assert.ok(!maskOutput([begin, ...body].join('\n')).includes(line));
+});
+
+// 0.11.16: a template literal that code is put into is built at run time. Its own text, what is left when every ${…}
+// is taken out, decides; the names inside the ${…} are code. Each line is joined at run time, as above.
+test('0.11.16: in a code file a template literal built from code is no credential when its own text names nothing secret', () => {
+  const lines = [
+    `call(m, p, body, { ${kv('token', '`${SERVICE_TOKEN}x`', ': ')} })`,
+    `{ id: 1, ${kv('token', '`tok-m${i}`', ': ')}, platforms: [] }`,
+    kv('const API_KEY', ['`${BASE_URL}?tok', 'en=${API_TOKEN}`'].join('')),
+    kv('authorization_token', '`Bearer ${sessionToken}`', ': '),
+    // a later template is read the same way: its own text is a word the code looks up
+    `{ ${kv('token', 'SERVICE_TOKEN', ': ')}, name: \`\${base}-suffix\` }`,
+  ];
+  for (const line of lines) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), false, line);
+  }
+});
+
+test('0.11.16: a built template stays a credential when its own text is one, when it cannot be read, and when a literal follows it', () => {
+  const lines = [
+    // its own text is a value: a letter and a digit, no name
+    kv('password', `\`\${prefix}${['S3cr3t', 'Passw0rd'].join('')}\``),
+    // a long high-entropy word beside the code
+    kv('token', `\`${WORD.slice(0, 24)}\${suffix}\``, ': '),
+    // no ${…} at all: a quoted literal, as before
+    kv('secret', `\`${'m4'.repeat(4)}\``),
+    // a ${…} that holds a brace or a backtick is not read: the whole stays a quoted literal
+    kv('token', '`${pick({ a: 1 })}x`', ': '),
+    kv('token', '`${isProd ? `a` : `b`}x`', ': '),
+    // a quoted literal inside a ${…} is a fallback value: not read either
+    kv('token', "`Bearer ${process.env.API_TOKEN || 'dev-token-12345'}`", ': '),
+    kv('const password', '`${env.DB_PASSWORD ?? "k9x2m4q7w3z8p5r1"}`'),
+    // its own text is a word with digits at its end, or a URL that carries a user and a password
+    kv('password', '`Summer2024${suffix}`', ': '),
+    kv('token', '`https://admin:hunter2hunter2@host.example/${path}`', ': '),
+    // the template does not close on the line
+    kv('token', '`${SERVICE_TOKEN}x', ': '),
+    // a computed template, then a literal that is a value
+    `{ ${kv('token', '`${A}x`', ': ')}, fallback: '${['k9x2', 'm4q7', 'w3z8', 'p5r1'].join('')}' }`,
+  ];
+  for (const line of lines) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), true, line);
+  }
+});
+
+// 0.11.16: a commit message and a Markdown file are written for people. There a credential key followed by a plain
+// word is a sentence; a value is still a value.
+test('0.11.16: in prose a credential key followed by a plain word, a name or a path is no credential', () => {
+  const lines = [
+    kv('This is no secret', 'published in the handbook', ': '),
+    kv('(`const password', '…fixture`)'),
+    kv('`const password', 'process.platform…`)'),
+    kv('Old secret', '`before the rotation`', ': '),
+    kv('the token', 'Bearer, then the value', ': '),
+    kv('password', 'ADMIN_PASSWORD_FILE', ': '),
+    kv('**Token', '**rotated** monthly', ': '),
+    kv('the api_key', '/etc/service/key-file', ': '),
+    // a value that is only a ${…} of quoted code names no value
+    ['open `/page?tok', 'en=${token}` in the browser'].join(''),
+    kv('password', '${cfg.password}`', ': '),
+    // an empty assignment, then the next NAME= of a command line
+    `${kv('SERVICE_TOKEN', '', '= ')}OTHER_SETTING= node server.mjs`,
+    // a word of another script, in the quotation marks of its language
+    kv('the secret', '«Возьми ключ у владельца»', ': '),
+    kv('token', 'значение берётся из настроек', ': '),
+  ];
+  for (const line of lines) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(proseCredential(line), false, line);
+  }
+});
+
+test('0.11.16: in prose a quoted literal, NAME=value with no space, a value with a digit or a sign, a random word and a masked value stay credentials', () => {
+  const lines = [
+    kv('password', 'hunter2hunter2', ': '),
+    kv('ADMIN_PASSWORD', 'testpassword', '='),
+    kv('password', '"correct horse"', ': '),
+    kv('password', "'plainword'"),
+    kv('secret', 'XkQpZrTwMnVbCdFg', ': '),
+    kv('token', 'hunter!@#$', ': '),
+    // words joined by hyphens read like a passphrase
+    kv('AGENT_SECRET', 'three-plain-words', ': '),
+    kv('Token', 'rotate-monthly', ': '),
+    // a ${…} with a literal beside it, and a word of another script with a digit
+    ['/page?tok', 'en=${prefix}plainletters'].join(''),
+    kv('password', '${prefix}hunter2hunter2', ': '),
+    kv('password', 'пароль2024', ': '),
+    `see https://host.example/cb?${kv('token', 'abcdefgh', '=')}`,
+    kv('token', WORD.slice(0, 24), ': '),
+    kv('password', '******', ': '),
+    // prose first, a value later on the same line
+    `${kv('This is no secret', 'published', ': ')}; ${kv('password', 'hunter2hunter2', ': ')}`,
+  ];
+  for (const line of lines) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(proseCredential(line), true, line);
+  }
+});
+
+test('0.11.16: prose files are Markdown by extension, any case; text, yaml, env and code files are not', () => {
+  for (const file of ['README.md', 'docs/A.MD', 'notes/x.markdown', 'site/page.mdx']) assert.equal(isProseFile(file), true, file);
+  for (const file of ['notes.txt', 'k8s/app.yaml', '.env', 'Makefile', 'src/a.mjs', '.md', 'md', '']) assert.equal(isProseFile(file), false, file);
 });

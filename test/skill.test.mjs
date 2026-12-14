@@ -151,6 +151,16 @@ test('v0.4.0: /turbo-autonomous away asks everything answerable ahead, then turn
   const phase = fs.readFileSync('skills/turbo-phase/SKILL.md', 'utf8');
   assert.ok(phase.includes('`owner-correction` messages'), 'the lane reads an undo of an automatic answer');
   assert.ok(phase.includes('Add `--auto-ok` only when'), 'and marks only safe questions of its own');
+  // v0.11.19: a product decision is never marked for an automatic answer, nor taken by the lane's discussion
+  assert.ok(phase.includes('and the question is not a product decision (step **discuss** says what one is)'), 'no --auto-ok on a product decision');
+  const disc = phase.slice(phase.indexOf('### discuss'), phase.indexOf('### prologue'));
+  assert.ok(disc.includes('recommended answers for technical choices, no questions about them (G5). A product decision is never taken by its recommended option or a default'), 'discuss: technical choices only');
+  assert.ok(disc.includes('**stop for the owner** (a product decision) with a decision card without `--auto-ok`'), 'discuss: a product decision stops for the owner');
+  assert.ok(disc.includes('end the bullet with (owner\'s answer)'), 'discuss: the answer is marked as the owner\'s');
+  const ctl = fs.readFileSync('skills/turbo-controller/SKILL.md', 'utf8');
+  assert.ok(ctl.includes('A product decision is always the user\'s'), 'controller: a product decision is the user\'s');
+  assert.ok(ctl.includes('never answer turbo\'s card about one on your own judgment, even when the user said to decide routine questions'), 'controller: never answered by the assistant');
+  assert.ok(ctl.includes('a physical action or a product decision.'), 'controller: never taken by turbo after an hour');
 });
 
 test('turbo-autonomous attend: GSD\'s executor references are listed to read, not inlined; the missing continuation template is composed from the commits and the stop; dropped done answers are named (journal 2026-10-14)', () => {

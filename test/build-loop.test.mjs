@@ -1651,7 +1651,8 @@ test('#49: a list of files in the condition given with the grant option allows t
 });
 
 test('#49: a path the condition only mentions, a directory or a pattern in its list allow nothing more: the guard keeps the file for the scope card', async (t) => {
-  for (const words of ['but do not touch src/extra.js', 'Files: src/, src/*.js, ../src/extra.js']) {
+  // the list is the run of paths right after its label: a sentence or an aside after it is no part of it
+  for (const words of ['but do not touch src/extra.js', 'Files: src/, src/*.js, ../src/extra.js', 'Allowed paths: src/shared.js. Do not touch src/extra.js', 'Files: src/shared.js (src/extra.js stays as it is)', 'Files: src/shared.js but never src/extra.js']) {
     const r = await scopeFixRig(t, { files: BOTH });
     const asked = [];
     every(t, () => {

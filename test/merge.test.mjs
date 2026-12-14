@@ -414,6 +414,58 @@ test('a restart finds the supervisor\'s own uncommitted planning edits: they are
   assert.equal(q.inMain('status', '--porcelain', '--untracked-files=no'), '', 'the main checkout stays clean for the other lanes');
 });
 
+// #45: GSD's state pruning (and turbo's own state-sync) writes .planning/STATE-ARCHIVE.md, new the first time
+test('#45: STATE-ARCHIVE.md written for the first time by the close step is in the complete commit, so nothing of it is left untracked in main', async () => {
+  const ARCHIVE = '.planning/STATE-ARCHIVE.md';
+  const pruning = () => {
+    const base = fakeGsd();
+    return (args, o) => {
+      const out = base(args, o);
+      if (args[1] === 'phase.complete') fs.appendFileSync(path.join(o.cwd, '.planning', 'STATE-ARCHIVE.md'), '- one pruned row\n');
+      return out;
+    };
+  };
+  const p = laneProject();
+  finishPhase(p);
+  reportReady(p);
+  const r = await mergeReady(mergeCtx(p, { gsd: pruning() }).ctx, laneOf(p));
+  assert.equal(r.outcome, 'merged', r.reason);
+  assert.equal(p.inMain('log', '-1', '--format=%s'), 'docs(phase-3): complete phase (turbo merge)');
+  assert.equal(p.inMain('show', `HEAD:${ARCHIVE}`), '- one pruned row');
+  assert.equal(p.inMain('status', '--porcelain', '--', ARCHIVE), '');
+  // one a version before this fix left untracked is taken in with the rows the close adds to it
+  const old = laneProject();
+  finishPhase(old);
+  reportReady(old);
+  fs.writeFileSync(path.join(old.root, ...ARCHIVE.split('/')), '- an earlier row\n');
+  const again = await mergeReady(mergeCtx(old, { gsd: pruning() }).ctx, laneOf(old));
+  assert.equal(again.outcome, 'merged', again.reason);
+  assert.equal(old.inMain('show', `HEAD:${ARCHIVE}`), '- an earlier row\n- one pruned row');
+  assert.equal(old.inMain('status', '--porcelain', '--', ARCHIVE), '');
+});
+
+test('#45: a phase.complete that fails after writing STATE-ARCHIVE.md leaves no half of it: a new file is removed, a tracked one goes back, neither is committed', async () => {
+  const ARCHIVE = '.planning/STATE-ARCHIVE.md';
+  for (const tracked of [false, true]) {
+    const p = laneProject(tracked ? { files: { [ARCHIVE]: '- an earlier row\n' } } : {});
+    finishPhase(p);
+    reportReady(p);
+    const half = fakeGsd();
+    const gsd = (args, o) => {
+      if (args[1] === 'phase.complete') {
+        fs.appendFileSync(path.join(o.cwd, '.planning', 'STATE-ARCHIVE.md'), '- half a row\n');
+        throw new Error('gsd-tools query phase.complete failed: Error: disk full');
+      }
+      return half(args, o);
+    };
+    const out = await mergeReady(mergeCtx(p, { gsd }).ctx, laneOf(p));
+    assert.equal(out.outcome, 'needs-owner', `tracked ${tracked}`);
+    assert.equal(p.inMain('status', '--porcelain', '--', ARCHIVE), '', `tracked ${tracked}`);
+    const file = path.join(p.root, ...ARCHIVE.split('/'));
+    assert.equal(fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n') : null, tracked ? '- an earlier row\n' : null, `tracked ${tracked}`);
+  }
+});
+
 // review I4: the D9 path after the supervisor's own re-stamp was committed (S3) is not a verification mismatch
 test('a restart after the complete commit with a re-stamped report: no mismatch, no second phase.complete', async () => {
   const p = laneProject();

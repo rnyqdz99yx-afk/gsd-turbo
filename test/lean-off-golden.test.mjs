@@ -61,6 +61,13 @@ const SINCE_STAGE5 = {
   ], [
     "\n   - exit 5 with `lost: <file>: <hunks>` lines: the resolution you staged left out changes this phase made there; integrate commits nothing (a merge you committed yourself is checked the same). Put each back on top of the main branch's change, `git add` the file and run `turbo-run integrate N` again. When one cannot be kept that way (you redid it in another form on top of main's change, or it no longer fits), **stop for the owner** with a decision (`turbo-run ask N`): the file and the change, in plain words; the options: keep the merge as it is resolved (then `turbo-run integrate N --keep-resolution`, which commits that same resolution only), or stop the phase here.",
     '',
+  ], [
+    // v0.11.19: a product decision is the owner's — the lane's discussion stops for it, --auto-ok never marks it
+    "with the arguments `N --auto`: assumptions mode, recommended answers for technical choices, no questions about them (G5). A product decision is never taken by its recommended option or a default, unless the requirements or the owner's answers already record the owner's own word on it. A product decision is anything that changes what the people who use the product see, receive or can do: what is shown or hidden, what a message says, a feature limited or left out (for privacy or safety too), what an item or a setting means, which features ship. For one, **stop for the owner** (a product decision) with a decision card without `--auto-ok`; with their answer, write it into CONTEXT.md as that decision's bullet and end the bullet with (owner's answer). When it",
+    'with the arguments `N --auto`: assumptions mode, recommended answers, no questions (G5). When it',
+  ], [
+    'Add `--auto-ok` only when every option can be undone later, none touches money, accounts or logins, a deploy or production, deleting data, a signature, passwords or a live check, and the question is not a product decision (step **discuss** says what one is):',
+    'Add `--auto-ok` only when every option can be undone later and none touches money, accounts or logins, a deploy or production, deleting data, a signature, passwords or a live check:',
   ], [WINDOW_LINE, '']],
   'turbo-prep': [[WINDOW_LINE, '']],
 };

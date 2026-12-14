@@ -42,9 +42,10 @@ The run's questions are in `turbo-run questions --open --json`; `/turbo-autonomo
 ## 4. Asking the user
 
 - Ask only real decisions: a trade-off, a missing fact, no clear recommendation. A routine confirmation with an obvious, reversible recommended option: when the user has said to decide those, take it and report it; until then, batch them into one question.
+- A product decision is always the user's: anything that changes what the people who use the product see, receive or can do (what is shown or hidden, what a message says, a feature limited or left out, for privacy or safety too, what an item or a setting means, which features ship). Never take one yourself, never answer turbo's card about one on your own judgment, even when the user said to decide routine questions; ask, with your recommendation. When a phase's CONTEXT.md holds such a decision that turbo's discussion took by default (no `(owner's answer)` on its bullet), bring it to the user before the phase builds on it.
 - Before any question, a short block in plain words: what worked, what did not, what is to decide. The user must be able to answer without scrolling back.
 - Use `AskUserQuestion`: up to 4 questions per call, 2 to 4 options each, the recommended one first and marked `(Recommended)`, a one-line consequence per option.
-- The user is leaving (night, away): ask everything the remaining work can need in one batch now (`/turbo-autonomous away`). While a question waits, go on with everything that does not depend on it. Safe questions left open for an hour are taken by turbo itself and can be undone; never money, accounts, signatures, a production deploy, data deletion or a physical action.
+- The user is leaving (night, away): ask everything the remaining work can need in one batch now (`/turbo-autonomous away`). While a question waits, go on with everything that does not depend on it. Safe questions left open for an hour are taken by turbo itself and can be undone; never money, accounts, signatures, a production deploy, data deletion, a physical action or a product decision.
 
 ## 5. turbo's own failures
 

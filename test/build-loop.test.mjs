@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { buildRig, claudeHome, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { adoptRound, distinctTests, endedByShutdown, neededPaths, openBuild, resetTime, runBuild, runStep, setStep } from '../lib/build.mjs';
+import { adoptRound, conditionFiles, distinctTests, endedByShutdown, neededPaths, openBuild, resetTime, runBuild, runStep, setStep } from '../lib/build.mjs';
 import { askOwner, markDelivered, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
@@ -1665,6 +1665,17 @@ test('#49: a path the condition only mentions, a directory or a pattern in its l
     assert.equal(await runStep(r.ctx, 'build'), 'stopped', words);
     assert.deepEqual(asked.map((q) => (isAsk(q) ? 'grant' : 'scope')), ['grant', 'scope'], words);
     assert.deepEqual(r.ctx.state.red.scope, ['src/extra.js'], words);
+  }
+});
+
+// 0.11.18 (review of 0.11.17): the label counted after any word, so «Forbidden files: x» allowed x for the phase
+test('0.11.18: the list in a grant\'s condition counts only where its label opens the condition or a sentence; a word before the label makes no list', () => {
+  const root = path.resolve('no-such-project');
+  for (const words of ['Allowed paths: src/a.js and test/a.test.js', 'It needs the registry too. Files: src/a.js, test/a.test.js', 'Only these; allowed files: `src/a.js` `test/a.test.js`', 'Yes (files: src/a.js, test/a.test.js) and nothing else', 'Really? Files: src/a.js, test/a.test.js. Thanks', 'Files: `src/a.js`. Allowed paths: test/a.test.js; not src/b.js']) {
+    assert.deepEqual(conditionFiles(root, words), ['src/a.js', 'test/a.test.js'], words);
+  }
+  for (const words of ['Forbidden files: src/a.js', 'Disallowed files: src/a.js', 'Not allowed paths: src/a.js', 'Do not touch these files: src/a.js', 'Leave the other files: src/a.js', 'No files: src/a.js', 'see package.json.files: src/a.js']) {
+    assert.deepEqual(conditionFiles(root, words), [], words);
   }
 });
 

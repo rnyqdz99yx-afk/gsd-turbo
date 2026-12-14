@@ -1628,6 +1628,45 @@ test('review of 0.11.10: an option with a condition grants, and the fixer that t
   assert.match(resumed.stdin, /: option 1, Yes — update it\. With it, the assistant's condition: keep the test name as it is\. This was answered by the owner's assistant/);
 });
 
+// #49: the answerer chose the grant option and listed one more path in the condition; the fixer got the condition and
+// changed both files; the guard, which read only the card's own Files line, set the fix aside and asked a second card
+const BOTH = { 'src/a.js': 'module.exports = () => 2;\n', 'src/shared.js': 'module.exports = 1;\n', 'src/extra.js': 'module.exports = 3;\n' };
+test('#49: a list of files in the condition given with the grant option allows those exact files too: one decision, one card', async (t) => {
+  for (const label of ['Allowed paths: src/shared.js and src/extra.js', 'It needs the registry too.\nFiles: src/extra.js, src/nothing-here.js']) {
+    const r = await scopeFixRig(t, { files: BOTH });
+    const asked = [];
+    every(t, () => {
+      const q = openCard(r.root);
+      if (!q || asked.some((a) => a.id === q.id)) return false;
+      asked.push(q);
+      answerQuestion({ root: r.root, phase: '5', id: q.id, option: isAsk(q) ? 1 : 3, by: 'agent', laneRunning: true, ...(isAsk(q) ? { condition: label } : {}) });
+      return false;
+    });
+    assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+    assert.equal(asked.length, 1, 'no scope card');
+    assert.equal(read(r, 'src/extra.js'), 'module.exports = 3;\n');
+    assert.equal(read(r, 'src/shared.js'), 'module.exports = 1;\n');
+    assert.ok(r.lines.some((l) => /the fixer changed files outside slice 05-01 \(src\/extra\.js, src\/shared\.js\), as allowed in ask-\d+ \(by the owner's assistant, not by the owner\): kept$/.test(l)), r.lines.join('\n'));
+  }
+});
+
+test('#49: a path the condition only mentions, a directory or a pattern in its list allow nothing more: the guard keeps the file for the scope card', async (t) => {
+  for (const words of ['but do not touch src/extra.js', 'Files: src/, src/*.js, ../src/extra.js']) {
+    const r = await scopeFixRig(t, { files: BOTH });
+    const asked = [];
+    every(t, () => {
+      const q = openCard(r.root);
+      if (!q || asked.some((a) => a.id === q.id)) return false;
+      asked.push(q);
+      answerQuestion({ root: r.root, phase: '5', id: q.id, option: isAsk(q) ? 1 : 3, by: 'agent', laneRunning: true, ...(isAsk(q) ? { condition: words } : {}) });
+      return asked.length >= 2;
+    });
+    assert.equal(await runStep(r.ctx, 'build'), 'stopped', words);
+    assert.deepEqual(asked.map((q) => (isAsk(q) ? 'grant' : 'scope')), ['grant', 'scope'], words);
+    assert.deepEqual(r.ctx.state.red.scope, ['src/extra.js'], words);
+  }
+});
+
 // review of 0.11.10 (F4, the reader's carry): a grant meant for its own round covered the next round's fixer after the
 // scope card's Try again (the step's record kept the answered card's id), and «Files: *» granted every file
 const LIB_ASK = 'Need you.\n## OWNER QUESTION\nQuestion: May I update the helpers in lib outside this slice?\nContext: The fix needs a helper there.\nFiles: lib/\nOptions:\n1. Yes — update them (recommended) (grants)\n2. No — leave it red';

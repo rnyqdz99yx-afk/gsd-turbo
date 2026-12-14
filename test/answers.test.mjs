@@ -387,6 +387,23 @@ test('review 2 of 0.11.10: an option with a condition is refused on every card a
   assert.deepEqual(readParked(root), {}, 'nothing parked');
 });
 
+// #46 (a live run: the owner typed a question into the pane at a sign-off card; it was recorded as the answer, the
+// build read it as «not now», the phase stopped as failed and the daemon halted)
+test('#46: own words alone are no answer to a sign-off card, from anyone: nothing is recorded and the card stays open', () => {
+  const root = project();
+  const sign = askOwner(root, '32', { question: 'Do these items pass?', sign: [1, 2], signText: ['the page loads', 'the camera works'], signDefer: true, signFix: true }, { lang: 'en', now: NOW, keepRunning: true }).question;
+  assert.equal(sign.allowOther, false, 'no channel offers own words on it');
+  for (const who of ['session', 'pane', 'telegram', 'agent']) {
+    refused(() => answerQuestion({ root, phase: '32', id: sign.id, text: 'what does row 2 check?', by: who, now: NOW, laneRunning: true }), new RegExp(`^question ${sign.id} takes one of its options only, no own words$`));
+  }
+  nothingRecorded(root, '32', sign.id);
+  // a card recorded before this version still says it takes own words: the answer is refused all the same
+  writeQuestions(root, '32', readQuestions(root, '32').map((q) => (q.id === sign.id ? { ...q, allowOther: true } : q)));
+  assert.equal(readQuestions(root, '32').find((q) => q.id === sign.id).allowOther, true);
+  refused(() => answerQuestion({ root, phase: '32', id: sign.id, text: 'later', by: 'session', now: NOW, laneRunning: true }), /takes one of its options only, no own words$/);
+  nothingRecorded(root, '32', sign.id);
+});
+
 test('review 2 of 0.11.10: an option with a condition is taken where whoever acts on the answer gets it: a checkpoint (ahead and at the stop), a session\'s own question', () => {
   const root = project();
   // a checkpoint answered ahead: the executor's pre-answer (the card's own condition joined)

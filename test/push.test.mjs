@@ -263,7 +263,7 @@ test('scanRange scans every commit message of the range and names the commit, ne
   assert.ok(!JSON.stringify(findings).includes(GH));
 });
 
-// 0.11.16: three refusals in a row were sentences and built values (a controller's journal, 2026-12-13). Every line is
+// 0.11.16: one push was refused for three findings, sentences and a built value (a controller's journal, 2026-12-13). Every line is
 // joined at run time, and every value is made up.
 test('0.11.16: a sentence after a credential key in a commit message or a Markdown file, and a template built from code, are no findings; the same words in a yaml file are', () => {
   const r = pushRepo();

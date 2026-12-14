@@ -81,9 +81,10 @@ test('ROLES names the three build-path roles', () => {
 });
 
 // 2026-12-04: 6656 (the no-window rule, 475 bytes; the builder had 4 bytes left)
-test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 6656 bytes', () => {
+// v0.11.19: 7296 (the owner's product-decision rule in the owner-question section)
+test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 7296 bytes', () => {
   const p = rolePrompt('builder', builderCtx());
-  assert.ok(Buffer.byteLength(p) <= 6656, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 7296, `${Buffer.byteLength(p)} bytes`);
   for (const s of [
     `.planning/phases/05-${SLUG}/05-02-PLAN.md`,
     `.planning/phases/05-${SLUG}/05-02-SUMMARY.md`,
@@ -162,11 +163,12 @@ test('builder prompt carries the rules the spec fixes', () => {
 });
 
 // 2026-12-04: 512 bytes more for the no-window rule
-test('slicer prompt: the phase, the plan files to write, within 8704 bytes (en; 9728 with Russian instructions)', () => {
+// v0.11.19: 9024 for en and 10048 with Russian instructions (the owner's product-decision rule)
+test('slicer prompt: the phase, the plan files to write, within 9024 bytes (en; 10048 with Russian instructions)', () => {
   const p = rolePrompt('slicer', slicerCtx());
-  assert.ok(Buffer.byteLength(p) <= 9728, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 10048, `${Buffer.byteLength(p)} bytes`);
   const en = rolePrompt('slicer', slicerCtx({ lang: 'en' }));
-  assert.ok(Buffer.byteLength(en) <= 8704, `${Buffer.byteLength(en)} bytes`);
+  assert.ok(Buffer.byteLength(en) <= 9024, `${Buffer.byteLength(en)} bytes`);
   for (const s of [
     'Goal: Owner questions from',
     `1. ${INFO6.successCriteria[0]}`,
@@ -245,7 +247,8 @@ test('slicer prompt: signals in L1\'s words are not repeated, and stay short', (
 // v0.6.1: the decide rule and the language line grew the slicer prompt; Russian instructions take two bytes a letter
 // v0.8.1: 9472 for en (two rules more: the pinned files, the owner's live steps)
 // 2026-12-04: 9984 for en and 10752 for ru (the no-window rule)
-test('slicer prompt: the worst case stays within 9984 bytes (en) and 10752 (ru)', () => {
+// v0.11.19: 10368 for en and 11392 for ru (the owner's product-decision rule)
+test('slicer prompt: the worst case stays within 10368 bytes (en) and 11392 (ru)', () => {
   const ctx = slicerCtx({
     info: { ...INFO6, needsResearchItems: TOPICS },
     researchPath: undefined,
@@ -258,7 +261,7 @@ test('slicer prompt: the worst case stays within 9984 bytes (en) and 10752 (ru)'
   const p = rolePrompt('slicer', { ...ctx, info: { ...ctx.info, needsResearchItems: [] }, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const q = rolePrompt('slicer', { ...ctx, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const e = rolePrompt('slicer', { ...ctx, lang: 'en', findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
-  for (const [x, cap] of [[p, 10752], [q, 10752], [e, 9984]]) {
+  for (const [x, cap] of [[p, 11392], [q, 11392], [e, 10368]]) {
     assert.ok(x.includes('## Gap round') && x.includes('Security: ') && x.includes('## Owner answers given ahead') && x.includes('"(accepts)"'));
     assert.ok(Buffer.byteLength(x) <= cap, `${Buffer.byteLength(x)} bytes`);
   }
@@ -284,9 +287,10 @@ test('slicer prompt carries the slicing rules the spec fixes', () => {
   assert.ok(bare.includes('code insights.\n- The code the phase touches'), 'no gap in the Read list without research');
 });
 
-test('fixer prompt: review findings, the diff in question, within 6144 bytes', () => {
+// v0.11.19: 6528 (the owner's product-decision rule in the owner-question section)
+test('fixer prompt: review findings, the diff in question, within 6528 bytes', () => {
   const p = rolePrompt('fixer', fixerCtx());
-  assert.ok(Buffer.byteLength(p) <= 6144, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 6528, `${Buffer.byteLength(p)} bytes`);
   for (const s of [
     `.planning/phases/05-${SLUG}/05-REVIEW.md is a GSD code review. Fix every Critical (CR-, BL-) and Warning (WR-) finding in it; leave Info (IN-) findings alone.`,
     'The changes in question: git diff 1a2b3c4d5e6f..9f8e7d6c5b4a. Leave code outside them alone unless a fix needs it.',
@@ -411,13 +415,36 @@ test('the owner-question instructions follow the project language: lang en Engli
   assert.match(stepPrompt('integrate', { files: ['a'], lang: 'en' }), /Before you ask, leave the files you could not resolve as they are\./);
 });
 
+// v0.11.19 (an owner, after a discussion in auto mode decided by default to hide text their users wrote from the
+// people the product serves: "such decisions are mine"): a product decision is the owner's in every role and in the headless
+// discussion; only technical choices are taken by the recommended option.
+test('product decisions: every role and the headless discussion ask the owner, never take a default', async () => {
+  const { stepPrompt } = await import('../lib/build.mjs');
+  const EN = ['every product decision: what users see, receive or can do, what is shown or hidden, a feature limited or left out, what an item means, which features ship)', 'Never settle a product decision by a default or a recommended option: ask, unless the requirements or the phase\'s decisions record the owner\'s own answer.'];
+  const RU = ['любое продуктовое решение: что пользователи видят, получают или могут сделать, что показано или скрыто, урезанная или несделанная функция, что значит пункт, какие функции выходят)', 'Продуктовое решение не принимайте по умолчанию или рекомендованным вариантом: спросите, если требования или решения фазы не записали ответ самого владельца.'];
+  for (const [lang, want] of [['en', EN], ['ru', RU]]) {
+    for (const role of ['builder', 'fixer']) {
+      const p = rolePrompt(role, CASES[role]({ lang }));
+      for (const w of want) assert.ok(p.includes(w), `${role} ${lang}: ${w}`);
+    }
+    const s = rolePrompt('slicer', slicerCtx({ lang }));
+    for (const w of want) assert.ok(s.includes(w), `slicer ${lang}: ${w}`);
+    const d = stepPrompt('discuss', { core: 'C:/gsd', phase: '5', lang });
+    for (const w of want) assert.ok(d.includes(w), `discuss ${lang}: ${w}`);
+    assert.ok(d.includes('Wherever the workflow would ask about a technical choice, take its recommended option.'), lang);
+    assert.ok(d.includes('A product decision (the owner-question section below says what one is) is never taken by a default: ask the owner with the OWNER QUESTION block'), lang);
+    assert.ok(d.includes('end the bullet with (owner\'s answer)'), lang);
+    assert.ok(!d.includes('wherever the workflow would ask, take its recommended option'), `${lang}: the old blanket default is gone`);
+  }
+});
+
 // v0.6.1 (live demo: the slicer asked which language the greeting should use): decide like GSD's auto discussion
 test('slicer prompt: decide with the recommended option and record it; ask only owner-level choices', () => {
   for (const lang of ['en', 'ru']) {
     const p = rolePrompt('slicer', slicerCtx({ lang }));
     assert.ok(p.includes('## Decide, do not ask\nLike GSD\'s discussion in auto mode, decide every choice a sensible builder can make'), lang);
     assert.ok(p.includes('take the recommended option and write it into the objective of the plan it shapes as `Decision (slicer): <choice> — <why>`'), lang);
-    assert.ok(p.includes('Ask the owner only for what is theirs alone: money, accounts or credentials, a live or physical step, an irreversible product direction'), lang);
+    assert.ok(p.includes('Ask the owner only for what is theirs alone: money, accounts or credentials, a live or physical step, a product decision (see Asking the owner) that the requirements and CONTEXT do not record as the owner\'s own answer.'), lang);
     assert.ok(p.includes('A question CONTEXT gives to a builder stays the builder\'s: put it in that slice\'s tasks.'), lang);
     assert.ok(p.indexOf('## Decide, do not ask') < p.indexOf('## OWNER QUESTION'), lang);
   }

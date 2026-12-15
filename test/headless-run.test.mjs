@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { SESSION, usage } from './helpers/transcripts.mjs';
+import { SESSION, entry, usage, writeSession } from './helpers/transcripts.mjs';
 import { fakeClaude } from './helpers/fake-claude.mjs';
 import { runSession, resumeSession, buildHeadlessArgs } from '../lib/headless.mjs';
 import { projectKey } from '../lib/transcripts.mjs';
@@ -137,6 +137,7 @@ test('a silent session is stalled after stallMin and its whole tree is killed', 
   const { cwd, f, env, deps } = setup(t, { hang: true, grandchild: 'ignore' });
   const r = await runSession({ cwd, prompt: 'x', env, stallMin: 0.02, timeoutMin: 5 }, deps);
   assert.deepEqual([r.stalled, r.timedOut, r.sessionId, r.ownerQuestion, r.isError], [true, false, SESSION, null, true]);
+  assert.equal(r.waiting, 'nothing: no tool call in flight and no background command running');
   assert.ok(r.wallMs < 10000);
   assert.ok(f.grandchildPid());
   assert.ok(await gone(f.grandchildPid()), 'the grandchild survived the stall kill');
@@ -172,6 +173,38 @@ test('a session the tree kill misses is killed alone and finished after killGrac
   assert.equal(r.stalled, true);
   assert.equal(seen.length, 1);
   assert.ok(await gone(seen[0]), 'claude survived child.kill');
+});
+
+// #47 (live run: a builder started a browser download in the background, waited for it in silence and was ended as
+// stalled, twice): silence is no stall while a background command of the session has not ended
+const BG = { command: 'npx playwright install chromium', taskId: 'b1x2y3z4w' };
+
+test('a session silent while its background command runs is not stalled; it ends when the notification comes', { timeout: 20000 }, async (t) => {
+  const { cwd, env, deps } = setup(t, { background: { ...BG, notifyMs: 3000 } });
+  const r = await runSession({ cwd, prompt: 'x', env, stallMin: 0.01, timeoutMin: 5 }, deps);
+  assert.deepEqual([r.stalled, r.timedOut, r.result, r.waiting], [false, false, 'done', null]);
+  assert.ok(r.wallMs >= 2500, `ended after ${r.wallMs} ms, before the notification`);
+});
+
+test('a background command that never ends: the time limit stays the cap, and the stop names the command', { timeout: 20000 }, async (t) => {
+  const { cwd, env, deps } = setup(t, { background: BG });
+  const r = await runSession({ cwd, prompt: 'x', env, stallMin: 0.01, timeoutMin: 0.05 }, deps);
+  assert.deepEqual([r.stalled, r.timedOut], [false, true]);
+  assert.equal(r.waiting, 'a background command still running: npx playwright install chromium (task b1x2y3z4w)');
+});
+
+test('a resumed session: a background command an earlier run left without a notification does not hold off the stall', { timeout: 20000 }, async (t) => {
+  const { cwd, f, env, deps } = setup(t, { hang: true });
+  const dir = path.join(f.home, 'projects', projectKey(cwd));
+  fs.mkdirSync(dir, { recursive: true });
+  const ts = '2026-12-01T10:00:00.000Z';
+  writeSession(dir, SESSION, [
+    entry.assistant({ ts, id: 'msg_bg', tool: { id: 'toolu_bg', name: 'Bash', input: { command: BG.command, run_in_background: true } } }),
+    { ...entry.toolResult('toolu_bg', `Command running in background with ID: ${BG.taskId}`, ts), toolUseResult: { backgroundTaskId: BG.taskId } },
+  ]);
+  const r = await resumeSession(SESSION, 'Вариант 1', { cwd, env, stallMin: 0.01, timeoutMin: 5 }, deps);
+  assert.deepEqual([r.stalled, r.timedOut], [true, false]);
+  assert.equal(r.waiting, 'nothing: no tool call in flight and no background command running');
 });
 
 test('runSession names an account stop of a failed run (usage limit, expired login); a plain fault has none', async (t) => {

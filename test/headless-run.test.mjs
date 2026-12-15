@@ -147,6 +147,7 @@ test('a session past timeoutMin is timedOut even while it keeps talking', { time
   const { cwd, f, env, deps } = setup(t, { chatter: true, grandchild: 'ignore' });
   const r = await runSession({ cwd, prompt: 'x', env, stallMin: 1, timeoutMin: 0.03 }, deps);
   assert.deepEqual([r.timedOut, r.stalled], [true, false]);
+  assert.equal(r.waiting, null, '#47: a session that worked until its time limit waited for nothing');
   assert.ok(await gone(f.grandchildPid()), 'the grandchild survived the timeout kill');
 });
 

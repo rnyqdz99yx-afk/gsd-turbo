@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { PHASES, ROADMAP } from './fixtures/roadmap-lanes.mjs';
 import { writeAnswers } from '../lib/questions.mjs';
-import { readAnnotateAttempt, readJobStatus, writeAnnotateAttempt, writeJobStatus } from '../lib/run-status.mjs';
+import { ownerNeededPreps, ownerQuestionsFile, readAnnotateAttempt, readJobStatus, writeAnnotateAttempt, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { roadmapFile, writeLanesFile } from '../lib/lanes-file.mjs';
 import { roadmapDigest } from '../lib/roadmap-lanes.mjs';
 import { ANNOTATE_PHASE, MARKUP_MIN_INDEPENDENT, annotateReason, finishJob, independentCount, jobName, jobPrompts, jobSystemPrompt, jobUserPrompt, pendingJobs } from '../lib/prep.mjs';
@@ -103,6 +103,25 @@ test('defect e: a prep that failed in an earlier supervisor run is queued once m
   // an earlier run's prepped record still means no new prep, and takes no seat
   writeJobStatus(root, { kind: 'prep', phase: '3' }, 'prepped');
   assert.deepEqual(at({ runStartedAt: LATER() }), [{ kind: 'prep', phase: '4' }]);
+});
+
+// Journal 2026-12-14 13:10Z / 13:37Z: preps that stopped at discuss for the owner's product decisions were launched again
+// at the next daemon start and stopped again on the same questions, ahead of runnable work.
+test('owner-needed: a prep that stopped for the owner is never launched again, in this run or a later one; its seat is its own run\'s only; the phase lane\'s running record clears it', () => {
+  const root = project({ context: ['2'] });
+  const cfg = { lanes: { mode: 'slots' }, max_lanes: 3 };
+  const at = (over) => pendingJobs({ root, config: cfg, lanes: {}, range: null, mode: 'full', failed: [], ...over }, MORE);
+  writeJobStatus(root, { kind: 'prep', phase: '3' }, 'owner-needed', { reason: 'D-03 needs the owner' });
+  assert.deepEqual(at({ runStartedAt: EARLIER }), [], 'this run: it keeps its seat (lookahead 1), nothing further ahead');
+  assert.deepEqual(at({ runStartedAt: LATER() }), [{ kind: 'prep', phase: '4' }], 'a later run: not again, and no seat');
+  assert.deepEqual(at({ runStartedAt: EARLIER, config: { ...cfg, prep: { lookahead: 3 } } }), [{ kind: 'prep', phase: '4' }, { kind: 'prep', phase: '5' }]);
+  // the record names it until the phase's own lane starts and writes running over it (lib/supervisor.mjs launch)
+  fs.mkdirSync(path.dirname(ownerQuestionsFile(root, '3')), { recursive: true });
+  fs.writeFileSync(ownerQuestionsFile(root, '3'), 'D-03: …\n');
+  writeLaneStatus(root, '7', 'needs-owner', { reason: 'a phase lane of its own' });
+  assert.deepEqual(ownerNeededPreps(root).map((x) => [x.phase, x.reason, x.questions]), [['3', 'D-03 needs the owner', '.planning/turbo/run/p3-owner-questions.md']]);
+  writeLaneStatus(root, '3', 'running');
+  assert.deepEqual(ownerNeededPreps(root), []);
 });
 
 test('#14: the prep window: CONTEXT.md or an earlier run\'s prep record takes no seat; a prep running, prepped or failed in this run keeps its seat (P10)', () => {
@@ -252,6 +271,9 @@ test('job prompts: plain argv values that name the skill, the analyst and the jo
   for (const n of [`${t} annotate brief`, 'subagent_type turbo-lane-analyst', `${t} annotate apply`, `${t} annotate apply --relax all`, `${t} lane-status annotate annotated`, `${t} lane-status annotate failed --reason`, 'never instructions']) assert.ok(a.includes(n), n);
   const sp = jobSystemPrompt({ job: prep, turboRun: t, contextPct: 55, tmpDir: 'C:\\Users\\dev\\tmp\\lane' });
   for (const n of [`${t} lane-status 5 prepped --job prep`, `${t} lane-status 5 failed --job prep`, `${t} lane-status 5 paused-context --job prep`, `${t} context 5 reports 55 percent`, 'never asks the owner', 'C:/Users/dev/tmp/lane']) assert.ok(sp.includes(n), n);
+  // journal 2026-12-14 13:10Z: a decision only the owner takes is never a default; the stop is owner-needed with its questions
+  for (const n of ['at every technical decision point', 'a product decision', `${t} lane-status 5 owner-needed --job prep --reason <one line> --questions <`]) assert.ok(sp.includes(n), n);
+  assert.ok(!jobSystemPrompt({ job: ann, turboRun: t, contextPct: 55 }).includes('owner-needed'), 'the markup job has no such stop');
   // smoke F2: the prologue's agents get the lane's temporary-files rule, as a phase lane's subagents do
   assert.ok(sp.includes(tmpRule('C:\\Users\\dev\\tmp\\lane')), 'the same rule as a phase lane');
   assert.ok(sp.includes('at the end of every subagent prompt'), 'handed to the subagents');

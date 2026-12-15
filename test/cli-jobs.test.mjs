@@ -42,7 +42,7 @@ test('job statuses: keys, allowed statuses per kind, written as L1\'s lane recor
   fs.mkdirSync(path.join(root, '.planning'), { recursive: true });
   assert.deepEqual([jobKey({ kind: 'prep', phase: '5' }), jobKey({ kind: 'annotate', phase: null })], ['prep-5', 'annotate']);
   assert.deepEqual([jobRecordKey({ kind: 'prep', phase: '5' }), jobRecordKey({ kind: 'annotate', phase: null })], ['5', 'annotate']);
-  assert.deepEqual(JOB_STATUSES, { prep: ['running', 'paused-context', 'failed', 'prepped'], annotate: ['running', 'paused-context', 'failed', 'annotated'] });
+  assert.deepEqual(JOB_STATUSES, { prep: ['running', 'paused-context', 'failed', 'prepped', 'owner-needed'], annotate: ['running', 'paused-context', 'failed', 'annotated'] });
   const rec = writeJobStatus(root, { kind: 'prep', phase: '5' }, 'failed', { reason: 'discuss failed', at: '2026-10-13T00:00:00.000Z' });
   assert.deepEqual(rec, { phase: '5', status: 'failed', reason: 'discuss failed', sessionId: '', at: '2026-10-13T00:00:00.000Z' });
   assert.deepEqual(readJobStatus(root, { kind: 'prep', phase: '5' }), rec);
@@ -89,6 +89,34 @@ test('prepped refuses an uncommitted change and a prep without CONTEXT.md; faile
   assert.equal(JSON.parse(fs.readFileSync(statusFile(control, '5'), 'utf8')).reason, 'discuss produced no CONTEXT.md');
 });
 
+// Journal 2026-12-14 13:10Z: a prep that stopped for the owner was recorded failed and its questions lived only in its last
+// chat message. owner-needed needs the questions file; turbo copies it into the control root before the record.
+test('owner-needed: refused without a readable, non-empty --questions file (no record); else the questions are kept in the control root, then the record', () => {
+  const { control, slot, run } = slotProject();
+  const kept = path.join(control, '.planning', 'turbo', 'run', 'p5-owner-questions.md');
+  let r = run('lane-status', '5', 'owner-needed', '--job', 'prep', '--reason', 'D-03 needs the owner');
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /^refused: owner-needed needs --questions <file>/);
+  const tmp = tmpDir('prep-tmp');
+  const empty = path.join(tmp, 'empty.md');
+  fs.writeFileSync(empty, ' \n');
+  r = run('lane-status', '5', 'owner-needed', '--job', 'prep', '--questions', empty);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /^refused: the questions file .* is empty/);
+  r = run('lane-status', '5', 'owner-needed', '--job', 'prep', '--questions', path.join(tmp, 'missing.md'));
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /^refused: the questions file .* cannot be read/);
+  assert.ok(!fs.existsSync(statusFile(control, '5')) && !fs.existsSync(kept), 'nothing written');
+  const file = path.join(tmp, 'owner-questions.md');
+  fs.writeFileSync(file, 'D-03: show the tip text to the model?\n1. Show it (recommended)\n2. Hide it');
+  r = run('lane-status', '5', 'owner-needed', '--job', 'prep', '--reason', 'D-03 needs the owner', '--questions', file);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'prep 5: owner-needed; questions kept in .planning/turbo/run/p5-owner-questions.md');
+  assert.equal(fs.readFileSync(kept, 'utf8'), 'D-03: show the tip text to the model?\n1. Show it (recommended)\n2. Hide it\n');
+  assert.deepEqual([readLaneStatus(control, '5').status, readLaneStatus(control, '5').reason], ['owner-needed', 'D-03 needs the owner']);
+  assert.ok(!fs.existsSync(path.join(slot, '.planning', 'turbo', 'run', 'p5-owner-questions.md')), 'never in the slot');
+});
+
 test('lane-status annotate: failed records the status and the ROADMAP digest; annotated needs a fresh lanes.json', () => {
   const { control, run } = slotProject();
   let r = run('lane-status', 'annotate', 'failed', '--reason', 'the analysis was refused twice');
@@ -106,8 +134,13 @@ test('usage: a status of the other kind, a missing --job kind, a bad phase id; t
   for (const args of [['5', 'annotated', '--job', 'prep'], ['annotate', 'prepped'], ['5', 'prepped', '--job', 'phase'], ['annotate', 'failed', '--job', 'prep'], ['5/x', 'failed', '--job', 'prep']]) {
     const r = run('lane-status', ...args);
     assert.equal(r.status, 2, args.join(' '));
-    assert.match(r.stderr, /usage: turbo-run lane-status <phase> <running\|paused-context\|failed\|prepped> --job prep/);
+    assert.match(r.stderr, /usage: turbo-run lane-status <phase> <running\|paused-context\|failed\|prepped\|owner-needed> --job prep/);
   }
+  // journal 2026-12-14 13:10Z: owner-needed is a prep's only; without --job prep it gets the job usage, never a phase record
+  const bare = run('lane-status', '5', 'owner-needed', '--reason', 'x');
+  assert.equal(bare.status, 2, bare.stderr);
+  assert.match(bare.stderr, /usage: turbo-run lane-status <phase> <[^>]*owner-needed> --job prep/);
+  assert.ok(!fs.existsSync(statusFile(control, '5')));
   const r = spawnSync(process.execPath, [BIN, 'lane-status', '5', 'running'], { cwd: control, env: { ...process.env, TURBO_CONTROL_ROOT: '' }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), 'lane 5: running');

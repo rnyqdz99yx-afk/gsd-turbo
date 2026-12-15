@@ -40,6 +40,16 @@ test('nextSteps: a standing refusal comes right after the questions, and names t
 
 // #50: turbo's integrate note comes with an integrate that dropped the lane's edits of the shared planning files; two
 // of them must not push the owner's three newest notes out of the block (the lane's status line says the same)
+// Journal 2026-12-15 01:10Z: the owner questions known ahead (lib/away.mjs knownAhead) get their own block and a next step,
+// so «nothing to do until it asks» never hides them while the supervisor runs
+test('briefText: the owner questions known ahead in their own block, and a next step to ask them in one batch', () => {
+  const known = ['owner questions ahead: phase 48 — its prep stopped for the owner (owner-needed): D-07; questions: .planning/turbo/run/p48-owner-questions.md; not prepared again, the phase\'s own lane asks them'];
+  const page = briefText({ project: 'app', at: '2026-12-15T01:10:00.000Z', turbo: '0.11.20', gsd: '1.24', milestone: 'v3.2', phases: [phase('47'), phase('48')], status: ['supervisor: running pid 1'], known, supervisor: { running: true } });
+  assert.ok(page.includes(`## Owner questions known ahead (1)\n\n- ${known[0]}\n`), page);
+  const next = nextSteps({ supervisor: { running: true }, phases: [phase('48')], lanes: [], questions: [], known });
+  assert.deepEqual(next, ['1 phase(s) carry owner questions known ahead (Owner questions known ahead, above): a product decision is the owner\'s, so ask them all in one batch before the owner leaves (/turbo-autonomous away)']);
+});
+
 test('briefText: turbo\'s integrate notes stay out of the standing notes, so the owner\'s three newest stay; --all-notes shows them', () => {
   const owner = (n) => ({ phase: '2', by: 'owner', at: `2026-11-1${n}T10:00:00.000Z`, text: `owner note ${n}` });
   const integrate = (n) => ({ phase: '2', by: 'turbo', about: 'integrate', at: `2026-11-1${n}T11:00:00.000Z`, text: `turbo integrate took the main branch's copy of ROADMAP.md ${n}` });

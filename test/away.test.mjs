@@ -133,6 +133,71 @@ test('bin: turbo-run away --set, status lists the mode and the auto answers, bac
   assert.doesNotMatch(r.stdout, /^away:|^auto-answered:/m, 'seen on the way back');
 });
 
+// Journal 2026-12-15 01:10Z: the owner went to sleep while a phase's CONTEXT.md carried an unanswered owner checkpoint
+// (and three preps had stopped for him); the milestone stood 5 hours on it.
+const CONTEXT_OPEN = '# Phase 33\n\n## Decisions\n- D-01: tech\n\n## Owner checkpoints the plans carry\n\n- D-30: the tip text\n- D-31: who sees it\n\n### Detail\nD-32 under a lower heading, D-30 again\n\n## Deferred\n- D-40: not a checkpoint\n';
+test('openCheckpoints: the D-NN ids of «Owner checkpoints» sections without a line that starts with **Owner\'s answer; null without such a section', async () => {
+  const { openCheckpoints } = await import('../lib/away.mjs');
+  assert.deepEqual(openCheckpoints(CONTEXT_OPEN), ['D-30', 'D-31', 'D-32']);
+  assert.deepEqual(openCheckpoints(CONTEXT_OPEN.replace(/\n/g, '\r\n')), ['D-30', 'D-31', 'D-32'], 'CRLF');
+  assert.deepEqual(openCheckpoints('# P\n### OWNER CHECKPOINTS\nnothing numbered\n'), [], 'any case; a section without ids still counts');
+  assert.equal(openCheckpoints('# P\n## Decisions\n- D-01\n'), null);
+  assert.equal(openCheckpoints(CONTEXT_OPEN.replace('- D-31: who sees it', "**Owner's answer (2026-12-15):** all four recommended")), null);
+  assert.equal(openCheckpoints(CONTEXT_OPEN.replace('- D-31: who sees it', '- **Owner’s answer:** yes')), null, 'a list item, a typographic apostrophe');
+  // a second, answered section leaves the first one open
+  assert.deepEqual(openCheckpoints(`${CONTEXT_OPEN}\n## Owner checkpoints (round 2)\n- D-50\n**Owner's answer:** no\n`), ['D-30', 'D-31', 'D-32']);
+});
+
+test('knownAhead and turbo-run away: preps stopped for the owner (with their questions file) and unanswered CONTEXT owner checkpoints of the unfinished phases of the range; --json stays the cards only', async () => {
+  const { knownAhead, knownLine, runAwayCommand } = await import('../lib/away.mjs');
+  const { ownerQuestionsFile, writeJobStatus } = await import('../lib/run-status.mjs');
+  const root = project();
+  fs.writeFileSync(path.join(root, '.planning', 'phases', '33-dash', '33-CONTEXT.md'), CONTEXT_OPEN);
+  fs.writeFileSync(path.join(root, '.planning', 'phases', '34-more', '34-CONTEXT.md'), CONTEXT_OPEN.replace(/33/g, '34'));
+  writeJobStatus(root, { kind: 'prep', phase: '32' }, 'owner-needed', { reason: 'D-07 and D-08 need the owner' });
+  fs.writeFileSync(ownerQuestionsFile(root, '32'), 'D-07: …\n');
+  // a finished phase's leftover record is history
+  writeJobStatus(root, { kind: 'prep', phase: '31' }, 'owner-needed', { reason: 'old' });
+  const k = knownAhead({ root, phases: PHASES, sup: sup() });
+  assert.deepEqual(k, [
+    { phase: '32', kind: 'prep', reason: 'D-07 and D-08 need the owner', questions: '.planning/turbo/run/p32-owner-questions.md' },
+    { phase: '33', kind: 'checkpoints', decisions: ['D-30', 'D-31', 'D-32'], context: '.planning/phases/33-dash/33-CONTEXT.md' },
+  ], 'phase 34 is outside the run\'s range');
+  assert.equal(knownAhead({ root, phases: [], sup: null }).map((x) => x.phase).join(), '31,32', 'no phase list: every prep stop, no CONTEXT read');
+  assert.equal(knownLine(k[0], 'en'), "owner questions ahead: phase 32 — its prep stopped for the owner (owner-needed): D-07 and D-08 need the owner; questions: .planning/turbo/run/p32-owner-questions.md; not prepared again, the phase's own lane asks them");
+  assert.equal(knownLine(k[1], 'ru'), 'вопросы владельцу наперёд: фаза 33 — в .planning/phases/33-dash/33-CONTEXT.md раздел «Owner checkpoints» без ответа владельца: D-30, D-31, D-32');
+  const lines = [];
+  const deps = { loadPhases: () => PHASES, sup: null, config: { lang: 'en' }, now: () => T0 };
+  runAwayCommand('away', [], { root, out: (l) => lines.push(l), deps });
+  assert.deepEqual(lines.filter((l) => l.startsWith('owner questions ahead: ')).map((l) => l.split(' — ')[0]), ['owner questions ahead: phase 32', 'owner questions ahead: phase 33', 'owner questions ahead: phase 34']);
+  assert.ok(lines.findIndex((l) => l.startsWith('p32 ')) < lines.findIndex((l) => l.startsWith('owner questions ahead: ')), 'after the cards');
+  lines.length = 0;
+  runAwayCommand('away', ['--json'], { root, out: (l) => lines.push(l), deps });
+  assert.equal(lines.length, 1);
+  assert.ok(JSON.parse(lines[0]).every((q) => q.id && q.kind !== 'prep' && q.kind !== 'checkpoints'));
+  // answered in the CONTEXT: no longer listed
+  fs.writeFileSync(path.join(root, '.planning', 'phases', '33-dash', '33-CONTEXT.md'), CONTEXT_OPEN.replace('- D-31: who sees it', "**Owner's answer:** all four recommended"));
+  assert.deepEqual(knownAhead({ root, phases: PHASES, sup: sup() }).map((x) => x.phase), ['32']);
+});
+
+test('bin: turbo-run status names a prep that stopped for the owner, in the owner\'s language, never as failed', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const { ownerQuestionsFile, writeJobStatus } = await import('../lib/run-status.mjs');
+  const cli = fileURLToPath(new URL('../bin/turbo-run.mjs', import.meta.url));
+  const root = project();
+  writeJobStatus(root, { kind: 'prep', phase: '33' }, 'owner-needed', { reason: 'D-04 needs the owner' });
+  fs.writeFileSync(ownerQuestionsFile(root, '33'), 'D-04: …\n');
+  const run = (...a) => spawnSync(process.execPath, [cli, ...a], { cwd: root, encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(root, 'no-claude') } });
+  let r = run('status');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^owner questions ahead: phase 33 — its prep stopped for the owner \(owner-needed\): D-04 needs the owner; questions: \.planning\/turbo\/run\/p33-owner-questions\.md; not prepared again, the phase's own lane asks them$/m);
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), JSON.stringify({ lang: 'ru' }));
+  r = run('status');
+  assert.match(r.stdout, /^вопросы владельцу наперёд: фаза 33 — подготовка остановилась ради владельца \(owner-needed\): D-04 needs the owner; вопросы: \.planning\/turbo\/run\/p33-owner-questions\.md; заново не готовится, их задаст полоса самой фазы$/m);
+  assert.doesNotMatch(r.stdout, /failed/);
+});
+
 test('review I5: the summary counts a lane the supervisor stopped alone, never a lane waiting for an answer; not away, only the news', () => {
   const root = project();
   setAway(root, { phases: PHASES, now: T0 });

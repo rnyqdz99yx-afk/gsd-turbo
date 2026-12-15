@@ -454,6 +454,42 @@ test('a run red as a whole (no failing test to tell it by) is never deferred', a
   assert.equal(r.ctx.state.slices['05-02'].state, 'waiting', 'nothing new started while red');
 });
 
+// #48 (obs-chat 47-03, 2026-12-15): the breaking slice's own plan names the later slice that updates its red tests.
+// 05-01 breaks test/a.test.js, which 05-02 (built on it) updates.
+const declaring = (line) => ({
+  '05-01': compactPlan({ id: '05-01', files: ['src/a.js'] }).replace('</objective>', `${line}\n</objective>`),
+  '05-02': compactPlan({ id: '05-02', files: ['test/a.test.js'], deps: ['05-01'], reqs: ['DEMO-02'] }),
+});
+const declaredRig = (t, line) => loopRig(t, {
+  plans: declaring(line),
+  config: { build: { max_builders: 1 } },
+  slices: { '05-01': { files: src('a', 2) }, '05-02': { files: { 'test/a.test.js': spec('a', 2) } } },
+  script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+  before: greenBase('a'),
+});
+
+test('#48: a first red its slice\'s own plan declares until a later slice is put off at once: no fixer, no card', async (t) => {
+  const r = await declaredRig(t, '- Decision (slicer): a returns 2 — its test is updated in 05-02.');
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.deepEqual(asked, [], 'no owner card');
+  assert.equal(fixerActs(r), 0, 'no fixer for the red the plan declares');
+  assert.match(logOf(r), /tests red after 05-01 \(.*\): the plan of 05-01 declares it until 05-02; put off until no slice ahead edits tests/);
+  assert.deepEqual(Object.values(r.ctx.state.slices).map((x) => [x.state, x.tests]), Array(2).fill(['merged', 'green']));
+  assert.deepEqual([r.ctx.state.red, r.ctx.state.pendingRed ?? null], [null, null]);
+});
+
+test('#48: a plan whose Decision (slicer) line names no slice ahead (a date is none) keeps the first red\'s fixer', async (t) => {
+  const r = await declaredRig(t, '- Decision (slicer): a returns 2 — the owner ruling of 2026-05-02.');
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.deepEqual(asked, [], 'no owner card: the break is planned, put off after its fixer as before');
+  assert.equal(fixerActs(r), 1, 'the first red\'s scoped fixer');
+  assert.doesNotMatch(logOf(r), /declares it until/);
+  assert.match(logOf(r), /tests red after 05-01 \(.*\): a slice ahead is built on 05-01 and edits tests; put off/);
+  assert.deepEqual([r.ctx.state.red, r.ctx.state.pendingRed ?? null], [null, null]);
+});
+
 test('a pause or a stop while the tests are red ends with merges still queued', async (t) => {
   const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'] }) };
   const slices = { '05-01': { files: files('a', { value: 1, expect: 2 }) }, '05-02': { files: files('b'), delayMs: 3000 } };

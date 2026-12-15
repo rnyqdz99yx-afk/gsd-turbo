@@ -100,7 +100,7 @@ test('attest: one call states the whole check of a row, the added text and the r
   // each pattern, at the commit and at the lane's base
   const grep = (p, at) => `git grep -n --text -F -e ${JSON.stringify(p)} ${at} -- ${REQS}`;
   assert.equal(row.fields.checks, [grep(ADDED, fix), grep(ADDED, l.base), grep(GONE, fix), grep(GONE, l.base)].join('; '));
-  const m = /evidence:\n {2}- (\S+) sha256:([0-9a-f]{64})/.exec(l.uat());
+  const m = /evidence:\n {2}- (\S+) \(sha256 ([0-9a-f]{64})\)/.exec(l.uat());
   const text = fs.readFileSync(path.join(l.p.root, ...m[1].split('/')), 'utf8');
   for (const s of [`commit: ${fix}`, `base: ${l.base} (the commit of main the lane's job was cut from)`, `file: ${REQS}`, `present: ${JSON.stringify(ADDED)}`, `absent: ${JSON.stringify(GONE)}`, `$ ${grep(ADDED, fix)}`, `${fix}:${REQS}:4:- [ ] ${ADDED}`, `$ ${grep(GONE, l.base)}`, `${l.base}:${REQS}:4:- [ ] ${GONE}`, 'output sha256: ']) assert.ok(text.includes(s), `${s}\n---\n${text}`);
   assert.match(l.uat(), /- gap_id: G-3-1\n(?: {2}.+\n)* {2}status: resolved\n(?: {2}.+\n)* {2}resolved_by: controller\n/);
@@ -253,7 +253,7 @@ test('attest: the attested text must still hold at main\'s head; a commit whose 
   l.p.commitMain('docs: notes');
   const ok = await l.attest('1', '--commit', z, '--file', REQS, '--grep', ADDED, '--grep-absent', GONE);
   assert.equal(ok.code, 0, ok.all);
-  const ev = /evidence:\n {2}- (\S+) sha256:/.exec(l.uat())[1];
+  const ev = /evidence:\n {2}- (\S+) \(sha256 /.exec(l.uat())[1];
   const text = fs.readFileSync(path.join(l.p.root, ...ev.split('/')), 'utf8');
   const head = l.p.inMain('rev-parse', 'HEAD');
   assert.ok(text.includes(`main: main at ${head}`), text);
@@ -278,7 +278,7 @@ test('attest: the before side is the copy the lane last took in from main (its f
   assert.equal(l.uat(), untouched);
   const ok = await l.attest('1', '--commit', fix, '--file', REQS, '--grep', ADDED, '--grep-absent', GONE);
   assert.equal(ok.code, 0, ok.all);
-  const ev = /evidence:\n {2}- (\S+) sha256:/.exec(l.uat())[1];
+  const ev = /evidence:\n {2}- (\S+) \(sha256 /.exec(l.uat())[1];
   assert.ok(fs.readFileSync(path.join(l.p.root, ...ev.split('/')), 'utf8').includes(`base: ${m1} (the commit of main the lane last took in, turbo-run integrate)`));
 });
 

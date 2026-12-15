@@ -147,6 +147,11 @@ test('v0.4.0: /turbo-autonomous away asks everything answerable ahead, then turn
   const sec = s.slice(away, s.indexOf('## If the arguments are `status`'));
   for (const n of ['turbo-run.mjs" away --json', '**Answer the open questions** from its point 2', 'turbo-run.mjs" away --set', 'owner.auto_answer_minutes']) assert.ok(sec.includes(n), n);
   assert.ok(sec.indexOf('away --json') < sec.indexOf('Answer the open questions') && sec.indexOf('Answer the open questions') < sec.indexOf('away --set'), 'gather, ask, then leave');
+  // journal 2026-12-15 01:10Z: the owner questions known ahead (no cards) are read from the text form and asked in the
+  // same batch, before away --set
+  const known = sec.indexOf('turbo-run.mjs" away` (without `--json`)');
+  assert.ok(sec.indexOf('Answer the open questions') < known && known < sec.indexOf('away --set'), 'after the cards, before leaving');
+  for (const n of ['owner questions ahead: …', 'вопросы владельцу наперёд: …', 'Owner checkpoints', "**Owner's answer", 'in the same batch']) assert.ok(sec.includes(n), n);
   assert.ok(s.slice(first, away).includes('turbo-run.mjs" back`'));
   const phase = fs.readFileSync('skills/turbo-phase/SKILL.md', 'utf8');
   assert.ok(phase.includes('`owner-correction` messages'), 'the lane reads an undo of an automatic answer');

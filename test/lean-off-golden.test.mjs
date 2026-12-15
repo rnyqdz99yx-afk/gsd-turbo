@@ -69,7 +69,22 @@ const SINCE_STAGE5 = {
     'Add `--auto-ok` only when every option can be undone later, none touches money, accounts or logins, a deploy or production, deleting data, a signature, passwords or a live check, and the question is not a product decision (step **discuss** says what one is):',
     'Add `--auto-ok` only when every option can be undone later and none touches money, accounts or logins, a deploy or production, deleting data, a signature, passwords or a live check:',
   ], [WINDOW_LINE, '']],
-  'turbo-prep': [[WINDOW_LINE, '']],
+  'turbo-prep': [[WINDOW_LINE, ''], [
+    // v0.11.20 (journal 2026-12-14 13:10Z): a stop for the owner ends owner-needed with its questions kept, never failed
+    '4. Every **stop for the owner** of those sections (a product decision discuss may not settle, a question no option qualifies for) goes to **Stop for the owner** below; every **fail**, and every other way into their **Stopping early**, goes to **Stop**.',
+    '4. Every **stop for the owner** and every **fail** of those sections, and every way into their **Stopping early**, goes to **Stop** below instead.',
+  ], [
+    `## Stop for the owner
+
+A decision only the owner takes is no failure. The phase's own lane asks the owner when it runs discuss, and turbo shows your questions to the owner's session now, so they can be answered ahead; turbo does not prepare this phase again.
+
+1. Wait until every subagent you started has finished and its result has arrived. List every decision of the phase that needs the owner, not only the first one you met.
+2. With the Write tool, write the file \`owner-questions.md\` into your temporary directory (the lane rules name it; when you run by hand, the system's temporary directory): plain text, one block per question, each with the decision it settles (its D-NN when the discussion numbered it), what the requirements, the design and the code already say about it, and its options as you found them, the one you recommend first and marked so.
+3. Run \`turbo-run gates docs-restore N\`, then \`turbo-run lane-status N owner-needed --job prep --reason "<one line: the decisions that need the owner>" --questions <the full path of that file>\`, and end your turn. Exit 1 with \`refused: …\`: correct what it names and run it once more; refused again → **Stop** with its line.
+
+`,
+    '',
+  ]],
 };
 // The same for the lane prompts (rule 7, the temporary-files rule), [now, stage-5's].
 const PROMPT_SINCE_STAGE5 = [[

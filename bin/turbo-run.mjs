@@ -14,7 +14,7 @@ import { ADOPT_USAGE, closedLineFor, runAdoptCommand } from '../lib/cli-adopt.mj
 import { readJson, writeJsonAtomic, ensureDir } from '../lib/fsx.mjs';
 import { createGit, refusalLine, standingRefusals } from '../lib/push.mjs';
 import { createGh } from '../lib/ci.mjs';
-import { readLaneStatus, writeLaneStatus, isAgentAlive, LANE_STATUSES } from '../lib/run-status.mjs';
+import { readLaneStatus, writeLaneStatus, isAgentAlive, LANE_STATUSES, ownerNeededPreps } from '../lib/run-status.mjs';
 import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv } from '../lib/claude.mjs';
 import { loadPhases, normalizePhaseId, readVersion, versionClass } from '../lib/gsd.mjs';
 import { NOT_READ_AT_START, SESSION_START_HEAD, briefText, capPage, phasesKey, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
@@ -49,7 +49,7 @@ import { findStrays, strayWatch } from '../lib/strays.mjs';
 import { IntegrateRefused, droppedLine, readyRecord } from '../lib/integrate.mjs';
 import { readParked, startParkedWarning } from '../lib/park.mjs';
 import { ANNOTATE_USAGE, JOB_USAGE, jobLaneStatus, runAnnotateCommand } from '../lib/cli-jobs.mjs';
-import { runAwayCommand } from '../lib/away.mjs';
+import { KNOWN_PREFIXES, knownAhead, knownLine, runAwayCommand } from '../lib/away.mjs';
 import { autoAnswers, readAway } from '../lib/away-state.mjs';
 import { USAGE as AUTOSTART_USAGE, beatBeforeBoot, clearOwnerStop, logonSkip, readOwnerStop, runAutostart, writeOwnerStop } from '../lib/autostart.mjs';
 import { WORKTREES_USAGE, runWorktreesCommand } from '../lib/worktrees.mjs';
@@ -525,6 +525,16 @@ function printParked(root, config, sup) {
   for (const [phase, mark] of Object.entries(parked).sort(([a], [b]) => comparePhase(a, b))) {
     if (mergeState(root, phase)?.completed) continue;
     out(`parked: phase ${phase}${mark.at ? ` since ${mark.at}` : ''}: turbo never starts it while it is parked, and the phases after it do not wait for it (take it back: turbo-run park ${phase} --undo)`);
+  }
+}
+
+// Journal 2026-12-14 13:10Z: a prep that stopped for the owner is no failure and its lane is gone once its slot is
+// released: its outcome owner-needed, its reason and its questions file, in the owner's language (lib/away.mjs
+// knownLine); a phase whose merge closed it is left out.
+function printOwnerNeeded(root, config) {
+  for (const p of ownerNeededPreps(root)) {
+    if (mergeState(root, p.phase)?.completed) continue;
+    out(knownLine({ ...p, kind: 'prep' }, config.lang));
   }
 }
 
@@ -1445,6 +1455,7 @@ async function main() {
       for (const q of openQuestions(root).filter((x) => x.stopped)) out(`${said[0]} ${q.phase} — ${String(q.question).replace(/\s+/g, ' ')} (${said[1]}: /turbo-autonomous answer)`);
       printAttended(attended);
       printParked(root, config, sup);
+      printOwnerNeeded(root, config);
       printAway(root, config);
       printLeftovers(leftovers);
       // v0.8: turbo's own failures that wait for the owner's yes (lib/report.mjs)
@@ -1608,9 +1619,12 @@ async function main() {
         milestone,
         phases,
         phasesError,
-        status: String(st.stdout ?? '').split(/\r?\n/).filter((l) => l.trim()),
+        // journal 2026-12-15 01:10Z: the owner questions known ahead are named once, in their own block (known): the
+        // status lines of the preps that stopped for the owner, in either language, are left out here
+        status: String(st.stdout ?? '').split(/\r?\n/).filter((l) => l.trim() && !Object.values(KNOWN_PREFIXES).some((k) => l.startsWith(k))),
         lanes,
         questions: openQuestions(root).map((q) => ({ id: q.id, phase: q.phase, question: q.question })),
+        known: knownAhead({ root, phases, sup }).map((k) => knownLine(k, 'en')),
         // the rulings on the read of #43: each refused push that stands, in the brief's words (English)
         refusals: standingRefusals(root).map((r) => ({ phase: r.phase, line: refusalLine(r) })),
         ownerRequests: ownerRequestFiles(root),
@@ -1673,8 +1687,9 @@ async function main() {
     }
     case 'lane-status': {
       if (!root) die('no .planning directory found');
-      // spec §6 (L3): the prep and annotate jobs' own statuses
-      if (args.includes('--job') || pos[0] === 'annotate') return jobLaneStatus(args, { root, out, err: (l) => process.stderr.write(`${l}
+      // spec §6 (L3): the prep and annotate jobs' own statuses; owner-needed is a prep's only (journal 2026-12-14
+      // 13:10Z): without --job prep it gets the job usage, never a phase record without its questions
+      if (args.includes('--job') || pos[0] === 'annotate' || pos[1] === 'owner-needed') return jobLaneStatus(args, { root, out, err: (l) => process.stderr.write(`${l}
 `) });
       const [phase, status] = pos;
       if (!phase || !PHASE_ID.test(phase) || !LANE_STATUSES.includes(status)) die(LANE_STATUS_USAGE);

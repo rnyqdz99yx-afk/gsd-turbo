@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { A, P, annotated, freshLanes, lanesHarness } from './helpers/lanes.mjs';
 import { resumableLanes, sweepLeftoverTmp, tick } from '../lib/supervisor.mjs';
-import { readJobStatus, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
+import { ownerQuestionsFile, readJobStatus, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { acquireGate, heldGates } from '../lib/gate-locks.mjs';
 import { inboxWakePrompt } from '../lib/wake.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
@@ -139,6 +141,31 @@ test('prep and annotate jobs take the slots the phases leave, at most max_prep; 
   assert.deepEqual(Object.keys(s.lanes), ['1']);
   assert.equal(s.jobsFailed['prep-3'].why, 'it touched src/x.ts');
   assert.deepEqual(h.notes, [], 'jobs never notify the owner on their own end');
+});
+
+// Journal 2026-12-14 13:10Z: three preps stopped at discuss on purpose (product decisions only the owner takes) and the
+// log said `lane prep-NN failed (failed); slot N released, the job is not queued again`, the line of a crash.
+test('a prep that recorded owner-needed: once its turn ended, its slot is released (failed for L0: #40 keeps its branch aside), no jobsFailed, its record kept, its own log line, no notification', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2', ['1'])], jobs: (options, hh) => hh.jobList });
+  h.jobList = [{ kind: 'prep', phase: '2' }];
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1', 'prep-2']);
+  const slot = s.lanes['prep-2'].slot;
+  h.jobList = [];
+  fs.mkdirSync(path.dirname(ownerQuestionsFile(h.root, '2')), { recursive: true });
+  fs.writeFileSync(ownerQuestionsFile(h.root, '2'), 'D-04: who sees the notes?\n');
+  h.advance(1);
+  writeJobStatus(h.root, { kind: 'prep', phase: '2' }, 'owner-needed', { reason: 'D-04  needs\nthe owner', at: h.at() });
+  s = await tick(s, h.ctx);
+  assert.ok(s.lanes['prep-2'], 'its session still works: its last words may be on their way');
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1']);
+  assert.deepEqual([s.jobsFailed, h.released, h.notes], [undefined, [[slot, 'failed']], []]);
+  assert.equal(readJobStatus(h.root, { kind: 'prep', phase: '2' }).status, 'owner-needed', 'not rewritten as failed');
+  assert.ok(h.logs.includes(`lane prep-2 stopped for the owner (owner-needed: D-04 needs the owner); questions: .planning/turbo/run/p2-owner-questions.md; slot ${slot} released; its prep is not launched again: the phase's own lane asks the owner`), h.logs.join('\n'));
+  assert.ok(!h.logs.some((l) => /prep-2 failed/.test(l)), h.logs.join('\n'));
 });
 
 // #8 (live 2026-12-02): the prep lane hit the weekly limit at the same minute as a build lane; the supervisor logged it

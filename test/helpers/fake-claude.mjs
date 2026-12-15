@@ -15,7 +15,9 @@ import { SESSION, usage } from './transcripts.mjs';
 //   transcriptKey (the project directory's name instead of projectKey(cwd)), transcriptLateMs (the transcript's first
 //   line written that long after init instead of before it), act (Stage 6 B4: the absolute path of a CommonJS module
 //   called with { argv, stdin, cwd, env, resume }: its begin() before any output names the session, the module itself
-//   after init does the work; its { result, isError, exitCode } win).
+//   after init does the work; its { result, isError, exitCode } win), background ({ command, taskId, notifyMs }, #47:
+//   after init a Bash call run in the background in the transcript, silence, its completion notification after
+//   notifyMs and then the result; no notifyMs: silent and alive).
 export const FAKE_MESSAGES = [
   ['msg_1', { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 1 }],
   ['msg_1', { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 5 }],
@@ -88,6 +90,19 @@ process.stdin.on('end', () => {
     if (!B.noResult) out({ type: 'result', subtype: B.isError ? 'error_during_execution' : 'success', is_error: Boolean(B.isError), result: B.result, session_id: id, usage: B.resultUsage });
     process.exitCode = B.exitCode;
   };
+  if (B.background) {
+    // #47: a Bash call run in the background, as the transcript records it; then silence, and its notification after
+    // notifyMs (then the result) or never
+    const bg = B.background;
+    const line = (e) => fs.appendFileSync(tfile, JSON.stringify({ isSidechain: false, timestamp: new Date().toISOString(), sessionId: id, ...e }) + '\\n');
+    line({ type: 'assistant', message: { id: 'msg_bg', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_bg', name: 'Bash', input: { command: bg.command, run_in_background: true } }] } });
+    line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_bg', content: 'Command running in background with ID: ' + bg.taskId }] }, toolUseResult: { stdout: '', stderr: '', backgroundTaskId: bg.taskId } });
+    if (!bg.notifyMs) return void setInterval(() => {}, 1000);
+    return void setTimeout(() => {
+      line({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification' }, prompt: '<task-notification>\\n<task-id>' + bg.taskId + '</task-id>\\n<status>completed</status>\\n</task-notification>' } });
+      finish();
+    }, bg.notifyMs);
+  }
   if (B.hang) return void setInterval(() => {}, 1000);
   if (B.chatter) return void setInterval(() => out({ type: 'assistant', session_id: id, message: { id: 'msg_chatter', usage: B.messages[0][1] } }), 100);
   if (B.transcriptTicks) {
@@ -105,7 +120,7 @@ process.stdin.on('end', () => {
 });
 `;
 
-const DEFAULTS = { sessionId: SESSION, result: 'done', isError: false, exitCode: 0, resultUsage: usage(20, 200, 2000), messages: FAKE_MESSAGES, noResult: false, hang: false, chatter: false, transcriptTicks: 0, tickMs: 100, tickSubagent: false, grandchild: null, resumeNewId: false, transcriptKey: null, transcriptLateMs: 0, act: null };
+const DEFAULTS = { sessionId: SESSION, result: 'done', isError: false, exitCode: 0, resultUsage: usage(20, 200, 2000), messages: FAKE_MESSAGES, noResult: false, hang: false, chatter: false, transcriptTicks: 0, tickMs: 100, tickSubagent: false, grandchild: null, resumeNewId: false, transcriptKey: null, transcriptLateMs: 0, act: null, background: null };
 
 export function fakeClaude(dir, behavior = {}) {
   const script = path.join(dir, 'fake-claude.cjs');

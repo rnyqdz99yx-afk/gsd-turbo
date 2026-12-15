@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { AGENT, AGENT2, DEFAULT_META, FORK, SESSION, entry, jsonl, notification, projectDirFor, setMtime, usage, writeAgent, writeJob, writeSession } from './helpers/transcripts.mjs';
-import { TAIL_MAX, actionOf, agentIndex, agentSnapshot, agentState, contextTokens, cwdInside, findAgentTranscript, findTranscript, harnessNotificationText, headEntry, jobState, laneAgents, laneTranscript, launchedAgentId, normalCwd, ownSessionId, parseNotifications, planOf, projectDirs, projectKey, scanLaneTranscript, sessionById, sessionTranscripts, tailEntries } from '../lib/transcripts.mjs';
+import { TAIL_MAX, actionOf, agentIndex, agentSnapshot, agentState, contextTokens, cwdInside, findAgentTranscript, findTranscript, harnessNotificationText, headEntry, jobState, laneAgents, laneTranscript, launchedAgentId, normalCwd, ownSessionId, parseNotifications, planOf, projectDirs, projectKey, scanBackground, scanLaneTranscript, sessionById, sessionTranscripts, tailEntries } from '../lib/transcripts.mjs';
 
 const T0 = '2026-01-01T10:00:00.000Z';
 
@@ -660,4 +660,53 @@ test('an agent found in another session reads its newest notification from that 
   fs.appendFileSync(laneFile, jsonl([entry.note(AGENT, 'stopped', at('10:40'))]));
   fs.writeFileSync(forkFile, jsonl([entry.note(AGENT, 'completed', at('10:30'))]));
   assert.equal(laneAgents({ dirs: [dir], main: { file: laneFile, sessionId: SESSION }, root, now: NOW, stallMs: STALL }).agents.find((a) => a.agentId === AGENT).state, 'stopped');
+});
+
+// #47: the background commands of a headless session that have not ended (lib/headless.mjs holds off its stall on them)
+const bash = (toolUseId, command, ts, input = {}) => entry.assistant({ ts, id: `msg_${toolUseId}`, tool: { id: toolUseId, name: 'Bash', input: { command, ...input } } });
+const bgStarted = (toolUseId, taskId, ts) => ({ ...entry.toolResult(toolUseId, `Command running in background with ID: ${taskId}`, ts), toolUseResult: { stdout: '', stderr: '', backgroundTaskId: taskId } });
+
+test('scanBackground: a command run in the background or moved there at its timeout is pending until its final notification or a stop', () => {
+  const { dir } = setup();
+  const progress = entry.attachedNote('b0000000e', 'completed', at('10:09'));
+  progress.attachment = { ...progress.attachment, prompt: '<task-notification>\n<task-id>b0000000a</task-id>\n<summary>printed a line</summary>\n<event>output</event>\n</task-notification>' };
+  const file = writeSession(dir, SESSION, [
+    bash('toolu_a', 'npx playwright install chromium', at('10:00'), { run_in_background: true }),
+    bgStarted('toolu_a', 'b0000000a', at('10:00')),
+    bash('toolu_b', 'npm run build', at('10:01'), { timeout: 120000 }),
+    bgStarted('toolu_b', 'b0000000b', at('10:03')),
+    bash('toolu_c', 'node server.js', at('10:04'), { run_in_background: true }),
+    bgStarted('toolu_c', 'b0000000c', at('10:04')),
+    bash('toolu_d', 'sleep 5', at('10:05'), { run_in_background: true }),
+    bgStarted('toolu_d', 'b0000000d', at('10:05')),
+    // a subagent's own command, and a tool result that only quotes a launch: neither counts
+    { ...bgStarted('toolu_s', 'b0000000s', at('10:06')), isSidechain: true },
+    entry.toolResult('toolu_g', '"backgroundTaskId":"b0000000g"', at('10:07')),
+    progress,
+    entry.assistant({ ts: at('10:10'), tool: { id: 'toolu_stop', name: 'TaskStop', input: { task_id: 'b0000000c' } } }),
+    entry.queued('b0000000d', 'completed', at('10:11')),
+  ]);
+  const s = scanBackground(file);
+  assert.deepEqual(s.pending, [{ taskId: 'b0000000a', command: 'npx playwright install chromium' }, { taskId: 'b0000000b', command: 'npm run build' }]);
+  // appended later: read from where the last call stopped; a line without its newline waits
+  const done = jsonl([entry.note('b0000000a', 'completed', at('10:20')), entry.attachedNote('b0000000b', 'killed', at('10:21'))]);
+  fs.appendFileSync(file, done.slice(0, -1));
+  const s2 = scanBackground(file, s);
+  assert.deepEqual(s2.pending.map((p) => p.taskId), ['b0000000b']);
+  fs.appendFileSync(file, '\n');
+  assert.deepEqual(scanBackground(file, s2).pending, []);
+});
+
+test('scanBackground reads a resumed session from where its run began: an earlier run\'s command without a notice is not pending', () => {
+  const { dir } = setup();
+  const file = writeSession(dir, SESSION, [bash('toolu_a', 'npx playwright install', at('10:00'), { run_in_background: true }), bgStarted('toolu_a', 'b0000000a', at('10:00'))]);
+  const from = fs.statSync(file).size;
+  assert.equal(scanBackground(file).pending.length, 1);
+  assert.deepEqual(scanBackground(file, null, { from }).pending, []);
+  fs.appendFileSync(file, jsonl([entry.user('Вариант 1', at('11:00')), bash('toolu_b', 'pip download x', at('11:01'), { run_in_background: true }), bgStarted('toolu_b', 'b0000000b', at('11:01'))]));
+  assert.deepEqual(scanBackground(file, null, { from }).pending, [{ taskId: 'b0000000b', command: 'pip download x' }]);
+  // a file that shrank (replaced) is read again from `from`
+  const prev = scanBackground(file, null, { from });
+  fs.writeFileSync(file, '');
+  assert.deepEqual(scanBackground(file, prev, { from: 0 }).pending, []);
 });

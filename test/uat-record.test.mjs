@@ -54,7 +54,9 @@ test('applyUatResults writes turbo records GSD can read', () => {
   assert.equal(tests.length, 6);
   assert.deepEqual([t[1].result, t[1].fields.source, t[1].fields.class, t[1].fields.head], ['pass', 'turbo-uat', 'A', HEAD]);
   assert.equal(t[1].fields.checks, 'reload /settings; read the field');
-  assert.ok(out.includes(`evidence:\n  - .planning/turbo/run/evidence/p3/t1.png sha256:${'ab'.repeat(32)}`));
+  assert.ok(out.includes(`evidence:\n  - .planning/turbo/run/evidence/p3/t1.png (sha256 ${'ab'.repeat(32)})`));
+  // never `sha256:<hex>` after the file name: gitleaks' generic-api-key reads `<key-like word> … :<long value>`
+  assert.doesNotMatch(out, /sha256:/);
   assert.deepEqual([t[2].result, t[2].fields.class], ['pending', 'D']);
   assert.equal(t[6].name, 'Page shows the code and an SMS arrives on the phone (live part, split from test 3)');
   assert.deepEqual(gsdView(out).map((x) => [x.n, x.result]), [[1, 'pass'], [2, 'pending'], [3, 'pass'], [4, 'issue'], [5, 'pass'], [6, 'skipped']]);
@@ -498,7 +500,7 @@ test('recordUat writes a clean record and refuses one that would leak the one-ti
   const good = [{ test: 1, result: 'pass', class: 'A', harness: 'playwright-script', evidence: ['.planning/turbo/run/evidence/p3/t1.png'] }];
   const r = record(good)();
   assert.equal(r.counts.passed, 2);
-  assert.match(fs.readFileSync(path.join(dir, '03-UAT.md'), 'utf8'), /t1\.png sha256:[0-9a-f]{64}/);
+  assert.match(fs.readFileSync(path.join(dir, '03-UAT.md'), 'utf8'), /t1\.png \(sha256 [0-9a-f]{64}\)/);
   assert.deepEqual(fs.readdirSync(dir), ['03-UAT.md'], 'the atomic write leaves no temp file');
 });
 

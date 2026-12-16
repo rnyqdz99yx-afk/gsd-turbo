@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { BUILD_STEPS, HALT_KINDS, BuildFailed, LIMIT_RESUME_TEXT, adoptRound, distinctTests, envSign, haltQuestion, logTail, openBuild, ownerAsk, runStep, setStep, stepSession, takeAnswer } from '../lib/build.mjs';
+import { BUILD_STEPS, HALT_KINDS, BuildFailed, LIMIT_RESUME_TEXT, adoptRound, distinctTests, envSign, haltQuestion, logTail, openBuild, ownerAsk, runStep, setStep, stepSession, stoppedWhy, takeAnswer } from '../lib/build.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
 import { loadBuildState, reconcileBuildState, saveBuildState } from '../lib/build-queue.mjs';
 import { runDir } from '../lib/paths.mjs';
@@ -369,6 +369,21 @@ test('the slice card: the slice, its reason, its Blocked lines and its own numbe
   assert.equal(h.context, 'Its builder needs files that are not in its list; a retry with the same list ends the same way. What was done is kept aside and is not lost.');
   assert.deepEqual(h.details, ['slice 05-02', 'reason: the builder wrote status: blocked', 'Blocked: needs `backend/test/fixtures/x.json` because the fixture lists the deleted file', 'kept work: turbo-salvage/05-02-20261111T185620Z']);
   assert.equal(haltQuestion('slice', { phase: '5', lang: 'ru', facts: { slice: '05-01', reason: 'the builder timed out', tries: 1 } }).question, 'Фаза 5: одна часть работы не собралась (попыток: 1). Что делать сборке?');
+});
+
+// #47: a stopped builder's reason names what it was waiting for; the card's words come from the reason before it
+test('stoppedWhy: a timed-out or stalled builder with what it waited for; the card reads the reason, not the command', () => {
+  const quoted = 'its Bash call in flight: echo timed out; git worktree add x';
+  assert.equal(stoppedWhy({ stalled: true, waiting: quoted }), `the builder stalled (waiting for ${quoted})`);
+  assert.equal(stoppedWhy({ timedOut: true, waiting: 'a background command still running: npx playwright install (task b1)' }), 'the builder timed out (waiting for a background command still running: npx playwright install (task b1))');
+  assert.equal(stoppedWhy({ stalled: true }), 'the builder stalled');
+  assert.equal(stoppedWhy({ isError: true, exitCode: 1 }), null);
+  const h = haltQuestion('slice', { phase: '5', lang: 'en', facts: { slice: '05-01', reason: stoppedWhy({ stalled: true, waiting: quoted }), tries: 2 } });
+  assert.equal(h.context, 'Its builder stopped answering.');
+  assert.deepEqual(h.details.slice(0, 2), ['slice 05-01', `reason: the builder stalled (waiting for ${quoted})`]);
+  const s = haltQuestion('session', { phase: '5', lang: 'en', facts: { role: 'reviewer', step: 'review', ended: 'stalled', waiting: 'nothing: no tool call in flight and no background command running' } });
+  assert.ok(s.details.includes('waiting for: nothing: no tool call in flight and no background command running'), s.details.join('\n'));
+  assert.match(s.context, /it stopped answering/);
 });
 
 // v0.10.2 item 3: a leftover folder that Windows still held stopped the slice; the card names it in plain words

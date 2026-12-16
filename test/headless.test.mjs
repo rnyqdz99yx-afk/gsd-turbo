@@ -5,8 +5,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { SESSION } from './helpers/transcripts.mjs';
-import { accountStop, buildHeadlessArgs, headlessEnv, sessionSettings, removeSessionSettings, killTree, parseStreamLine, newStreamState, foldEvent, usageOf, messagesOf, transcriptPath, parseOwnerQuestion, OWNER_CONTEXT_MAX, OWNER_OPTIONS_MAX } from '../lib/headless.mjs';
+import { SESSION, entry } from './helpers/transcripts.mjs';
+import { accountStop, waitingOf, buildHeadlessArgs, headlessEnv, sessionSettings, removeSessionSettings, killTree, parseStreamLine, newStreamState, foldEvent, usageOf, messagesOf, transcriptPath, parseOwnerQuestion, OWNER_CONTEXT_MAX, OWNER_OPTIONS_MAX } from '../lib/headless.mjs';
 import { projectKey } from '../lib/transcripts.mjs';
 import { BROWSER_MATCHER, decodeGuardArg, GUARD_MATCHER } from '../lib/lane-guard.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
@@ -254,4 +254,17 @@ test('accountStop: a subscription limit and an expired login are told apart from
   for (const t of ['the builder ended with exit 1', 'The hub has a rate limit of 30 a minute; tests hit the limit at 31.', '']) assert.equal(accountStop([t]), null, t);
   assert.equal(accountStop([]), null);
   assert.equal(accountStop(undefined), null);
+});
+
+// #47: what a session the watch stopped was waiting for
+test('waitingOf: its background commands still running, else its tool call in flight, else nothing', () => {
+  const ts = '2026-12-01T10:00:00.000Z';
+  const pending = [{ taskId: 'b1', command: 'npx playwright install' }, { taskId: 'b2', command: null }, { taskId: 'b3', command: 'x' }];
+  assert.equal(waitingOf({ pending: pending.slice(0, 1) }), 'a background command still running: npx playwright install (task b1)');
+  assert.equal(waitingOf({ pending }), '3 background commands still running: npx playwright install (task b1); a command (task b2); and 1 more');
+  const call = entry.assistant({ ts, id: 'msg_1', tool: { id: 'toolu_1', name: 'Bash', input: { command: 'curl -sS https://example.test/big.zip -o big.zip', timeout: 3600000 } } });
+  assert.equal(waitingOf({ entries: [entry.user('build it', ts), call] }), 'its Bash call in flight: curl -sS https://example.test/big.zip -o big.zip');
+  const answered = { ...entry.toolResult('toolu_1', 'ok', ts) };
+  assert.equal(waitingOf({ entries: [call, answered, entry.assistant({ ts, id: 'msg_2', text: 'Done.' })] }), 'nothing: no tool call in flight and no background command running');
+  assert.equal(waitingOf(), 'nothing: no tool call in flight and no background command running');
 });

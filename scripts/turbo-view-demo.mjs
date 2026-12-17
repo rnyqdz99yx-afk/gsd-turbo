@@ -40,10 +40,12 @@ const TEXT = {
   },
 };
 
-// The view a scripted run shows at its tick-th read (1-based, repeating every 16 reads): plans get done one by one,
-// the second question appears at read 4, CI turns red at 7 (the phase fixes it itself, attempt 1 of 2; green again
-// once the phase is done), the lane stops at the first question at 10 (that question then says the phase waits for
-// it) and is done at 13. From the second round on
+// The view a scripted run shows at its tick-th read (1-based, repeating every 16 reads). Phase 32 runs on the build
+// path, as a fresh install runs an eligible phase (#01122): in the middle of its build step, 6 of its 9 parts merged,
+// two at work and one waiting; at read 4 a part is merged, the waiting one starts and the second question appears;
+// at 7 every part is merged, the phase runs all its tests and CI turns red (the phase fixes it itself, attempt 1 of 2;
+// green again once the phase is done); the lane stops at the first question at 10 (that question then says the phase
+// waits for it) and is done at 13. From the second round on
 // the questions say so (the round in the question, a context line), so a question answered before and back again is
 // never taken for a lost answer.
 export function demoView({ tick, lang = 'en', startedAt, now, answered = {}, lanes = 1 }) {
@@ -54,8 +56,23 @@ export function demoView({ tick, lang = 'en', startedAt, now, answered = {}, lan
   const context = (text) => (round > 1 ? `${t.again}${text ? ` ${text}` : ''}` : text);
   const iso = (ms) => new Date(ms).toISOString();
   const status = s >= 13 ? 'done' : s >= 10 ? 'needs-owner' : 'running';
-  const lastAt = (state) => (state === 'quiet' ? now - 16 * MIN : state === 'completed' ? now - 9 * MIN : now - 20000);
-  const agent = (id, type, plan, task, state, action, fromMs, tokens) => ({ agentId: id, type, description: '', plan, task, model: 'opus', worktreeBranch: null, state, action, startedAt: iso(fromMs), lastAt: iso(lastAt(state)), elapsedMs: lastAt(state) - fromMs, tokens, sessionId: 'demo', transcript: 'demo' });
+  // the build as turbo-run view carries it (lib/view.mjs buildOf): its step, its parts merged, each part at work with
+  // its session's last action, the step's own session, why it no longer runs (over)
+  const step = s >= 13 ? 'close' : s >= 7 ? 'tests' : 'build';
+  const merged = s >= 7 ? 9 : s >= 4 ? 7 : 6;
+  const part = (id, action, fromMs) => ({ id, state: 'running', question: null, action, elapsedMs: now - fromMs, lastAt: iso(now - 20000) });
+  const editing = { tool: 'Edit', detail: 'lib/export.mjs' };
+  const testing = { tool: 'Bash', detail: 'node --test test/export.test.mjs' };
+  const parts = step !== 'build' ? [] : s >= 4
+    ? [part('32-08', testing, startedAt - 2 * MIN), part('32-09', editing, startedAt)]
+    : [part('32-07', editing, startedAt - 6 * MIN), part('32-08', testing, startedAt - 2 * MIN)];
+  const build = {
+    step, round: 0, red: false, redOff: 0, limitAt: null, hold: null, merged, total: 9, waiting: step === 'build' && s < 4 ? 1 : 0,
+    fixRound: step === 'tests' ? 1 : 0, skipped: ['research'], owner: false, slices: parts,
+    // the fixer of the red CI (the tests step's own session) while the phase fixes it
+    session: step === 'tests' && status === 'running' ? { role: 'fixer', action: testing, elapsedMs: now - startedAt + MIN, lastAt: iso(now - 20000) } : null,
+    over: status === 'done' ? 'done' : null,
+  };
   const questions = [
     { id: 'q1', phase: '32', plan: '32-09', task: '3', kind: 'decision', header: 'Deploy', question: ask(t.q1), context: context(t.ctx1), options: [{ label: t.yes, recommended: true }, { label: t.stop }], allowOther: true, state: 'open', rev: 1, stopped: status === 'needs-owner' },
     ...(s >= 4 ? [{ id: 'q2', phase: '32', plan: '32-10', task: '1', kind: 'human-verify', header: 'Check', question: ask(t.q2), context: context(''), options: [{ label: t.accept }, { label: t.show }], allowOther: true, state: 'open', rev: 1 }] : []),
@@ -66,20 +83,19 @@ export function demoView({ tick, lang = 'en', startedAt, now, answered = {}, lan
     supervisor: { running: true, pid: 4242, finished: false, halted: false, failingSince: null, updatedAt: iso(now) },
     range: { from: '32', to: '34' },
     lanes: [{
-      phase: '32', step: status === 'done' ? null : 'execute', done: [], notes: {}, status, reason: status === 'needs-owner' ? 'owner question 32-09-t3' : '', sessionId: 'demo0001', mode: 'full',
-      launchedAt: iso(startedAt - 72 * MIN), elapsedMs: now - startedAt + 72 * MIN, transcript: null, lastAt: iso(now - 20000), quiet: false,
-      agents: status === 'running' ? [
-        agent('a1', 'gsd-executor', '32-07', '2', 'running', { tool: 'Edit', detail: 'lib/export.mjs' }, startedAt - 6 * MIN, 120000 + tick * 1500),
-        agent('a2', 'gsd-executor', '32-08', null, 'running', { tool: 'Bash', detail: 'node --test test/export.test.mjs' }, startedAt - 2 * MIN, 41000 + tick * 900),
-        agent('a3', 'gsd-verifier', null, null, 'quiet', { tool: 'Bash', detail: 'npm test' }, startedAt - 30 * MIN, 88000),
-        agent('a4', 'gsd-executor', '32-06', null, 'completed', { tool: 'Bash', detail: 'git commit' }, startedAt - 40 * MIN, 150000),
-        agent('a5', 'gsd-executor', '32-05', null, 'completed', { tool: 'Bash', detail: 'git commit' }, startedAt - 50 * MIN, 140000),
-      ] : [agent('a4', 'gsd-executor', '32-06', null, 'completed', { tool: 'Bash', detail: 'git commit' }, startedAt - 40 * MIN, 150000)],
+      // a build lane has no session of its own: no transcript, no last activity, no helpers (its parts' sessions are
+      // under build)
+      phase: '32', step: status === 'done' ? null : 'freshness', done: [], notes: {}, status, reason: status === 'needs-owner' ? 'owner question 32-09-t3' : '', sessionId: null, mode: 'full',
+      launchedAt: iso(startedAt - 72 * MIN), elapsedMs: now - startedAt + 72 * MIN, transcript: null, lastAt: null, quiet: false,
+      agents: [],
       push: { outcome: 'pushed', sha: s >= 13 ? 'c3d4e5f' : s >= 7 ? 'b2c3d4e' : 'a1b2c3d', at: iso(now), ci: s >= 7 && s < 13 ? 'red' : 'green' },
-      plans: { done: status === 'done' ? 9 : Math.min(8, 5 + Math.floor((s - 1) / 3)), total: 9 },
+      plans: { done: merged, total: 9 },
       ci: { fixes: s >= 7 ? 1 : 0, rounds: 2 },
+      build,
     }],
     questions,
+    // the scheduler's next phase (supervisor.json next): phase 33 depends on phase 32
+    next: { phase: '33', why: 'deps', waitsFor: ['32'], gate: null },
     commits: ['b2c3d4e', 'a1b2c3d', '9f8e7d6'].map((sha, i) => ({ sha, at: iso(now - [12, 40, 125][i] * MIN), subject: t.commits[i] })),
     attended: [],
     // the zone of the machine the demo runs on, as turbo-run view carries the owner's
@@ -197,12 +213,12 @@ export function instructions({ dir, project, mod, lang = 'en', lanes = 1, self =
     `  PowerShell:       Push-Location "${win(project)}"; try { $env:TURBO_VIEW_BIN = "${win(self)}"; claude --plugin-dir "${win(mod)}" } finally { Remove-Item Env:TURBO_VIEW_BIN; Pop-Location }`,
     'Accept the trust prompt for the demo folder. Then check:',
     '  1. Within 3 s the pane opens by itself on the right and reads as below (the times grow every 3 s): the verdict',
-    '     line first (its phase in bold, plans done and time dim, "needs your answer" in amber), what the phase does',
-    '     now, the last activity dim, the helpers at work, the silent one amber with ⚠️, the finished ones as one dim',
-    '     count; the question in a rounded amber card that says it can be answered ahead, bold, its context dim, the',
-    '     recommended option ★ in the accent colour, Other… on its own row; then what comes next and when you are',
-    '     needed (green when nothing is), the phase steps (done dim with a green ✓, the current one bold, the rest dim),',
-    '     the latest changes counted by kind with the age of the last, and the supervisor, dim:',
+    '     line first (its phase in bold, its build step, its time dim, "needs your answer" in amber), the parts as a',
+    '     bar with the count and what they do, each part at work with what its session does and for how long; the',
+    '     question in a rounded amber card that says it can be answered ahead, bold, its context dim, the recommended',
+    '     option ★ in the accent colour, Other… on its own row; then what comes next (the build steps ahead, to phase',
+    '     33) and when you are needed (green when nothing is), the phase steps (done dim with a green ✓, the current one',
+    '     bold, the rest dim), the latest changes counted by kind with the age of the last, and the supervisor, dim:',
     ...(lanes === 3 ? ['     With three lanes the verdict comes first, then one line for the run (lanes, questions, the next phase and', '     why it waits), then a block per lane: lane 1, where the question is, open; lanes 2 and 3, calm, one line each:'] : []),
     ...pane,
     `  2. The band above the prompt reads "${bandLine(first)}", in amber.`,

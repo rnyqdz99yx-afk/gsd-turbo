@@ -521,6 +521,20 @@ test('daemon replaces a dead lock, runs to the end, then clears its pid and lock
   assert.ok(p.claudeCalls().some((a) => a[0] === 'agents'));
 });
 
+// #01123 (seen live 2026-12-17): a hard restart left daemon.lock, written 90 s before it, at its size and all zero bytes
+test('a daemon.lock a hard restart left all zero bytes is a stale lock: the daemon replaces it and runs', async () => {
+  const p = fakeProject();
+  fs.mkdirSync(path.dirname(lockOf(p.root)), { recursive: true });
+  fs.writeFileSync(lockOf(p.root), Buffer.alloc(52));
+  const before = new Date(Date.now() - 2 * 60000);
+  fs.utimesSync(lockOf(p.root), before, before);
+  const r = await runAsync(['daemon'], p.root, p.env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /already running/);
+  assert.equal(readSup(p.root).finished, true);
+  assert.equal(fs.existsSync(lockOf(p.root)), false);
+});
+
 test('daemon.lock alone decides the lease: a foreign lock or {pid: null} ends it, a foreign supervisor.json or read errors do not', async (t) => {
   const mk = () => fakeProject({ phases: [{ number: '4', name: 'four', phase_complete: false }], config: { notify: { desktop: false, telegram: false }, poll_seconds: 5, lean: { enabled: false } } });
   const [a, b, c, d, e] = [mk(), mk(), mk(), mk(), mk()];

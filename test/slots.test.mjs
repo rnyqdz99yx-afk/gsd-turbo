@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { gitIn, mainProject, slotFixture } from './helpers/slots.mjs';
 import { controlRoot, dirKey, localRemotePath } from '../lib/paths.mjs';
-import { SlotRefused, installBash, listSlots, maskRegExp, readSlotRecord, runInstall, setupSlots, slotPath, slotsDir } from '../lib/slots.mjs';
+import { SlotRefused, installBash, listSlots, maskRegExp, prepareSlot, readSlotRecord, runInstall, setupSlots, slotPath, slotsDir } from '../lib/slots.mjs';
+import { setupLines } from '../lib/lanes-state.mjs';
 import { trustLine, trustState } from '../lib/trust.mjs';
 
 const refused = (fn, code, re) => assert.throws(fn, (e) => e instanceof SlotRefused && e.code === code && (!re || re.test(e.message)), `${code} ${re ?? ''}`);
@@ -128,6 +129,47 @@ test('a directory in a slot\'s place that is not a slot of this project is never
   assert.match(r.slots[0].why, /exists and is not slot 1 of this project/);
   assert.equal(fs.readFileSync(path.join(t.dir, 'lane-1', 'notes.txt'), 'utf8'), 'mine');
   assert.deepEqual(listSlots(p.root, t.config, t.deps).map((s) => [s.k, s.state]), [[1, 'foreign'], [2, 'free']]);
+});
+
+// #01123 (seen live 2026-12-17): a hard restart left three slots' .git/config at their size, all zero bytes (written by
+// the start's refresh 90 s before it), and the next start stopped: «git config in …\lane-1 failed: fatal: bad config
+// line 1 in file .git/config; nothing was started»
+test('setup rebuilds a slot\'s .git/config that is empty or all zero bytes as its clone wrote it, says so and goes on; a config with any other content is never touched', () => {
+  const p = mainProject();
+  p.git('config', '--local', 'core.longpaths', 'true');
+  const t = slotFixture(p.root, { max: 3 });
+  const logs = [];
+  const deps = { ...t.deps, log: (line) => logs.push(line) };
+  setupSlots(p.root, t.config, deps);
+  const slot = (k) => slotPath(p.root, t.config, k);
+  const cfg = (k) => path.join(slot(k), '.git', 'config');
+  const settings = (k) => gitIn(slot(k), 'config', '--local', '--list');
+  const healthy = settings(3);
+  fs.writeFileSync(cfg(1), Buffer.alloc(334));
+  fs.writeFileSync(cfg(2), '');
+  assert.throws(() => gitIn(slot(1), 'status'), /bad config line 1/);
+  assert.equal(listSlots(p.root, t.config, t.deps)[0].state, 'broken');
+  const r = setupSlots(p.root, t.config, deps);
+  assert.deepEqual(r.slots.map((s) => [s.k, s.action, s.repaired ?? null]), [
+    [1, 'kept', 'its git settings (.git/config) were 334 zero bytes, most likely cut short by a hard restart; rebuilt as its clone first wrote them'],
+    [2, 'kept', 'its git settings (.git/config) were empty, most likely cut short by a hard restart; rebuilt as its clone first wrote them'],
+    [3, 'kept', null],
+  ]);
+  for (const k of [1, 2]) assert.equal(settings(k), healthy, `lane-${k}: the clone's settings and the main checkout's again`);
+  assert.equal(dirKey(localRemotePath(gitIn(slot(1), 'config', '--get', 'remote.origin.url'))), dirKey(p.root));
+  assert.deepEqual(listSlots(p.root, t.config, t.deps).map((s) => s.state), ['free', 'free', 'free']);
+  // one plain line each: printed by start and lanes setup, and logged
+  assert.deepEqual(setupLines(r).filter((l) => /git settings/.test(l)), r.slots.slice(0, 2).map((s) => `lane-${s.k}: ${s.repaired}`));
+  assert.deepEqual(logs, r.slots.slice(0, 2).map((s) => `lane-${s.k}: ${s.repaired}`));
+  // nothing of the rebuild is left next to the slots, and the rebuilt slot takes a job
+  assert.deepEqual(fs.readdirSync(t.dir).sort(), ['lane-1', 'lane-2', 'lane-3']);
+  assert.equal(prepareSlot(p.root, 1, { kind: 'phase', phase: '3' }, t.deps).branch, 'turbo/p3');
+  // a config with content git cannot read is not turbo's to rebuild: left as it is, and the setup stops as before
+  const bad = '[core\n\trepositoryformatversion = 0\n';
+  fs.writeFileSync(cfg(3), bad);
+  assert.throws(() => setupSlots(p.root, t.config, deps), /git config in .*lane-3 failed: fatal: bad config line 1/);
+  assert.equal(fs.readFileSync(cfg(3), 'utf8'), bad);
+  assert.equal(logs.length, 2);
 });
 
 test('the install shell on Windows: Git Bash by its absolute path, never WSL\'s launcher ahead of it in PATH; a machine with only the launcher is refused with a clear message (M9, #27)', () => {

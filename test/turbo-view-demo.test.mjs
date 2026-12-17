@@ -24,16 +24,64 @@ test('the demo builds a project with .planning/turbo/ and a test-free copy of th
   assert.ok(text.includes(`node "${DEMO}" check "${project}"`), text);
   assert.ok(text.includes(PROBE), text);
   // the checklist quotes the pane, the band and the toasts as the mod draws them
-  assert.ok(text.includes('\n       Фаза 32 — выполняются планы · 5 из 9 планов готово · 1 ч 12 мин · нужен ваш ответ (1)\n         Сейчас: пишет код по 2 планам сразу\n         последнее действие 20 с назад\n'), text);
+  assert.ok(text.includes('\n       Фаза 32 — собираю куски · 1 ч 12 мин · нужен ваш ответ (1)\n         Части    ██████░░░░  6 из 9 · собираются 2 · в очереди 1\n           32-07 · собирается · правит lib/export.mjs · 6 мин\n           32-08 · собирается · запустил тесты · 2 мин\n'), text);
+  assert.ok(text.includes('\n         ревью кода → сверка с целями → проверка защиты → приёмка → все тесты → слияние и закрытие → фаза 33\n'), text);
   assert.ok(text.includes('\n       Последние изменения в этой папке (не в полосах): 1 новая возможность, 1 исправление, 1 правка документов · последнее 12 мин назад\n'), text);
   assert.ok(text.includes('"откройте панель: /turbo-view"'), text);
   assert.ok(text.includes('       │   [1. Да, по гейту ★]  [2. Стоп]\n       │   [Свой ответ…]\n'), text);
   assert.ok(text.includes('[Свой ответ…] on it'), text);
-  assert.ok(text.includes('"turbo · фаза 32: выполняются планы 5/9 · ❓ 1 вопрос ждёт вас · CI ✓"'), text);
+  assert.ok(text.includes('"turbo · фаза 32: собираю куски 6/9 · ❓ 1 вопрос ждёт вас · CI ✓"'), text);
   assert.ok(text.includes('read 7: "CI красный: фаза 32 — чинит сама (попытка 1 из 2)"'), text);
   assert.ok(text.includes('read 4: "Новый вопрос (фаза 32): «Страница экспорта выглядит верно?»"') && text.includes('read 10: "Фаза 32 остановилась — нужен ваш ответ"'), text);
   assert.ok(text.includes('"Ответ принят: «Стоп» · <local time HH:MM>"') && text.includes('"Демо, круг 2: Деплой фазы 32 после зелёного CI?"'), text);
   assert.doesNotMatch(text, / +\n/, 'no trailing blanks');
+});
+
+// #01122: a fresh install runs eligible phases on the build path (config build.enabled), so the demo's phase is a
+// build phase in the middle of its build step: parts merged, two at work, one waiting, a question to answer ahead
+test("the demo's phase is a build phase in the middle of its build step, drawn as the pane draws one build lane", () => {
+  const v = demoView({ tick: 1, lang: 'en', startedAt: 0, now: 0 });
+  const b = v.lanes[0].build;
+  assert.deepEqual([b.step, b.merged, b.total, b.waiting, b.slices.filter((s) => s.state === 'running').length, b.over], ['build', 6, 9, 1, 2, null]);
+  assert.deepEqual([v.lanes[0].agents, v.lanes[0].sessionId], [[], null], 'a build lane has no session of its own');
+  assert.equal(v.questions.length, 1);
+  assert.notEqual(v.questions[0].stopped, true, 'the question can be answered ahead');
+  assert.deepEqual(paneLines(render(v)), [
+    'Phase 32 — building slices · 1h 12m · needs your answer (1)',
+    '  Slices   ██████░░░░  6 of 9 · 2 building · 1 waiting',
+    '    32-07 · building · editing lib/export.mjs · 6m',
+    '    32-08 · building · running tests · 2m',
+    '',
+    'Needs your answer (1):',
+    '│ you can answer ahead — the phase is not waiting',
+    '│ Deploy phase 32 after green CI? (plan 32-09, task 3)',
+    '│ Users see the change once it is deployed; Stop keeps the phase waiting.',
+    '│   [1. Yes, by the gate ★]  [2. Stop]',
+    '│   [Your own answer…]',
+    '',
+    'What comes next:',
+    '  code review → goal check → security check → acceptance → all tests → merge and close → phase 33',
+    '  You can answer the question above ahead',
+    '',
+    'Phase steps:',
+    '  ✓ start',
+    '  ✓ discussion',
+    '  ✓ work plan',
+    '  ▶ building slices — now',
+    '  · code review',
+    '  · goal check',
+    '  · security check',
+    '  · acceptance',
+    '  · all tests',
+    '  · merge and close',
+    '',
+    'Latest changes in this folder (not in the lanes): 1 new feature, 1 fix, 1 docs change · latest 12m ago',
+    '',
+    'Supervisor running · phases 32–34',
+  ]);
+  // read 4: a part merged, the waiting one at work
+  const r4 = demoView({ tick: 4, lang: 'en', startedAt: 0, now: 9000 }).lanes[0].build;
+  assert.deepEqual([r4.merged, r4.waiting, r4.slices.map((s) => s.id)], [7, 0, ['32-08', '32-09']]);
 });
 
 test('the Russian demo is Russian: the only Latin in its pane and band is a path, a sha, CI and turbo', () => {
@@ -79,16 +127,19 @@ test('the scripted run, read the way the mod reads it, raises the four toasts in
     prev = v;
   }
   assert.deepEqual(toasts, ['4: New question (phase 32): “Does the export page look right?”', '7: CI red: phase 32 — fixing it itself (attempt 1 of 2)', '10: Phase 32 stopped — needs your answer', '13: Phase 32 done']);
-  assert.equal(bands[0], 'turbo · phase 32: running plans 5/9 · ❓ 1 question waits for you · CI ✓');
-  assert.equal(bands[6], 'turbo · phase 32: running plans 7/9 · ❓ 2 questions wait for you · CI ✗');
+  assert.equal(bands[0], 'turbo · phase 32: building slices 6/9 · ❓ 1 question waits for you · CI ✓');
+  assert.equal(bands[3], 'turbo · phase 32: building slices 7/9 · ❓ 2 questions wait for you · CI ✓');
+  assert.equal(bands[6], 'turbo · phase 32: running all tests 9/9 · ❓ 2 questions wait for you · CI ✗');
   assert.equal(bands[9], 'turbo · phase 32 stopped — waits for your answer · ❓ 2 questions wait for you · CI ✗');
   assert.equal(bands[12], 'turbo · phase 32 done · ❓ 2 questions wait for you · CI ✓');
-  // what the scripted run shows on its way: the fixing CI under the verdict, the question the phase waits for marked
+  // what the scripted run shows on its way: the fixing CI under the line (a build lane has no Now of its own), once,
+  // the step's fixer session, the question the phase waits for marked
   const at = (tick) => paneLines(render(demoView({ tick, startedAt: 0, now: tick * 3000 })));
-  assert.ok(!at(8).includes('  CI red — the phase fixes it itself (attempt 1 of 2), nothing needed from you'), 'said once, by Now');
-  assert.equal(at(8)[1], '  Now: fixing the red CI — attempt 1 of 2');
+  assert.deepEqual(at(8).slice(0, 4), ['Phase 32 — running all tests · fix round 1 · 1h 12m · needs your answer (2)', '  CI red — the phase fixes it itself (attempt 1 of 2), nothing needed from you', '  Slices   ██████████  9 of 9', '  Now      running tests · session running 1m']);
+  assert.equal(at(8).filter((l) => l.includes('CI red')).length, 1);
   assert.equal(at(11).find((l) => l.startsWith('│ ')), '│ The phase waits for this answer');
-  assert.equal(at(14)[0], 'Phase 32 done · 9 of 9 plans done · took 1h 12m · needs your answer (2)');
+  assert.equal(at(14)[0], 'Phase 32 done · 9 of 9 plans done · needs your answer (2)');
+  assert.equal(at(14)[1], '  Build finished: the phase is closed · slices 9 of 9 merged');
 });
 
 test('answers from the pane are recorded once; the answered question leaves the next view; the real script speaks the same (Review Focus 3)', () => {
@@ -149,7 +200,7 @@ test('the three-lane demo (--lanes 3): the verdict, the summary line, the lane w
   const v = demoView({ tick: 1, lang: 'ru', startedAt: 0, now: 0, lanes: 3 });
   assert.deepEqual(v.lanes.map((l) => [l.key, l.job, l.slot]), [['32', 'phase', 1], ['33', 'phase', 2], ['prep-35', 'prep', 3]]);
   const pane = paneLines(render(v));
-  assert.deepEqual(pane.slice(0, 3), ['Прогон — нужен ваш ответ (1)', '3 полосы · 1 вопрос · следующая: фаза 34 ждёт фазу 32 — они меняют одни и те же файлы', 'Фаза 32 · полоса 1 — выполняются планы · 5 из 9 планов готово · 1 ч 12 мин']);
+  assert.deepEqual(pane.slice(0, 3), ['Прогон — нужен ваш ответ (1)', '3 полосы · 1 вопрос · следующая: фаза 34 ждёт фазу 32 — они меняют одни и те же файлы', 'Фаза 32 · полоса 1 — собираю куски · 6 из 9 планов готово · 1 ч 12 мин']);
   assert.ok(pane.includes('Фаза 33 · полоса 2 — проверки качества · 2 из 4 планов готово · 25 мин'), pane.join('\n'));
   assert.ok(pane.includes('Фаза 35 · полоса 3 — готовится заранее: обсуждение · 4 мин'), pane.join('\n'));
   assert.equal(bandLine(v), 'turbo · 3 полосы · ❓ 1 вопрос ждёт вас · CI ✓');

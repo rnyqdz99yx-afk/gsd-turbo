@@ -1051,7 +1051,9 @@ function nextOf(t, view, lane) {
   if (sitting) need('plain', sitting);
   // the view knows no owner-only acceptance items ahead of time: no guess about them here (review r1)
   if (!needs.length) need('ok', t.need.none);
-  return { chain: attended ? null : [...ahead, last ? t.runEnd : t.nextPhase].join(' → '), needs };
+  // #01122 look: a build phase's chain ends with the next phase by its number when the scheduler named it
+  const after = isBuild(lane) && view?.next?.phase != null && String(view.next.phase) !== String(lane.phase) ? t.phaseOnly(cut(view.next.phase, 20)) : t.nextPhase;
+  return { chain: attended ? null : [...ahead, last ? t.runEnd : after].join(' → '), needs };
 }
 
 export const whatNext = (view, lane) => nextOf(textOf(view), view, lane);

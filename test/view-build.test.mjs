@@ -375,6 +375,19 @@ test('#01122 look: several lanes and a build that is over keep the build line as
   assert.ok(formatView(viewOf(p)).split('\n').includes('  Build finished: the phase is built and waits for its merge and close · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you'), formatView(viewOf(p)));
 });
 
+test('#01122 look: the chain of a build phase ends with the next phase the supervisor named, in the text view and the pane alike', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const p = buildLaneProject({ step: 'review', steps: DONE_BEFORE });
+  p.sup = { ...p.sup, range: { from: '5', to: '6' }, next: { phase: '6', why: 'deps', waitsFor: ['5'] } };
+  const v = viewOf(p);
+  for (const [lang, chain] of [['en', '  goal check → security check → acceptance → all tests → merge and close → phase 6'], ['ru', '  сверка с целями → проверка защиты → приёмка → все тесты → слияние и закрытие → фаза 6']]) {
+    const x = { ...v, ui: { ...v.ui, lang } };
+    const lines = formatView(x).split('\n');
+    assert.equal(lines[lines.indexOf(lang === 'ru' ? 'Что дальше:' : 'What comes next:') + 1], chain);
+    assert.equal(formatView(x), pane.paneLines(pane.render(x)).join('\n'), lang);
+  }
+});
+
 test('the band names the build step', async () => {
   const pane = await import('../mod/hooks/view-model.mjs');
   assert.match(pane.bandLine(viewOf(buildLaneProject())), /phase 5: building slices/);

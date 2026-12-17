@@ -895,14 +895,15 @@ function runSection(t, view, v, columns) {
     const why = laneReason(lane.reason);
     const sign = lastSign(lane);
     // a red CI the verdict does not speak of (an answer waits, the phase stopped) is said under it all the same
-    // a red CI the phase fixes itself is said by Now (nowRow); one that needs the owner, here unless the verdict says it
+    // a red CI the phase fixes itself is said by Now (nowRow); one that needs the owner, here unless the verdict says it.
+    // A build lane has no Now (nowOf): the fix it makes itself is said here too, amber
     const fixing = selfFixing(view, lane);
-    const red = lane.push?.ci === 'red' && !fixing && !(first && (v.kind === 'ciRed' || v.kind === 'ciFixing'));
+    const red = lane.push?.ci === 'red' && (!fixing || isBuild(lane)) && !(first && (v.kind === 'ciRed' || v.kind === 'ciFixing'));
     const under = [
       nowRow(t, view, lane),
       // a long command in flight takes the place of the last activity, calm: the lane is busy, not silent
       lane.busy ? text(toned('dim', { wrap: 'truncate-end' }), t.busy(since(t, lane.busy.since, view.at))) : sign ? text(toned(live && lane.quiet ? 'warn' : 'dim', { wrap: 'truncate-end' }), t.life(since(t, sign, view.at) ?? '-')) : null,
-      red ? text(toned('bad', { wrap: 'wrap' }), t.verdict.ciRed(asked)) : null,
+      red ? text(toned(fixing ? 'warn' : 'bad', { wrap: 'wrap' }), fixing ? ciWords(t, fixing) : t.verdict.ciRed(asked)) : null,
       why ? text(toned(STOPPED.has(lane.status) ? 'bad' : 'dim', { wrap: 'wrap' }), `${t.reason}: ${cut(why, 200)}`) : null,
       ...working.map((a) => agentRow(t, a, view.at, live, columns)),
       finished ? text(TONES.dim, t.helpersDone(finished, working.length > 0)) : null,

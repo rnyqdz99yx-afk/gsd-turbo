@@ -261,6 +261,22 @@ test('a later push request for the phase that holds the merge decides after a fa
   assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'released');
 });
 
+// #01123 (seen live 2026-12-17): after a failed push of the merge, the controller's own push request found main's head
+// on the remote already; that record (already, no lastPush: the failed one had none) never released the phase
+test('a later push request of the phase that found the merge on the remote already releases it with CI none; one whose commit lacks the merge still waits', async () => {
+  const { p, m, sha } = await merged({ push: { mode: 'after-phase', ci: 'github' } });
+  const id = mergeState(p.root, '3').pushRequestId;
+  writeJsonAtomic(recordFile(p.root, '3'), { requestId: id, phase: '3', remote: 'origin', at: 'x', outcome: 'failed', branch: 'main', sha, reason: 'network down' });
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'needs-owner');
+  const already = (commit) => writeJsonAtomic(recordFile(p.root, '3'), { requestId: 'controller-retry', phase: '3', remote: 'origin', at: 'y', outcome: 'pushed', branch: 'main', sha: commit, already: true });
+  // a commit from before the merge on the remote: the merge is not pushed yet
+  already(p.inMain('rev-parse', `${sha}~1`));
+  assert.deepEqual(await mergeFollowUp(m.ctx, laneOf(p)), { outcome: 'wait', reason: `the supervisor has not pushed main at ${sha.slice(0, 12)} yet` });
+  already(sha);
+  assert.deepEqual(await mergeFollowUp(m.ctx, laneOf(p)), { outcome: 'released', sha });
+  assert.equal(readLaneStatus(p.root, '3').reason, `merged into main at ${sha.slice(0, 12)}; CI none`);
+});
+
 // review I7: the release's own bookkeeping comes before the slot's release, so a stop in between never leaves a hold
 test('the hold, the step and the lane record are settled before the slot is released', async () => {
   const { p, m } = await merged();

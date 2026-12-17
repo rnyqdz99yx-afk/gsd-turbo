@@ -17,6 +17,7 @@ import { prepareSlot, readSlotRecord, setupSlots, slotPath } from '../lib/slots.
 import { liveSupervisors } from '../lib/update.mjs';
 import { dirKey } from '../lib/paths.mjs';
 import { closeRefused } from '../lib/merge.mjs';
+import { loadConfig } from '../lib/config.mjs';
 
 const CLI = path.resolve('bin/turbo-run.mjs');
 // NOT_LANE: turbo's own tests may run inside a turbo lane; a CLI call is the owner's unless a test says otherwise
@@ -519,6 +520,20 @@ test('daemon replaces a dead lock, runs to the end, then clears its pid and lock
   assert.equal(sup.poll_seconds, 20, 'the daemon records its own poll for the heartbeat window');
   assert.equal(fs.existsSync(lockOf(p.root)), false);
   assert.ok(p.claudeCalls().some((a) => a[0] === 'agents'));
+});
+
+// #01123 (seen live 2026-12-17): a hard restart left daemon.lock, written 90 s before it, at its size and all zero bytes
+test('a daemon.lock a hard restart left all zero bytes is a stale lock: the daemon replaces it and runs', async () => {
+  const p = fakeProject();
+  fs.mkdirSync(path.dirname(lockOf(p.root)), { recursive: true });
+  fs.writeFileSync(lockOf(p.root), Buffer.alloc(52));
+  const before = new Date(Date.now() - 2 * 60000);
+  fs.utimesSync(lockOf(p.root), before, before);
+  const r = await runAsync(['daemon'], p.root, p.env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /already running/);
+  assert.equal(readSup(p.root).finished, true);
+  assert.equal(fs.existsSync(lockOf(p.root)), false);
 });
 
 test('daemon.lock alone decides the lease: a foreign lock or {pid: null} ends it, a foreign supervisor.json or read errors do not', async (t) => {
@@ -1775,6 +1790,21 @@ test('start: no parked warning where parking holds nothing (doctor safe: one lan
   const r = await runAsync(['start', '--only', '45'], p.root, { ...p.env, CLAUDE_CONFIG_DIR: home });
   assert.match(r.stdout, /^warn lanes\.mode slots needs full mode/m, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout, /is parked/);
+});
+
+// #01123 (seen live 2026-12-17): «warn lane-slots lane-1 broken; …» and «slots: git config in …\lane-1 failed: fatal: bad
+// config line 1 in file .git/config; nothing was started» after a hard restart zeroed three slots' configs
+test('start rebuilds a slot\'s .git/config a hard restart left all zero bytes, says so in its output and the supervisor log, and starts', async (t) => {
+  const p = parkedStartProject(t);
+  const config = loadConfig(p.root);
+  setupSlots(p.root, config, { env: ISOLATED, claudeJson: path.join(p.root, 'claude-home', '.claude.json') });
+  fs.writeFileSync(path.join(slotPath(p.root, config, 1), '.git', 'config'), Buffer.alloc(334));
+  const r = await runAsync(['start', '--only', '45'], p.root, p.env);
+  const line = 'lane-1: its git settings (.git/config) were 334 zero bytes, most likely cut short by a hard restart; rebuilt as its clone first wrote them';
+  assert.ok(r.stdout.split(/\r?\n/).includes(line), r.stdout + r.stderr);
+  assert.doesNotMatch(r.stderr, /nothing was started/);
+  assert.match(r.stdout, /^started supervisor pid \d+/m, r.stdout + r.stderr);
+  assert.match(logOf(p.root), new RegExp(`Z slots: ${line.replace(/[.()]/g, '\\$&')}\\n`));
 });
 
 test('v0.11.5: closeRefused reads GSD\'s words from a merge held after it went into main, and nothing else', () => {

@@ -133,6 +133,10 @@ test('describeRecord: one line and exit code per outcome', () => {
     [{ ...pushed({ state: 'red', runs: red }), requestId: 'q', already: true }, 0, 'already pushed: fffffff is on origin/main; nothing to push'],
     [{ outcome: 'diverged', remote: 'origin', branch: 'main' }, 1, 'diverged: origin/main has commits this checkout does not have; nothing was pushed'],
     [{ outcome: 'failed', reason: 'HEAD is detached; turbo pushes a branch only' }, 1, 'failed: HEAD is detached; turbo pushes a branch only'],
+    // #01123: a push the network cut short, which the supervisor tries again: the lane waits; once the owner was told, it
+    // ends the wait
+    [{ outcome: 'failed', reason: 'git push to origin/main failed: fatal: early EOF', retry: { tries: 2, since: 'a', next: '2026-01-01T00:03:00.000Z' } }, 3, 'retrying: git push to origin/main failed: fatal: early EOF; the supervisor tries again at 2026-01-01T00:03:00.000Z'],
+    [{ outcome: 'failed', reason: 'git push to origin/main failed: fatal: early EOF', retry: { tries: 6, since: 'a', next: 'b', told: true } }, 1, 'failed: git push to origin/main failed: fatal: early EOF; the supervisor keeps trying every 15 min, and the owner was told'],
   ];
   for (const [rec, code, line] of cases) assert.deepEqual(describeRecord(rec), { code, line });
 });

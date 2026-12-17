@@ -1013,6 +1013,14 @@ test('whatNext: the steps ahead to the next phase or the end of the run, and whe
   assert.equal(next(build({ step: 'build', skipped: [] }, RU)).chain, 'ревью кода → сверка с целями → проверка защиты → приёмка → все тесты → слияние и закрытие → следующая фаза');
   assert.equal(next(build({ step: 'close' }, { range: { from: '32', to: '32' } })).chain, 'end of the run');
   assert.equal(next(build({ step: 'close' }, { ...RU, range: { from: '32', to: '32' } })).chain, 'конец прогона');
+  // #01122 look: the chain of a build phase ends with the next phase by its number when the view knows it (the
+  // scheduler's next); the older path keeps «next phase»
+  const after = { next: { phase: '33', why: 'deps', waitsFor: ['32'], gate: null } };
+  assert.equal(next(build({}, after)).chain, 'goal check → acceptance → all tests → merge and close → phase 33');
+  assert.equal(next(build({ step: 'close' }, { ...RU, ...after })).chain, 'фаза 33');
+  assert.equal(next(build({ step: 'close' }, { ...after, range: { from: '32', to: '32' } })).chain, 'end of the run', 'the last phase of the run');
+  assert.equal(next(build({ step: 'close' }, { next: { ...after.next, phase: '32' } })).chain, 'next phase', 'never its own number');
+  assert.equal(next(calm(after, { step: 'close' })).chain, 'next phase', 'the older path as before');
 });
 
 test('commitSummary counts the latest commits by kind in plain words, the largest first, and says how long ago the last was; never a subject', () => {

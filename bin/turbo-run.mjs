@@ -752,8 +752,15 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
     if (r.mode !== 'full') out('warn lanes.mode slots needs full mode (doctor: safe): one lane runs in this checkout');
     else {
       let res;
+      // #01123: what the setup repaired (a slot's config a hard restart zeroed) goes into the supervisor log too
+      const log = (line) => {
+        try {
+          ensureDir(logsDir(root));
+          fs.appendFileSync(path.join(logsDir(root), 'supervisor.log'), `${new Date().toISOString()} slots: ${line}\n`);
+        } catch { /* logging is best-effort */ }
+      };
       try {
-        res = setupSlots(root, config);
+        res = setupSlots(root, config, { log });
       } catch (e) {
         die(`slots: ${String(e?.message ?? e).split(/\r?\n/)[0]}; nothing was started`);
       }

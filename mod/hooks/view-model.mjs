@@ -123,6 +123,9 @@ const VIEW_WORDS = {
     fixRound: (k) => `fix round ${k}`,
     // #01122: a build step's session (buildRows' Now row): its age, never read as the time of the action beside it
     sessionRuns: (d) => `session running ${d}`,
+    // #01122 look: one build lane's parts row (buildBlock): its label and the count beside the bar
+    partsHead: 'Slices',
+    partsCount: (m, n) => `${m} of ${n}`,
     helpersDone: (n, more) => `${n} ${more ? 'more ' : ''}${n === 1 ? 'helper' : 'helpers'} finished`,
     askHead: (n) => `Needs your answer (${n}):`,
     // v0.4.0: sleep mode and the answers turbo took itself (lib/auto-answer.mjs)
@@ -241,6 +244,8 @@ const VIEW_WORDS = {
     gapRound: (k) => `круг доработки ${k}`,
     fixRound: (k) => `круг исправлений ${k}`,
     sessionRuns: (d) => `сессия идёт ${d}`,
+    partsHead: 'Части',
+    partsCount: (m, n) => `${m} из ${n}`,
     helpersDone: (n, more) => `${more ? 'ещё ' : ''}${n} ${ruPlural(n, 'помощник закончил', 'помощника закончили', 'помощников закончили')}`,
     askHead: (n) => `Нужен ваш ответ (${n}):`,
     awayOn: 'Режим «ушёл» — безопасные вопросы turbo решает сам; когда вернётесь: turbo-run back',
@@ -683,22 +688,24 @@ function laneTime(t, lane, form) {
 // finished or paused: that first, in its colour, then where it was: `Фаза 32 остановилась — ждёт вашего ответа · шаг:
 // выполнение планов · 5 из 9 планов готово · 1 ч 12 мин`, and the run's verdict only when it says something else.
 // Held by a supervisor that does not run: `Фаза 32 остановлена на шаге: выполнение планов · … · <verdict>`.
-function laneLine(t, view, lane, v, asked) {
+function laneLine(t, view, lane, v, asked, look = false) {
   const form = laneForm(view, lane);
   // an attended lane's time is the stopped session's, not the owner's sitting
   const dur = attendedLane(view, lane) ? null : laneTime(t, lane, form);
   const head = laneHeadText(t, lane);
-  const plans = plansWords(t, lane);
+  // #01122 look: one build lane alone names its rounds with its step, and no plans count (its parts row has it)
+  const plans = look ? null : plansWords(t, lane);
+  const rounds = look ? buildRounds(t, lane.build).map((r) => ` · ${r}`).join('') : '';
   const state = form === 'state' ? laneState(t, view, lane, asked) : null;
   const tail = v && v.kind !== state?.kind ? [' · ', text(toned(v.tone, { bold: true }), v.text)] : null;
   const dimmed = (parts) => (parts.filter(Boolean).length ? text(TONES.dim, ` · ${parts.filter(Boolean).join(' · ')}`) : null);
-  if (form === 'running') return text({ wrap: 'wrap' }, text({ bold: true }, head), ` — ${stepText(t, lane)}`, dimmed([plans, dur]), tail);
+  if (form === 'running') return text({ wrap: 'wrap' }, text({ bold: true }, head), ` — ${stepText(t, lane)}${rounds}`, dimmed([plans, dur]), tail);
   // v0.8.1: a build phase's step is its build's (the build rows word it in full), never /turbo-phase's first step
   const stepOf = () => (isBuild(lane) ? buildWord(t, lane.build.step) : stepNoun(t, lane.step));
-  if (form === 'held') return text({ wrap: 'wrap' }, text({ bold: true }, `${head} ${t.stoppedAt(stepOf())}`), dimmed([plans, dur]), tail);
+  if (form === 'held') return text({ wrap: 'wrap' }, text({ bold: true }, `${head} ${t.stoppedAt(stepOf())}`), rounds || null, dimmed([plans, dur]), tail);
   // an attended lane's step is the stopped lane's: what the sitting does is said under the line (sittingRows)
   const noun = attendedLane(view, lane) || (isBuild(lane) && lane.build.over) ? null : stepOf();
-  const where = [noun && t.atStep(noun), plans, dur && (lane.status === 'done' ? t.took(dur) : dur)];
+  const where = [noun && t.atStep(noun), ...(look ? buildRounds(t, lane.build) : []), plans, dur && (lane.status === 'done' ? t.took(dur) : dur)];
   return text({ wrap: 'wrap' }, text(toned(state.tone, { bold: true }), `${head} ${state.text}`), dimmed(where), tail);
 }
 
@@ -782,13 +789,73 @@ export function buildRows(build, lang) {
     const runs = Number.isFinite(s0.elapsedMs) ? fmtDuration(t, s0.elapsedMs) : null;
     rows.push([`${t.nowHead}: ${s0.fixing === 'review' ? `${t.now.agent['gsd-code-fixer']} · ` : ''}${doingWords(t, s0.action ?? null)}`, runs ? t.sessionRuns(runs) : null].filter(Boolean).join(' · '));
   }
-  for (const s of slices) {
+  return [...rows, ...sliceRows(t, build, over)];
+}
+
+// Each slice at work, waiting for the owner, failed or blocked, with its last action and time; a build that is over
+// shows none at work.
+function sliceRows(t, build, over) {
+  const rows = [];
+  for (const s of list(build.slices)) {
     if (!SLICE_ROWS.has(s?.state) || (over && (s.state === 'dispatched' || s.state === 'running'))) continue;
     const time = Number.isFinite(s.elapsedMs) ? fmtDuration(t, s.elapsedMs) : null;
     // (#34) built: «<id> · built, waits for its merge», why when the phase tests are red, the time since it was built
     if (s.built === true) rows.push(`  ${[cut(s.id, 20), t.sliceBuilt, build.red ? t.sliceBuiltRed : null, time].filter(Boolean).join(' · ')}`);
     else rows.push(`  ${[cut(s.id, 20), t.sliceState[s.state] ?? s.state, s.action ? doingWords(t, s.action) : null, time].filter(Boolean).join(' · ')}`);
   }
+  return rows;
+}
+
+// #01122 look: the rows under the line of a build lane shown alone whose build runs, in place of buildRows. The line
+// names the step and its rounds (buildRounds) and no plans count (the build path's plans are its parts), so the step
+// and the count are said once. Rows { label, body, tone }: the parts as a bar (filled: merged) with the count, then
+// today's words for what they do (building, waiting, yours, red), dim once the build is past its build step with
+// nothing red or waiting; the step's session (Now, as buildRows words it); the usage-limit wait on a row of its own,
+// amber; each slice at work as buildRows lists it. Labels share one column. columns (the pane's width, when known):
+// the count alone where the bar does not fit. null for no build, or one that is over (buildRows says so).
+const BAR_CELLS = 10;
+// filled cells: never full before every part is merged, one for the first. █░: one cell in Windows Terminal and in the
+// classic console's own fonts (Consolas, Lucida Console have them; ▰▱ they lack)
+function partsBar(merged, total) {
+  const k = merged >= total ? BAR_CELLS : Math.min(BAR_CELLS - 1, Math.max(merged > 0 ? 1 : 0, Math.floor((merged / total) * BAR_CELLS)));
+  return `${'█'.repeat(k)}${'░'.repeat(BAR_CELLS - k)}`;
+}
+const buildRounds = (t, build) => [Number.isInteger(build?.round) && build.round > 0 ? t.gapRound(build.round) : null, Number.isInteger(build?.fixRound) && build.fixRound > 0 ? t.fixRound(build.fixRound) : null].filter(Boolean);
+const buildLook = (lane) => isBuild(lane) && !lane.build.over;
+export function buildBlock(build, lang, { columns = null } = {}) {
+  if (!build || typeof build !== 'object' || Array.isArray(build) || build.over) return null;
+  const t = TEXT[lang === 'ru' ? 'ru' : 'en'];
+  const slices = list(build.slices);
+  const count = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+  const built = slices.filter((s) => s?.built === true).length;
+  const building = slices.filter((s) => (s?.state === 'dispatched' || s?.state === 'running') && s.built !== true).length;
+  const yours = slices.filter((s) => s?.state === 'owner').length;
+  const width = Math.max(...[t.partsHead, t.nowHead].map(textWidth)) + 3;
+  const label = (s) => `${s}${' '.repeat(width - textWidth(s))}`;
+  const rows = [];
+  if (build.total > 0) {
+    const doing = [
+      building ? t.slicesBuilding(building) : null,
+      built ? t.slicesBuilt(built) : null,
+      count(build.waiting) ? t.slicesWaiting(build.waiting) : null,
+      yours ? t.slicesYours(yours) : null,
+      build.red ? t.slicesRed : null,
+      !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff) : null,
+    ].filter(Boolean);
+    const merged = count(build.merged);
+    const tally = t.partsCount(merged, build.total);
+    // the rows' indent (2), the label column, the bar, its gap (2), the count
+    const fits = !Number.isFinite(columns) || columns >= 2 + width + BAR_CELLS + 2 + textWidth(tally);
+    const past = BUILD_STEPS.indexOf(build.step) > BUILD_STEPS.indexOf('build');
+    rows.push({ label: label(t.partsHead), body: [fits ? `${partsBar(merged, build.total)}  ${tally}` : tally, ...doing].join(' · '), tone: past && !doing.length ? 'dim' : null });
+  }
+  const s0 = build.session;
+  if (s0 && typeof s0 === 'object') {
+    const runs = Number.isFinite(s0.elapsedMs) ? fmtDuration(t, s0.elapsedMs) : null;
+    rows.push({ label: label(t.nowHead), body: [s0.fixing === 'review' ? t.now.agent['gsd-code-fixer'] : null, doingWords(t, s0.action ?? null), runs ? t.sessionRuns(runs) : null].filter(Boolean).join(' · '), tone: null });
+  }
+  if (typeof build.limitAt === 'string' && build.limitAt) rows.push({ label: '', body: t.slicesLimit(build.limitAt), tone: 'warn' });
+  for (const r of sliceRows(t, build, null)) rows.push({ label: '', body: r, tone: null });
   return rows;
 }
 
@@ -801,7 +868,9 @@ function runSection(t, view, v, columns) {
   if (multi) rows.push(text({ wrap: 'wrap' }, summaryLine(t, view)));
   lanes.forEach((lane, i) => {
     const first = !multi && i === 0;
-    rows.push(laneLine(t, view, lane, first ? v : null, asked));
+    // #01122 look: a build lane alone whose build runs (several lanes, prep, attended, the older path: as before)
+    const look = first && buildLook(lane) && !attendedLane(view, lane);
+    rows.push(laneLine(t, view, lane, first ? v : null, asked, look));
     // #8: a lane session that waits for the account's usage limit to reset, with its time (calm lanes too)
     if (typeof lane.limitAt === 'string' && lane.limitAt) rows.push(box({ paddingLeft: 2 }, [text(toned('warn', { wrap: 'wrap' }), t.slicesLimit(lane.limitAt))]));
     if (lanes.length > 2 && !laneAlert(view, lane)) return;
@@ -837,7 +906,7 @@ function runSection(t, view, v, columns) {
       why ? text(toned(STOPPED.has(lane.status) ? 'bad' : 'dim', { wrap: 'wrap' }), `${t.reason}: ${cut(why, 200)}`) : null,
       ...working.map((a) => agentRow(t, a, view.at, live, columns)),
       finished ? text(TONES.dim, t.helpersDone(finished, working.length > 0)) : null,
-      ...buildRows(lane.build, view.ui?.lang).map((r) => text({ wrap: 'wrap' }, r)),
+      ...(look ? buildBlock(lane.build, view.ui?.lang, { columns }).map((r) => text(toned(r.tone, { wrap: 'wrap' }), r.label ? text({ bold: true }, r.label) : null, r.body)) : buildRows(lane.build, view.ui?.lang).map((r) => text({ wrap: 'wrap' }, r))),
     ].filter(Boolean);
     if (under.length) rows.push(box({ flexDirection: 'column', paddingLeft: 2 }, under));
   });

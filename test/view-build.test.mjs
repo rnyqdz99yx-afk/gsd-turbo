@@ -17,7 +17,7 @@ const SR = 'b4000000-0000-4000-8000-000000000009';
 
 // A checkout whose supervisor runs phase 5 on the build path: 05-01 merged, 05-02 building (its session edits
 // src/b.js, started 6 min ago), 05-03 waiting for the owner's card ask-1, 05-04 waiting. s2: fields of 05-02's record.
-function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, s2 = {} } = {}) {
+function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, s2 = {}, role = 'reviewer', at = 'review', steps = {} } = {}) {
   const root = tmpDir('view-build');
   const run = path.join(root, '.planning', 'turbo', 'run');
   fs.mkdirSync(run, { recursive: true });
@@ -36,7 +36,7 @@ function buildLaneProject({ step = 'build', red = null, pendingRed = null, path:
         '05-03': slice('owner', { question: 'ask-1' }),
         '05-04': slice('waiting'),
       },
-      step, steps: { review: { state: 'running', at: ago(3), session: { id: SR, role: 'reviewer', transcript: tr, cwd: root, pid: 777 }, ...review } }, base: null, roundBase: null, gapRounds: 0, info: { name: 'Demo', padded: '05' },
+      step, steps: { ...steps, [at]: { state: 'running', at: ago(3), session: { id: SR, role, transcript: tr, cwd: root, pid: 777 }, ...review } }, base: null, roundBase: null, gapRounds: 0, info: { name: 'Demo', padded: '05' },
     }));
   }
   const sup = { pid: 4242, updatedAt: ago(0), finished: false, halted: false, range: { from: '5', to: '5' }, lane: { phase: '5', ...(lanePath ? { path: lanePath, pid: 4242 } : {}), sessionId: null, launchedAt: ago(10), mode: 'full', restarts: 0, notified: {} } };
@@ -114,7 +114,7 @@ test('v0.9.2: a build lane merged into the main branch whose close is still owed
 test("a build lane's view: step, active slices with their last action, the counts", () => {
   const v = viewOf(buildLaneProject());
   assert.deepEqual(v.lanes[0].build, {
-    step: 'build', round: 0, red: false, redOff: 0, limitAt: null, hold: null, merged: 1, total: 4, waiting: 1, fixRound: 0,
+    step: 'build', round: 0, red: false, redOff: 0, limitAt: null, hold: null, merged: 1, total: 4, waiting: 1, fixRound: 0, skipped: [], owner: false,
     slices: [
       { id: '05-02', state: 'running', question: null, action: { tool: 'Edit', detail: 'src/b.js' }, elapsedMs: 360000, lastAt: ago(1) },
       { id: '05-03', state: 'owner', question: 'ask-1', action: null, elapsedMs: null, lastAt: null },
@@ -175,7 +175,7 @@ test('the text view and the pane print the same build lines', async () => {
   const review = viewOf(buildLaneProject({ step: 'review' }));
   const reviewLines = formatView(review).split('\n');
   assert.ok(reviewLines.includes('  Build: reviewing the code · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you'), reviewLines.join('\n'));
-  assert.ok(reviewLines.indexOf('  Now: reading src/a.js · 3m') === reviewLines.indexOf('  Build: reviewing the code · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you') + 1, reviewLines.join('\n'));
+  assert.ok(reviewLines.indexOf('  Now: reading src/a.js · session running 3m') === reviewLines.indexOf('  Build: reviewing the code · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you') + 1, reviewLines.join('\n'));
   // the review's second fix round, a gap round, a step before any slice
   const fixing = viewOf(buildLaneProject({ step: 'review', review: { phase: 'fix', rounds: 1 } }));
   assert.match(buildRows(fixing.lanes[0].build, 'en')[0], / · fix round 2$/);
@@ -219,6 +219,103 @@ test('#34 (v0.11.9): a slice whose builder finished and whose merge waits reads 
   for (const v of [limit, inRu(limit), merged]) assert.equal(formatView(v), pane.paneLines(pane.render(v)).join('\n'), v.ui.lang);
 });
 
+// #01122: the owner saw «Сборка: ревью кода … / Сейчас: запустил тесты · 15 мин … Что дальше: следующая фаза» and no
+// steps: since v0.8.1 a build phase listed none, and the minutes were the session's age beside the action of the second
+const DONE_BEFORE = { begin: { state: 'done' }, discuss: { state: 'done' }, research: { state: 'skipped', why: 'no research topics' }, slice: { state: 'done' }, build: { state: 'done' } };
+test('#01122: a build phase lists its own steps (✓ done, ▶ now, · ahead, a skipped one left out) and what comes next, in the text view and the pane alike', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const v = viewOf(buildLaneProject({ step: 'review', steps: DONE_BEFORE }));
+  assert.deepEqual([v.lanes[0].build.skipped, v.lanes[0].build.owner], [['research'], false]);
+  const tail = (view) => { const lines = formatView(view).split('\n'); return lines.slice(lines.indexOf(view.ui.lang === 'ru' ? 'Что дальше:' : 'What comes next:')); };
+  assert.deepEqual(tail(v), [
+    'What comes next:', '  goal check → security check → acceptance → all tests → merge and close → end of the run', '  Nothing needed from you now', '',
+    'Phase steps:', '  ✓ start', '  ✓ discussion', '  ✓ work plan', '  ✓ building slices', '  ▶ code review — now', '  · goal check', '  · security check', '  · acceptance', '  · all tests', '  · merge and close', '',
+    'Supervisor running · phases 5–5',
+  ]);
+  const ru = { ...v, ui: { ...v.ui, lang: 'ru' } };
+  assert.deepEqual(tail(ru), [
+    'Что дальше:', '  сверка с целями → проверка защиты → приёмка → все тесты → слияние и закрытие → конец прогона', '  От вас сейчас ничего не нужно', '',
+    'Шаги фазы:', '  ✓ начало', '  ✓ обсуждение', '  ✓ план работ', '  ✓ сборка кусков', '  ▶ ревью кода — сейчас', '  · сверка с целями', '  · проверка защиты', '  · приёмка', '  · все тесты', '  · слияние и закрытие', '',
+    'Супервизор работает · фазы 5–5',
+  ]);
+  // a gap round goes back to build: the later steps' records are gone (lib/build.mjs gapRound), the place decides
+  const gap = viewOf(buildLaneProject({ step: 'build', round: 1, steps: { ...DONE_BEFORE, build: { state: 'running' } } }));
+  assert.deepEqual(tail(gap).slice(0, 2), ['What comes next:', '  code review → goal check → security check → acceptance → all tests → merge and close → end of the run']);
+  // the next phase when the run goes on past this one
+  const on = { ...v, range: { from: '5', to: '6' } };
+  assert.equal(tail(on)[1], '  goal check → security check → acceptance → all tests → merge and close → next phase');
+  // a state file of an older build (no steps record at all) throws nothing: every step listed
+  const old = buildLaneProject({ step: 'build' });
+  const file = path.join(old.root, '.planning', 'turbo', 'run', 'build-p5.json');
+  const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+  delete json.steps;
+  fs.writeFileSync(file, JSON.stringify(json));
+  const oldView = viewOf(old);
+  assert.deepEqual(oldView.lanes[0].build.skipped, []);
+  assert.ok(formatView(oldView).split('\n').includes('  ✓ research'), formatView(oldView));
+  // several lanes: no steps and no chain, as on the older path
+  const two = { ...v, lanes: [v.lanes[0], { ...v.lanes[0], key: '6', phase: '6' }] };
+  assert.ok(!formatView(two).includes('Phase steps:') && !formatView(two).includes('→'), formatView(two));
+  for (const x of [v, ru, gap, on, oldView, two, { ...two, ui: ru.ui }]) assert.equal(formatView(x), pane.paneLines(pane.render(x)).join('\n'), x.ui.lang);
+});
+
+test('#01122: a build that stopped, is over or waits for the owner marks its step as the older path does (■, red or amber)', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const E = '\x1b';
+  const stepLine = (view, lang = 'en') => formatView({ ...view, ui: { ...view.ui, lang } }, { color: true }).split('\n').find((l) => l.includes('■') || l.includes('▶'));
+  // the runner is gone (a crash, a restart of the machine) while the supervisor runs: never «now»
+  const dead = buildLaneProject({ step: 'review', steps: DONE_BEFORE });
+  fs.mkdirSync(path.join(dead.root, '.planning', 'turbo', 'locks'), { recursive: true });
+  fs.writeFileSync(path.join(dead.root, '.planning', 'turbo', 'locks', 'build-run-p5.json'), JSON.stringify({ pid: 999999, token: 't', startedAt: ago(600), beat: ago(590) }));
+  const deadView = viewOf(dead);
+  assert.equal(stepLine(deadView), `${E}[33m  ■ code review — stopped here${E}[0m`);
+  assert.equal(stepLine(deadView, 'ru'), `${E}[33m  ■ ревью кода — остановилась здесь${E}[0m`);
+  // the step waits for the owner's card (its record says owner; the lane record stays running: keepRunning)
+  const asks = viewOf(buildLaneProject({ step: 'review', steps: DONE_BEFORE, review: { state: 'owner', question: 'ask-2', halt: 'review' } }));
+  assert.equal(asks.lanes[0].build.owner, true);
+  assert.equal(stepLine(asks), `${E}[31m  ■ code review — stopped here${E}[0m`);
+  // failed: the lane record says so
+  const failed = buildLaneProject({ step: 'review', steps: DONE_BEFORE });
+  writeLaneStatus(failed.root, '5', 'failed', { reason: 'x' });
+  assert.equal(stepLine(viewOf(failed)), `${E}[31m  ■ code review — stopped here${E}[0m`);
+  // built and merged into the main branch, its close owed: amber at its last step
+  const owed = buildLaneProject({ step: 'close', steps: { ...DONE_BEFORE, review: { state: 'done' }, verify: { state: 'done' }, security: { state: 'done' }, uat: { state: 'done' }, tests: { state: 'done' } }, at: 'close', review: { state: 'done' } });
+  writeLaneStatus(owed.root, '5', 'ready', { reason: 'integrated' });
+  fs.writeFileSync(path.join(owed.root, '.planning', 'turbo', 'run', 'p5-merge.json'), JSON.stringify({ phase: '5', state: 'needs-owner', mergeSha: 'abc1234', at: ago(5) }));
+  assert.equal(stepLine(viewOf(owed)), `${E}[33m  ■ merge and close — stopped here${E}[0m`);
+  // running: bold «now»
+  assert.equal(stepLine(viewOf(buildLaneProject({ step: 'review', steps: DONE_BEFORE }))), `${E}[1m  ▶ code review — now${E}[0m`);
+  for (const x of [deadView, asks, viewOf(failed), viewOf(owed)]) for (const lang of ['en', 'ru']) {
+    const y = { ...x, ui: { ...x.ui, lang } };
+    assert.equal(formatView(y), pane.paneLines(pane.render(y)).join('\n'), lang);
+  }
+});
+
+test("#01122: a build step's session says its time as the session's, and a fixer repairing the review findings says so", async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const nowRow = (view, lang = 'en') => [buildRows(view.lanes[0].build, lang), pane.buildRows(view.lanes[0].build, lang)].map((rows) => rows.find((r) => /^(Now|Сейчас):/.test(r)) ?? null);
+  const reviewer = viewOf(buildLaneProject({ step: 'review' }));
+  assert.deepEqual(nowRow(reviewer), Array(2).fill('Now: reading src/a.js · session running 3m'));
+  assert.deepEqual(nowRow(reviewer, 'ru'), Array(2).fill('Сейчас: читает src/a.js · сессия идёт 3 мин'));
+  // the review's fixer (lib/build.mjs stepReview: role fixer, step review)
+  const fixer = viewOf(buildLaneProject({ step: 'review', role: 'fixer', review: { phase: 'fix', rounds: 0 } }));
+  assert.equal(fixer.lanes[0].build.session.fixing, 'review');
+  assert.deepEqual(nowRow(fixer), Array(2).fill('Now: fixing what the review found · reading src/a.js · session running 3m'));
+  assert.deepEqual(nowRow(fixer, 'ru'), Array(2).fill('Сейчас: исправляет найденное ревью · читает src/a.js · сессия идёт 3 мин'));
+  // the fixer of a red retest after the review's fixes (redFixer: the same role and step) repairs tests, not findings
+  const red = viewOf(buildLaneProject({ step: 'review', role: 'fixer', review: { phase: 'fix', rounds: 1, red: { log: 'x.log', tests: ['a'] } } }));
+  assert.equal(red.lanes[0].build.session.fixing, undefined);
+  assert.deepEqual(nowRow(red), Array(2).fill('Now: reading src/a.js · session running 3m'));
+  // a fixer of another step's findings (security) is no review fixer
+  const sec = viewOf(buildLaneProject({ step: 'security', at: 'security', role: 'fixer', review: { phase: 'fix' } }));
+  assert.equal(sec.lanes[0].build.session.fixing, undefined);
+  assert.deepEqual(nowRow(sec), Array(2).fill('Now: reading src/a.js · session running 3m'));
+  for (const x of [reviewer, fixer, red, sec]) for (const lang of ['en', 'ru']) {
+    const y = { ...x, ui: { ...x.ui, lang } };
+    assert.equal(formatView(y), pane.paneLines(pane.render(y)).join('\n'), lang);
+  }
+});
+
 test('the band names the build step', async () => {
   const pane = await import('../mod/hooks/view-model.mjs');
   assert.match(pane.bandLine(viewOf(buildLaneProject())), /phase 5: building slices/);
@@ -226,9 +323,12 @@ test('the band names the build step', async () => {
 
 test('the word tables match the steps and the slice states', async () => {
   const pane = await import('../mod/hooks/view-model.mjs');
+  // the pane carries the build's steps in order (it imports nothing); the text view uses them as well
+  assert.deepEqual([...pane.BUILD_STEPS], [...BUILD_STEPS]);
   for (const words of [WORDS, pane.WORDS]) {
     for (const lang of ['en', 'ru']) {
       assert.deepEqual(Object.keys(words[lang].buildStep), [...BUILD_STEPS]);
+      assert.deepEqual(Object.keys(words[lang].buildNoun), [...BUILD_STEPS]);
       assert.deepEqual(Object.keys(words[lang].sliceState), [...SLICE_STATES]);
     }
   }

@@ -12,7 +12,7 @@
 
 English · [Русский](README.ru.md)
 
-<img src="docs/images/live-view.png" alt="The turbo live view in a Claude Code session: the running phase, its helpers, a question you can answer ahead, the phase steps" width="640">
+<img src="docs/images/live-view.png" alt="The turbo live view in a Claude Code session: a phase on the build path, its slices as a bar and the ones at work, a question you can answer ahead, what comes next, the phase steps" width="640">
 
 </div>
 

@@ -153,10 +153,13 @@ test('#01123: createGit marks a fetch or a push the network cut short as transie
     "fatal: unable to access 'https://github.com/a/b.git/': SSL certificate problem: unable to get local issuer certificate\n",
   ];
   for (const s of owners) assert.ok(!thrown(push, stderr(s)).transient, s);
-  // the time limit of a fetch or a push is the network's (lib/tree-timeout.mjs, or the wrapper's backstop); of a local
-  // command, never; nor are a local command's words
-  assert.equal(thrown(push, Object.assign(new Error('x'), { status: 124, stderr: 'turbo: timed out, process tree ended\n' })).transient, true);
+  // a fetch's time limit is the network's (lib/tree-timeout.mjs, or the wrapper's backstop); a push's may be a slow
+  // pre-push hook, which fails the push as before; a local command's, never; nor are a local command's words
+  const treeTimeout = () => Object.assign(new Error('x'), { status: 124, stderr: 'turbo: timed out, process tree ended\n' });
+  assert.equal(thrown(['fetch', 'origin'], treeTimeout()).transient, true);
   assert.equal(thrown(['fetch', 'origin'], Object.assign(new Error('x'), { code: 'ETIMEDOUT' })).transient, true);
+  assert.ok(!thrown(push, treeTimeout()).transient);
+  assert.ok(!thrown(push, Object.assign(new Error('x'), { code: 'ETIMEDOUT' })).transient);
   assert.ok(!thrown(['log', '-p'], Object.assign(new Error('x'), { code: 'ETIMEDOUT' })).transient);
   assert.ok(!thrown(['log', '-p'], stderr(RPC_408)).transient);
 });
@@ -1370,6 +1373,25 @@ test('#01123: a push the network cut short is tried again by the supervisor afte
   assert.deepEqual([rec.requestId, rec.outcome, rec.sha, rec.retry, r.remoteHead(), notes.length], [req.id, 'pushed', sha, undefined, sha, 1]);
 });
 
+test('#01123: a retry\'s pause counts from the end of the try: a fetch that hung to its time limit is not tried again at once', async () => {
+  const r = pushRepo();
+  const { ctx, calls } = supervisorCtx(r);
+  let clock = later(0).getTime();
+  ctx.deps.now = () => new Date(clock);
+  const inner = ctx.deps.git;
+  ctx.deps.git = (args, opts) => {
+    if (sub(args) !== 'fetch') return inner(args, opts);
+    calls.push(args);
+    clock += 2 * 60000; // hung for two minutes, then ended by its time limit
+    throw Object.assign(new Error('timed out after 120 s'), { status: null, transient: true });
+  };
+  r.commit('src/a.mjs', 'export const a = 1;\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(0));
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.reason, rec.retry.tries, rec.retry.since, rec.retry.next], ['git fetch origin main failed: timed out after 120 s', 1, later(0).toISOString(), later(3).toISOString()]);
+});
+
 test('#01123: a failed push is checked for a push by hand, as a refusal is: one that is not the network\'s waits for the owner, a retry until it is due; a push by hand ends either', async () => {
   // a failing pre-push hook: not the network, so told once and never tried again by turbo
   const r = pushRepo();
@@ -1411,6 +1433,23 @@ test('#01123: a failed push is checked for a push by hand, as a refusal is: one 
   assert.deepEqual([rec.outcome, rec.already, rec.sha, rec.retry], ['pushed', true, sha2, undefined]);
   assert.deepEqual(s.calls.slice(mark).map(sub), ['merge-base']);
   assert.deepEqual(s.notes, []);
+});
+
+test('#01123: the hand check of a failed push fetches every 2 min and logs a fetch that fails for the same reason once', async () => {
+  const r = pushRepo();
+  const { ctx, calls, logs, notes } = supervisorCtx(r);
+  // a branch the remote does not have: the request's own fetch fails, and so does every fetch of its hand check
+  r.sh('checkout', '-q', '-b', 'feature');
+  r.commit('src/f.mjs', 'export const f = 1;\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(0));
+  const mark = calls.length;
+  for (const min of [1, 2, 3, 5, 7]) await pushTick(ctx, later(min));
+  assert.equal(calls.slice(mark).filter((a) => sub(a) === 'fetch').length, 4);
+  const lines = logs.filter((l) => /checking for a hand push/.test(l));
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /^push p3: checking for a hand push of [0-9a-f]{7}: git fetch origin feature failed: .*couldn't find remote ref/);
+  assert.deepEqual(notes.map((n) => n.key), ['pushFailed']);
 });
 
 test('a tick starts no new push or CI work once its time budget is used; a watch it skipped goes first in the next tick', async () => {

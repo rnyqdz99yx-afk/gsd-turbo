@@ -134,21 +134,22 @@ test('the text view and the pane print the same build lines', async () => {
   const en = formatView(base).split('\n');
   assert.ok(en.some((l) => l.startsWith('Phase 5 — building slices')), en.join('\n'));
   // v0.6.1: one build line first: the step, the slices merged / building / waiting, the current fix round
-  for (const row of ['  Build: building slices · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you', '    05-02 · building · editing src/b.js · 6m', '    05-03 · waits for you']) assert.ok(en.includes(row), `${row}\n${en.join('\n')}`);
+  // #01122 look (one build lane): the parts as a bar with the count and what they wait for, under a line that names the step once
+  assert.deepEqual(en.slice(1, 4), ['  Slices   ██░░░░░░░░  1 of 4 · 1 building · 1 waiting · 1 waits for you', '    05-02 · building · editing src/b.js · 6m', '    05-03 · waits for you'], en.join('\n'));
   assert.equal(en.some((l) => /Now:/.test(l)), false, 'a build lane has no Now row');
   const ru = { ...base, ui: { ...base.ui, lang: 'ru' } };
   const ruLines = formatView(ru).split('\n');
   assert.ok(ruLines.some((l) => l.startsWith('Фаза 5 — собираю куски')), ruLines.join('\n'));
-  assert.ok(ruLines.includes('  Сборка: собираю куски · куски: слито 1 из 4 · собираются 1 · в очереди 1 · ждут вас 1'), ruLines.join('\n'));
+  assert.ok(ruLines.includes('  Части    ██░░░░░░░░  1 из 4 · собираются 1 · в очереди 1 · ждут вас 1'), ruLines.join('\n'));
   assert.ok(ruLines.some((l) => l.startsWith('    05-02 · собирается · ')));
   const red = viewOf(buildLaneProject({ red: { after: '05-01', tries: 1 } }));
   assert.equal(red.lanes[0].build.fixRound, 1);
-  assert.ok(formatView(red).split('\n').includes('  Build: building slices · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you · tests red, fixing · fix round 1'), formatView(red));
+  assert.deepEqual(formatView(red).split('\n').slice(0, 2), ['Phase 5 — building slices · fix round 1 · 10m · all fine', '  Slices   ██░░░░░░░░  1 of 4 · 1 building · 1 waiting · 1 waits for you · tests red, fixing'], formatView(red));
   assert.deepEqual(buildRows(red.lanes[0].build, 'ru')[0], 'Сборка: собираю куски · куски: слито 1 из 4 · собираются 1 · в очереди 1 · ждут вас 1 · тесты красные, чиню · круг исправлений 1');
   // v0.8.1: a red put off is said in the build line, in the text view and the pane alike
   const off = viewOf(buildLaneProject({ pendingRed: { after: '05-01', fresh: ['test/a.test.js > a', 'a', 'b'], at: '2026-01-05T00:00:00.000Z' } }));
   assert.equal(off.lanes[0].build.redOff, 2);
-  assert.ok(formatView(off).split('\n').includes('  Build: building slices · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you · 2 tests red on purpose until a later part updates them'), formatView(off));
+  assert.ok(formatView(off).split('\n').includes('  Slices   ██░░░░░░░░  1 of 4 · 1 building · 1 waiting · 1 waits for you · 2 tests red on purpose until a later part updates them'), formatView(off));
   assert.deepEqual(buildRows(off.lanes[0].build, 'ru')[0], 'Сборка: собираю куски · куски: слито 1 из 4 · собираются 1 · в очереди 1 · ждут вас 1 · красных по плану тестов: 2 (их обновит одна из следующих частей)');
   assert.deepEqual(pane.buildRows(off.lanes[0].build, 'ru')[0], buildRows(off.lanes[0].build, 'ru')[0]);
   // v0.11.0: a session waits out the account's usage limit: the latest reset still ahead, at this machine's clock
@@ -157,7 +158,8 @@ test('the text view and the pane print the same build lines', async () => {
   const lim = viewOf(buildLaneProject({ limitWaits: { 'slice 05-02': new Date(ahead).toISOString(), 'step review': new Date(NOW.getTime() + 60000).toISOString(), 'slice 05-04': new Date(NOW.getTime() - 60000).toISOString() } }));
   assert.equal(lim.lanes[0].build.limitAt, hhmm(ahead));
   // #35: and how to end the wait when the limit was renewed sooner
-  assert.ok(formatView(lim).split('\n').includes(`  Build: building slices · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you · waits for the account's usage limit to reset (about ${hhmm(ahead)}; renewed sooner: turbo-run limit-reset)`), formatView(lim));
+  // #01122 look: the wait is the build's, not its parts': a row of its own, amber
+  assert.deepEqual(formatView(lim, { color: true }).split('\n').slice(1, 3), ['  Slices   ██░░░░░░░░  1 of 4 · 1 building · 1 waiting · 1 waits for you', `\x1b[33m  waits for the account's usage limit to reset (about ${hhmm(ahead)}; renewed sooner: turbo-run limit-reset)\x1b[0m`], formatView(lim));
   assert.deepEqual(buildRows(lim.lanes[0].build, 'ru')[0], `Сборка: собираю куски · куски: слито 1 из 4 · собираются 1 · в очереди 1 · ждут вас 1 · ждёт сброса лимита подписки (около ${hhmm(ahead)}; если его обновили раньше: turbo-run limit-reset)`);
   assert.deepEqual(pane.buildRows(lim.lanes[0].build, 'ru')[0], buildRows(lim.lanes[0].build, 'ru')[0]);
   assert.deepEqual(pane.buildRows(lim.lanes[0].build, 'en')[0], buildRows(lim.lanes[0].build, 'en')[0]);
@@ -174,8 +176,8 @@ test('the text view and the pane print the same build lines', async () => {
   // a step of its own session (review): the build line, then what it does now
   const review = viewOf(buildLaneProject({ step: 'review' }));
   const reviewLines = formatView(review).split('\n');
-  assert.ok(reviewLines.includes('  Build: reviewing the code · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you'), reviewLines.join('\n'));
-  assert.ok(reviewLines.indexOf('  Now: reading src/a.js · session running 3m') === reviewLines.indexOf('  Build: reviewing the code · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you') + 1, reviewLines.join('\n'));
+  assert.ok(reviewLines.includes('  Slices   ██░░░░░░░░  1 of 4 · 1 building · 1 waiting · 1 waits for you'), reviewLines.join('\n'));
+  assert.ok(reviewLines.indexOf('  Now      reading src/a.js · session running 3m') === reviewLines.indexOf('  Slices   ██░░░░░░░░  1 of 4 · 1 building · 1 waiting · 1 waits for you') + 1, reviewLines.join('\n'));
   // the review's second fix round, a gap round, a step before any slice
   const fixing = viewOf(buildLaneProject({ step: 'review', review: { phase: 'fix', rounds: 1 } }));
   assert.match(buildRows(fixing.lanes[0].build, 'en')[0], / · fix round 2$/);
@@ -314,6 +316,63 @@ test("#01122: a build step's session says its time as the session's, and a fixer
     const y = { ...x, ui: { ...x.ui, lang } };
     assert.equal(formatView(y), pane.paneLines(pane.render(y)).join('\n'), lang);
   }
+});
+
+// #01122 look: a build lane alone says its step once (no «Build: …» line) and its parts once (no plans count: the
+// build path's plans are its parts), as a bar with the count; the bar falls back to the count on a narrow pane
+const allMerged = (p) => {
+  const file = path.join(p.root, '.planning', 'turbo', 'run', 'build-p5.json');
+  const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const s of Object.values(json.slices)) Object.assign(s, { state: 'merged', pid: null });
+  fs.writeFileSync(file, JSON.stringify(json));
+  return p;
+};
+test('#01122 look: one build lane — the step once, the parts as a bar (dim once past build and green), the session row, aligned labels', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const E = '\x1b';
+  const p = allMerged(buildLaneProject({ step: 'review', steps: DONE_BEFORE, role: 'fixer', review: { phase: 'fix', rounds: 0 } }));
+  const base = viewOf(p);
+  // the plans count of the lane line is the parts count again: left out
+  const v = { ...base, lanes: [{ ...base.lanes[0], plans: { done: 4, total: 4 } }] };
+  assert.deepEqual(formatView(v).split('\n').slice(0, 3), [
+    'Phase 5 — reviewing the code · fix round 1 · 10m · all fine',
+    '  Slices   ██████████  4 of 4',
+    '  Now      fixing what the review found · reading src/a.js · session running 3m',
+  ]);
+  const ru = { ...v, ui: { ...v.ui, lang: 'ru' } };
+  assert.deepEqual(formatView(ru, { color: true }).split('\n').slice(0, 3), [
+    `${E}[32mФаза 5 — ревью кода · круг исправлений 1 · 10 мин · всё в порядке${E}[0m`,
+    `${E}[2m  Части    ██████████  4 из 4${E}[0m`,
+    '  Сейчас   исправляет найденное ревью · читает src/a.js · сессия идёт 3 мин',
+  ]);
+  // a narrow pane: the count alone where the bar does not fit (the pane's rows: 2 cells of indent, the label column)
+  const narrow = (view, columns) => pane.paneLines(pane.render(view, { columns })).find((l) => /^ {2}(Slices|Части) /.test(l));
+  assert.equal(narrow(v, 80), '  Slices   ██████████  4 of 4');
+  assert.equal(narrow(v, 29), '  Slices   ██████████  4 of 4');
+  assert.equal(narrow(v, 28), '  Slices   4 of 4');
+  assert.equal(narrow(ru, 28), '  Части    4 из 4');
+  // the bar never reads full before every part is merged, and shows one cell for the first
+  const bar = (merged, total) => formatView({ ...v, lanes: [{ ...v.lanes[0], build: { ...v.lanes[0].build, merged, total } }] }).split('\n')[1];
+  assert.equal(bar(19, 20), '  Slices   █████████░  19 of 20');
+  assert.equal(bar(1, 20), '  Slices   █░░░░░░░░░  1 of 20');
+  assert.equal(bar(0, 3), '  Slices   ░░░░░░░░░░  0 of 3');
+  // before any part: no parts row; a stopped lane names its step and round once, its parts in the bar
+  const early = viewOf(buildLaneProject({ state: false }));
+  assert.deepEqual(formatView(early).split('\n').slice(0, 2), ['Phase 5 — starting the build · 10m · all fine', '']);
+  const asked = buildLaneProject({ step: 'review', steps: DONE_BEFORE, review: { phase: 'fix', rounds: 1 } });
+  writeLaneStatus(asked.root, '5', 'needs-owner', { reason: 'the review still finds CR-01' });
+  const stopped = viewOf(asked);
+  assert.deepEqual(formatView({ ...stopped, lanes: [{ ...stopped.lanes[0], plans: { done: 4, total: 4 } }] }).split('\n').slice(0, 2), ['Phase 5 stopped — waits for your decision · step: reviewing the code · fix round 2', '  Reason: the review still finds CR-01']);
+  for (const x of [v, ru, early, stopped, { ...stopped, ui: ru.ui }]) assert.equal(formatView(x), pane.paneLines(pane.render(x)).join('\n'), x.ui.lang);
+});
+
+test('#01122 look: several lanes and a build that is over keep the build line as before', () => {
+  const v = viewOf(buildLaneProject());
+  const two = { ...v, lanes: [v.lanes[0], { ...v.lanes[0], key: '6', phase: '6' }] };
+  assert.ok(formatView(two).split('\n').includes('  Build: building slices · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you'), formatView(two));
+  const p = buildLaneProject({ step: 'close' });
+  writeLaneStatus(p.root, '5', 'ready', { reason: 'x' });
+  assert.ok(formatView(viewOf(p)).split('\n').includes('  Build finished: the phase is built and waits for its merge and close · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you'), formatView(viewOf(p)));
 });
 
 test('the band names the build step', async () => {

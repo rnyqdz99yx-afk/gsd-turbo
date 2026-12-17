@@ -967,6 +967,19 @@ test('phaseSteps: the /turbo-phase steps done, now and ahead; turbo switching GS
   assert.deepEqual(phaseSteps(null), []);
 });
 
+test('phaseSteps of a build phase: its own steps by their place against the build step; a skipped step left out unless it is the current one; an older view without skipped', () => {
+  const states = (build, lane = {}) => phaseSteps({ status: 'running', step: 'freshness', build: { step: 'review', ...build }, ...lane }).map((s) => `${s.state}:${s.step}`);
+  assert.deepEqual(states({ skipped: ['research'] }), ['done:begin', 'done:discuss', 'done:slice', 'done:build', 'now:review', 'ahead:verify', 'ahead:security', 'ahead:uat', 'ahead:tests', 'ahead:close']);
+  // a later step the build will skip (its record says so: lib/build.mjs runStep honours it) is left out ahead too
+  assert.deepEqual(states({ skipped: ['research', 'security'] }).slice(4), ['now:review', 'ahead:verify', 'ahead:uat', 'ahead:tests', 'ahead:close']);
+  // a view from an older turbo-run (no skipped) lists every step; the build step itself is never left out
+  assert.deepEqual(states({ step: 'slice' }), ['done:begin', 'done:discuss', 'done:research', 'now:slice', 'ahead:build', 'ahead:review', 'ahead:verify', 'ahead:security', 'ahead:uat', 'ahead:tests', 'ahead:close']);
+  assert.deepEqual(states({ step: 'research', skipped: ['research'] }).slice(0, 4), ['done:begin', 'done:discuss', 'now:research', 'ahead:slice']);
+  assert.deepEqual(states({ step: 'odd', skipped: null }), ['now:odd']);
+  assert.deepEqual(states({}, { status: 'done' }), []);
+  assert.deepEqual(states({ skipped: 'research' }).length, 11, 'skipped that is not a list is no skip');
+});
+
 test('whatNext: the steps ahead to the next phase or the end of the run, and when the owner is needed, from what turbo knows', () => {
   const next = (v) => whatNext(v, v.lanes[0]);
   const none = { tone: 'ok', text: 'Nothing needed from you now' };
@@ -994,6 +1007,12 @@ test('whatNext: the steps ahead to the next phase or the end of the run, and whe
   // a phase done has nothing ahead
   assert.equal(next(calm({}, { status: 'done', step: null })), null);
   assert.equal(whatNext(calm(), null), null);
+  // a build phase: its own steps ahead, in its own words, a skipped one left out
+  const build = (b, over = {}) => calm(over, { agents: [], build: { step: 'review', skipped: ['research', 'security'], ...b } });
+  assert.deepEqual(next(build({})), { chain: 'goal check → acceptance → all tests → merge and close → next phase', needs: [none] });
+  assert.equal(next(build({ step: 'build', skipped: [] }, RU)).chain, 'ревью кода → сверка с целями → проверка защиты → приёмка → все тесты → слияние и закрытие → следующая фаза');
+  assert.equal(next(build({ step: 'close' }, { range: { from: '32', to: '32' } })).chain, 'end of the run');
+  assert.equal(next(build({ step: 'close' }, { ...RU, range: { from: '32', to: '32' } })).chain, 'конец прогона');
 });
 
 test('commitSummary counts the latest commits by kind in plain words, the largest first, and says how long ago the last was; never a subject', () => {

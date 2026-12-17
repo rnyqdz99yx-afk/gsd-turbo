@@ -44,12 +44,15 @@ export const WORDS = {
     step: { freshness: 'freshness check', discuss: 'discussion', prologue: 'planning prep', plan: 'planning', 'gates-off': 'execution prep', execute: 'running plans', restore: 'restoring settings', fanout: 'quality checks', fix: 'fixes', 'final-gate': 'final check', uat: 'acceptance', close: 'wrap-up', integrate: 'merge into main', ci: 'CI check' },
     // Stage 6 B4: a build phase's steps (lib/build.mjs BUILD_STEPS) and its slices' states (lib/build-queue.mjs SLICE_STATES)
     buildStep: { begin: 'starting the build', discuss: 'discussing the phase', research: 'researching', slice: 'cutting the work into slices', build: 'building slices', review: 'reviewing the code', verify: 'checking the phase goals', security: 'checking security', uat: 'checking it works', tests: 'running all tests', close: 'closing the phase' },
+    // #01122: the same steps as nouns, for the phase's steps and what comes next (buildStep is what the build does now)
+    buildNoun: { begin: 'start', discuss: 'discussion', research: 'research', slice: 'work plan', build: 'building slices', review: 'code review', verify: 'goal check', security: 'security check', uat: 'acceptance', tests: 'all tests', close: 'merge and close' },
     sliceState: { waiting: 'waits', dispatched: 'starting', running: 'building', merged: 'merged', owner: 'waits for you', failed: 'failed', blocked: 'blocked', 'done-before': 'done before' },
     agent: { 'gsd-executor': 'Executor', 'gsd-verifier': 'Verifier', 'gsd-code-reviewer': 'Reviewer', 'gsd-code-fixer': 'Fixer', 'gsd-planner': 'Planner', 'gsd-plan-checker': 'Plan checker', 'gsd-phase-researcher': 'Researcher', 'gsd-security-auditor': 'Security auditor', 'gsd-nyquist-auditor': 'Test auditor', 'gsd-integration-checker': 'Integration checker', 'gsd-debugger': 'Debugger', 'turbo-uat': 'Acceptance tester', 'general-purpose': 'Helper', Explore: 'Scout' },
   },
   ru: {
     step: { freshness: 'проверка актуальности', discuss: 'обсуждение', prologue: 'подготовка к планированию', plan: 'планирование', 'gates-off': 'подготовка к выполнению', execute: 'выполняются планы', restore: 'восстановление настроек', fanout: 'проверки качества', fix: 'исправления', 'final-gate': 'финальная проверка', uat: 'приёмка', close: 'завершение', integrate: 'слияние с основной веткой', ci: 'проверка CI' },
     buildStep: { begin: 'запускаю сборку', discuss: 'обсуждаю фазу', research: 'исследую', slice: 'режу работу на куски', build: 'собираю куски', review: 'ревью кода', verify: 'сверяю с целями фазы', security: 'проверяю безопасность', uat: 'проверяю, что работает', tests: 'гоняю все тесты', close: 'закрываю фазу' },
+    buildNoun: { begin: 'начало', discuss: 'обсуждение', research: 'разведка', slice: 'план работ', build: 'сборка кусков', review: 'ревью кода', verify: 'сверка с целями', security: 'проверка защиты', uat: 'приёмка', tests: 'все тесты', close: 'слияние и закрытие' },
     sliceState: { waiting: 'ждёт', dispatched: 'запускается', running: 'собирается', merged: 'слит', owner: 'ждёт вас', failed: 'не получился', blocked: 'заблокирован', 'done-before': 'был готов' },
     // all masculine, so «… молчит» and «… закончил» agree with each
     agent: { 'gsd-executor': 'Исполнитель', 'gsd-verifier': 'Проверяющий', 'gsd-code-reviewer': 'Ревьюер', 'gsd-code-fixer': 'Исправляющий', 'gsd-planner': 'Планировщик', 'gsd-plan-checker': 'Контролёр плана', 'gsd-phase-researcher': 'Исследователь', 'gsd-security-auditor': 'Аудитор безопасности', 'gsd-nyquist-auditor': 'Аудитор тестов', 'gsd-integration-checker': 'Контролёр связей', 'gsd-debugger': 'Отладчик', 'turbo-uat': 'Приёмщик', 'general-purpose': 'Помощник', Explore: 'Разведчик' },
@@ -118,6 +121,8 @@ const VIEW_WORDS = {
     slicesLimit: (at) => `waits for the account's usage limit to reset (about ${at}; renewed sooner: turbo-run limit-reset)`,
     gapRound: (k) => `gap round ${k}`,
     fixRound: (k) => `fix round ${k}`,
+    // #01122: a build step's session (buildRows' Now row): its age, never read as the time of the action beside it
+    sessionRuns: (d) => `session running ${d}`,
     helpersDone: (n, more) => `${n} ${more ? 'more ' : ''}${n === 1 ? 'helper' : 'helpers'} finished`,
     askHead: (n) => `Needs your answer (${n}):`,
     // v0.4.0: sleep mode and the answers turbo took itself (lib/auto-answer.mjs)
@@ -235,6 +240,7 @@ const VIEW_WORDS = {
     slicesLimit: (at) => `ждёт сброса лимита подписки (около ${at}; если его обновили раньше: turbo-run limit-reset)`,
     gapRound: (k) => `круг доработки ${k}`,
     fixRound: (k) => `круг исправлений ${k}`,
+    sessionRuns: (d) => `сессия идёт ${d}`,
     helpersDone: (n, more) => `${more ? 'ещё ' : ''}${n} ${ruPlural(n, 'помощник закончил', 'помощника закончили', 'помощников закончили')}`,
     askHead: (n) => `Нужен ваш ответ (${n}):`,
     awayOn: 'Режим «ушёл» — безопасные вопросы turbo решает сам; когда вернётесь: turbo-run back',
@@ -769,9 +775,13 @@ export function buildRows(build, lang) {
     count(build.round) ? t.gapRound(build.round) : null,
     count(build.fixRound) ? t.fixRound(build.fixRound) : null,
   ].filter(Boolean).join(' · ')];
-  // the step's own session (review, verify, …): what it does now and for how long
+  // the step's own session (review, verify, …): what it does now and how long the session runs (#01122: said as the
+  // session's; beside the action of this second it read as that action's time), and the review's fixer said as such
   const s0 = build.session;
-  if (!over && s0 && typeof s0 === 'object') rows.push([`${t.nowHead}: ${doingWords(t, s0.action ?? null)}`, Number.isFinite(s0.elapsedMs) ? fmtDuration(t, s0.elapsedMs) : null].filter(Boolean).join(' · '));
+  if (!over && s0 && typeof s0 === 'object') {
+    const runs = Number.isFinite(s0.elapsedMs) ? fmtDuration(t, s0.elapsedMs) : null;
+    rows.push([`${t.nowHead}: ${s0.fixing === 'review' ? `${t.now.agent['gsd-code-fixer']} · ` : ''}${doingWords(t, s0.action ?? null)}`, runs ? t.sessionRuns(runs) : null].filter(Boolean).join(' · '));
+  }
   for (const s of slices) {
     if (!SLICE_ROWS.has(s?.state) || (over && (s.state === 'dispatched' || s.state === 'running'))) continue;
     const time = Number.isFinite(s.elapsedMs) ? fmtDuration(t, s.elapsedMs) : null;
@@ -919,16 +929,29 @@ function nowRow(t, view, lane) {
 export const STEPS = Object.freeze(['freshness', 'discuss', 'prologue', 'plan', 'gates-off', 'execute', 'restore', 'fanout', 'fix', 'final-gate', 'uat', 'close', 'integrate']);
 const GATE_STEPS = new Set(['gates-off', 'restore', 'integrate']);
 
+// A build phase's steps in order (Stage 6): lib/build.mjs BUILD_STEPS, carried here since the mod imports nothing
+// (test/view-build.test.mjs holds the two equal).
+export const BUILD_STEPS = Object.freeze(['begin', 'discuss', 'research', 'slice', 'build', 'review', 'verify', 'security', 'uat', 'tests', 'close']);
+
 // The lane's steps, each { step, state: 'done' | 'now' | 'ahead' }, from its step alone (completeStep keeps them in
 // order); a step turbo does not know is the only one; none for a phase done or no lane.
 export function phaseSteps(lane) {
-  // v0.8.1: a build phase has its own steps, told by its build rows: /turbo-phase's list would show its first step as
-  // «now» for ever (seen live: «▶ проверка актуальности — сейчас» under a build that had ended)
-  if (!lane || lane.status === 'done' || lane.job === 'annotate' || isBuild(lane)) return [];
-  const at = lane.step == null ? STEPS.length : STEPS.indexOf(lane.step);
-  if (at < 0) return [{ step: lane.step, state: 'now' }];
-  return STEPS.map((step, i) => ({ step, state: i < at ? 'done' : i === at ? 'now' : 'ahead' })).filter((s) => s.state === 'now' || !GATE_STEPS.has(s.step));
+  if (!lane || lane.status === 'done' || lane.job === 'annotate') return [];
+  // #01122: a build phase lists its own steps (v0.8.1 listed none: /turbo-phase's list showed its first step as «now»
+  // for ever), by their place against the build step: a gap round goes back to build while later steps' records of
+  // the round before may still say done. A step the build skipped (build.skipped) is left out, the current one never.
+  if (isBuild(lane)) return placed(BUILD_STEPS, lane.build.step, new Set(list(lane.build.skipped)));
+  return placed(STEPS, lane.step, GATE_STEPS);
 }
+// steps in order, each done, now or ahead against the current one (null: all done); those in left are left out, the
+// current one never
+function placed(steps, current, left) {
+  const at = current == null ? steps.length : steps.indexOf(current);
+  if (at < 0) return [{ step: current, state: 'now' }];
+  return steps.map((step, i) => ({ step, state: i < at ? 'done' : i === at ? 'now' : 'ahead' })).filter((s) => s.state === 'now' || !left.has(s.step));
+}
+// A step of the lane's list in words: a build phase's as a noun of its own (buildNoun), else /turbo-phase's.
+const stepsWord = (t, lane, step) => (isBuild(lane) ? t.buildNoun[step] ?? cut(step, 40) : stepWord(t, step));
 
 // What comes next (D4): the steps ahead joined with arrows, to the next phase or the end of the run; then when the
 // owner is needed, from what turbo knows: the question the phase waits for, or a stop for a decision without one, a
@@ -939,7 +962,7 @@ function nextOf(t, view, lane) {
   if (!lane || lane.status === 'done' || lane.job === 'annotate') return null;
   // an attended lane's steps are the stopped lane's: no chain; what it needs is its sitting's
   const attended = attendedLane(view, lane);
-  const ahead = attended ? [] : phaseSteps(lane).filter((s) => s.state === 'ahead').map((s) => stepWord(t, s.step));
+  const ahead = attended ? [] : phaseSteps(lane).filter((s) => s.state === 'ahead').map((s) => stepsWord(t, lane, s.step));
   const last = lastPhase(view, lane);
   const questions = shownQuestions(view);
   const held = questions.filter((q) => waitsFor(view, q)).length;
@@ -1007,7 +1030,10 @@ function nextSection(t, view, lane) {
 // F4, unless its merge waits for an answer of the owner's), else where it stopped: 'bad' (a stop, a failure, full mode, a lane halted alone), 'warn' (paused, held).
 const MERGING = new Set(['ready', 'prepped', 'annotated']);
 function stepHalt(view, lane) {
-  if (laneForm(view, lane) === 'running' || attendedLane(view, lane)) return null;
+  if (attendedLane(view, lane)) return null;
+  // #01122: a build's lane reads as running while its step waits for the owner's card (the build asks with
+  // keepRunning: red, as a stop for an answer) and while its runner is gone with no lane record (dead: amber, as held)
+  if (laneForm(view, lane) === 'running') return isBuild(lane) ? (lane.build.owner === true ? 'bad' : lane.build.over === 'dead' ? 'warn' : null) : null;
   const asks = shownQuestions(view).some((q) => String(q?.phase ?? '') === String(lane.phase));
   if (MERGING.has(lane.status) && lane.closeOwed !== true && !lane.halted && lane.held !== 'fullMode' && view?.supervisor?.running && !asks) return null;
   return STOPPED.has(lane.status) || lane.held === 'fullMode' || lane.halted ? 'bad' : 'warn';
@@ -1022,7 +1048,7 @@ function stepsSection(t, view, lane) {
   if (!steps.length) return null;
   const halt = stepHalt(view, lane);
   const row = (s) => {
-    const word = stepWord(t, s.step);
+    const word = stepsWord(t, lane, s.step);
     if (s.state === 'done') return text({}, text(TONES.ok, '✓'), text(TONES.dim, ` ${word}`));
     if (s.state === 'ahead') return text(TONES.dim, `· ${word}`);
     return halt ? text(toned(halt, { bold: true }), `■ ${t.stepStopped(word)}`) : text({ bold: true }, `▶ ${t.stepNow(word)}`);

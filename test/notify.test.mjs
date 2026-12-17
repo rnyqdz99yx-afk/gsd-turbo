@@ -218,7 +218,7 @@ test('notify telegram: a hanging fetch is aborted by the timeout and notify reso
 test('push and CI messages exist in en and ru with the same placeholders (S2)', () => {
   const keep = new Proxy({}, { get: (_, k) => `{${String(k)}}` });
   const holes = (m) => [...`${m.title}\n${m.body}`.matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort();
-  for (const key of ['pushDiverged', 'pushRefused', 'pushAllowed', 'pushFailed', 'ciRed', 'ciTimeout', 'ciUnavailable']) {
+  for (const key of ['pushDiverged', 'pushRefused', 'pushAllowed', 'pushFailed', 'pushStuck', 'ciRed', 'ciTimeout', 'ciUnavailable']) {
     const en = msg('en', key, keep);
     const ru = msg('ru', key, keep);
     assert.notEqual(en.title, key, key);
@@ -226,6 +226,10 @@ test('push and CI messages exist in en and ru with the same placeholders (S2)', 
     assert.deepEqual(holes(ru), holes(en), key);
   }
   assert.equal(msg('en', 'pushRefused', { phase: '3', findings: 'logs/a.log (forbidden name *.log)', remote: 'origin', branch: 'main' }).title, 'Phase 3: push refused');
+  // #01123: a push the network keeps cutting short, in words: what failed, that turbo kept trying, what to do; never git's
+  const stuck = { phase: '48', remote: 'origin', branch: 'main', minutes: 33, tries: 6 };
+  assert.deepEqual(msg('en', 'pushStuck', stuck), { title: 'Phase 48: the push keeps failing', body: 'turbo could not push the work of phase 48 to origin for 33 min (6 tries): the connection to it keeps failing. turbo keeps trying every 15 min. Check the network, or push by hand: git push origin main; turbo notices the push and goes on. Log: .planning/turbo/logs/supervisor.log' });
+  assert.deepEqual(msg('ru', 'pushStuck', stuck), { title: 'Фаза 48: отправка не проходит', body: 'turbo не может отправить работу фазы 48 в origin уже 33 мин (попыток: 6): соединение с ним не устанавливается или обрывается. turbo продолжает пробовать каждые 15 мин. Проверьте сеть или отправьте вручную: git push origin main; turbo заметит отправку и продолжит. Лог: .planning/turbo/logs/supervisor.log' });
   assert.match(msg('en', 'ciRed', { phase: '3', sha: 'abc1234', runs: 'CI (failure)', rounds: 2 }).body, /abc1234: CI \(failure\)\. The phase fixes it itself \(at most 2 rounds\)/);
   assert.deepEqual(['en', 'ru'].map((lang) => msg(lang, 'ciRed', { phase: '3', sha: 'a', runs: 'r', rounds: 2 }).title), ['CI red: phase 3', 'CI красный: фаза 3'], "the pane's words");
   assert.match(msg('ru', 'ciTimeout', { phase: '3', sha: 'a', commit: 'a', repo: '', minutes: 30, error: '; last gh error: gh: timeout' }).body, /не завершился за 30 мин; последняя ошибка gh: gh: timeout\. /);
@@ -306,7 +310,7 @@ test('a session id shows only inside the command that needs it', () => {
 
 test('the Russian notifications hold no English but commands, paths, names and the variables', () => {
   const keep = new Proxy({}, { get: (_, k) => `{${String(k)}}` });
-  const keys = ['laneNeedsOwner', 'laneStalled', 'questionsReady', 'laneDowngraded', 'ownerChecklist', 'laneBlocked', 'laneHalted', 'laneFailed', 'launchHalted', 'phaseMissing', 'workspaceUntrusted', 'noReadyPhase', 'phasesParked', 'phaseDone', 'milestoneDone', 'rangeDone', 'rangeBlocked', 'supervisorFailing', 'supervisorDown', 'pushDiverged', 'pushRefused', 'pushAllowed', 'pushFailed', 'ciRed', 'ciTimeout', 'ciUnavailable'];
+  const keys = ['laneNeedsOwner', 'laneStalled', 'questionsReady', 'laneDowngraded', 'ownerChecklist', 'laneBlocked', 'laneHalted', 'laneFailed', 'launchHalted', 'phaseMissing', 'workspaceUntrusted', 'noReadyPhase', 'phasesParked', 'phaseDone', 'milestoneDone', 'rangeDone', 'rangeBlocked', 'supervisorFailing', 'supervisorDown', 'pushDiverged', 'pushRefused', 'pushAllowed', 'pushFailed', 'pushStuck', 'ciRed', 'ciTimeout', 'ciUnavailable'];
   // commands the owner runs, as printed, and the names of tools and files
   const COMMANDS = [/\/turbo-autonomous [a-z]+(?: \{\w+\})?/g, /\/turbo-autonomous --only \{dep\}/g, /--(?:from|to|all)\b/g, /claude attach \{id\}/g, /\{turboRun\} doctor/g, /\{turboRun\} lane-status \{phase\} done/g, /turbo-phase restore, fanout, fix, final-gate и uat/g, /git push \{remote\} \{branch\}/g, /turbo-run push-allow \{phase\}(?: \{refusal\})?/g, /gh run list\{repo\} --commit \{commit\}/g, /\.planning\/turbo\/logs\/supervisor\.log/g, /ROADMAP\.md/g];
   const NAMES = new Set(['CI', 'GSD', 'Claude', 'Code', 'claude', 'turbo', 'turbo-phase', 'doctor', 'gh', 'Telegram']);

@@ -1209,9 +1209,11 @@ export function paneLines(node) {
 }
 
 // The push marks of a lane: a push that did not go out, and the CI state of the last push (S2 keeps the two apart, so
-// a refused request beside a red CI run shows both); ci false leaves the CI state out.
+// a refused request beside a red CI run shows both); ci false leaves the CI state out. #01123: a push the network cut
+// short, which turbo tries again by itself (push.retry), is no ✗ until the owner was told.
 function pushMarks(t, push, ci = true) {
-  return push ? [push.outcome !== 'pushed' ? t.pushFailed : null, ci ? CI_MARK[push.ci] ?? null : null].filter(Boolean) : [];
+  const failed = push && push.outcome !== 'pushed' && !(push.retry && typeof push.retry === 'object' && push.retry.told !== true);
+  return push ? [failed ? t.pushFailed : null, ci ? CI_MARK[push.ci] ?? null : null].filter(Boolean) : [];
 }
 
 // The one line above the prompt: turbo, each phase (running: its step and plans done, `5/9`; otherwise what happened),

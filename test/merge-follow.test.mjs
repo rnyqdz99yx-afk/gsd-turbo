@@ -18,7 +18,7 @@ import { PHASE_DIR, fakeDigest } from './helpers/lane-merge.mjs';
 process.env.CLAUDE_CONFIG_DIR = tmpDir('home');
 
 // A lane merged into main, its steps through close done (the supervisor marks integrate).
-async function merged({ push = { mode: 'off' }, remote = false } = {}) {
+async function merged({ push = { mode: 'off' }, remote = false, lang = 'en' } = {}) {
   const p = laneProject();
   let bare = null;
   if (remote) {
@@ -30,7 +30,7 @@ async function merged({ push = { mode: 'off' }, remote = false } = {}) {
   for (const s of STEPS.slice(0, STEPS.indexOf('integrate'))) completeStep(p.root, '3', s);
   finishPhase(p);
   reportReady(p);
-  const m = mergeCtx(p, { push });
+  const m = mergeCtx(p, { push, lang });
   const r = await mergeReady(m.ctx, laneOf(p));
   assert.equal(r.outcome, 'merged', r.reason);
   return { p, m, sha: r.sha, bare };
@@ -273,6 +273,41 @@ test('a later push request of the phase that found the merge on the remote alrea
   already(p.inMain('rev-parse', `${sha}~1`));
   assert.deepEqual(await mergeFollowUp(m.ctx, laneOf(p)), { outcome: 'wait', reason: `the supervisor has not pushed main at ${sha.slice(0, 12)} yet` });
   already(sha);
+  assert.deepEqual(await mergeFollowUp(m.ctx, laneOf(p)), { outcome: 'released', sha });
+  assert.equal(readLaneStatus(p.root, '3').reason, `merged into main at ${sha.slice(0, 12)}; CI none`);
+});
+
+// #01123 (seen live 2026-12-17): a push of the merge the network cut short (HTTP 408) held the phase «waiting for the
+// owner» at once, with git's English error on the owner's pane, and a push by hand was never noticed
+test('a merge whose push the network cuts short waits while the supervisor tries again; past the bound it waits for the owner in words, never git\'s; a push by hand releases it', async () => {
+  const { p, m, sha, bare } = await merged({ push: { mode: 'after-phase', ci: 'none' }, remote: true, lang: 'ru' });
+  const inner = m.ctx.deps.git;
+  m.ctx.deps.git = (args, opts) => {
+    if (args.includes('push')) throw Object.assign(new Error('error: RPC failed; HTTP 408 curl 22 The requested URL returned error: 408 / send-pack: unexpected disconnect while reading sideband packet / fatal: the remote end hung up unexpectedly'), { status: 128, transient: true });
+    return inner(args, opts);
+  };
+  const at = (min) => new Date(Date.parse('2026-10-13T13:01:00.000Z') + min * 60000);
+  await pushTick(m.ctx, at(0));
+  let r = await mergeFollowUp(m.ctx, laneOf(p));
+  assert.equal(r.outcome, 'wait');
+  assert.match(r.reason, /failed on the network; the supervisor tries again at /);
+  assert.equal(readLaneStatus(p.root, '3').status, 'ready', 'no stop while turbo tries again');
+  for (const min of [1, 3, 8, 18]) await pushTick(m.ctx, at(min));
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'wait');
+  assert.deepEqual(m.notes.filter(([k]) => k.startsWith('push')), []);
+  // 33 min and the sixth try: the owner is told, and the lane waits for them in their language, with what to do
+  await pushTick(m.ctx, at(33));
+  assert.deepEqual(m.notes.filter(([k]) => k.startsWith('push')).map(([k]) => k), ['pushStuck']);
+  r = await mergeFollowUp(m.ctx, laneOf(p));
+  const words = 'отправка фазы 3 в origin не проходит из-за сети; turbo продолжает пробовать каждые 15 мин. Проверьте сеть или отправьте вручную: git push origin main; turbo это заметит';
+  assert.deepEqual(r, { outcome: 'needs-owner', reason: words, notified: true });
+  const lane = readLaneStatus(p.root, '3');
+  assert.deepEqual([lane.status, lane.reason], ['needs-owner', words]);
+  assert.doesNotMatch(lane.reason, /RPC|HTTP|curl/);
+  // the owner pushes by hand from the main checkout: seen at the next check, before the next try; the phase is released
+  gitIn(p.root, 'push', '-q', 'origin', 'main');
+  await pushTick(m.ctx, at(34));
+  assert.equal(gitIn(p.root, 'ls-remote', bare, 'refs/heads/main').split(/\s/)[0], sha);
   assert.deepEqual(await mergeFollowUp(m.ctx, laneOf(p)), { outcome: 'released', sha });
   assert.equal(readLaneStatus(p.root, '3').reason, `merged into main at ${sha.slice(0, 12)}; CI none`);
 });

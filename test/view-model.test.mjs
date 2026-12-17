@@ -497,6 +497,10 @@ test('bandLine is one line in words: each phase (running: step and plans done; o
   assert.equal(bandLine(view({}, { push: { outcome: 'refused', sha: null, ci: null } })), 'turbo · phase 32: running plans 5/9 · ❓ 1 question waits for you · push ✗');
   assert.equal(bandLine(view(RU, { push: { outcome: 'refused', sha: null, ci: null } })), 'turbo · фаза 32: выполняются планы 5/9 · ❓ 1 вопрос ждёт вас · отправка ✗');
   assert.equal(bandLine(view({}, { push: null })), 'turbo · phase 32: running plans 5/9 · ❓ 1 question waits for you');
+  // #01123: a push the network cut short, which turbo tries again by itself, is no ✗ until the owner was told
+  const retry = (told) => ({ push: { outcome: 'failed', sha: null, ci: null, reason: 'git push to origin/main failed: fatal: early EOF', retry: { tries: 2, next: '2026-01-01T00:03:00.000Z', told } } });
+  assert.equal(bandLine(view({}, retry(false))), 'turbo · phase 32: running plans 5/9 · ❓ 1 question waits for you');
+  assert.equal(bandLine(view(RU, retry(true))), 'turbo · фаза 32: выполняются планы 5/9 · ❓ 1 вопрос ждёт вас · отправка ✗');
   // S2 keeps the latest request apart from the last push: a refused request beside the last push's red CI shows both
   assert.equal(bandLine(view({}, { push: { outcome: 'refused', sha: 'a1b2c3d', ci: 'red' }, ci: { fixes: 0, rounds: 0 } })), 'turbo · phase 32: running plans 5/9 · CI red — needs your answer · ❓ 1 question waits for you · push ✗');
   assert.equal(bandLine(view({}, { push: { outcome: 'pushed', sha: 'a1b2c3d', ci: 'cancelled' } })), 'turbo · phase 32: running plans 5/9 · ❓ 1 question waits for you · CI ?');

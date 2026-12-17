@@ -12,7 +12,7 @@ import { DEFAULTS, pushSettings } from '../lib/config.mjs';
 import { readJson, writeJsonAtomic } from '../lib/fsx.mjs';
 import { readInbox, inboxFile } from '../lib/inbox.mjs';
 import { readQuestions, writeQuestions } from '../lib/questions.mjs';
-import { openQuestions } from '../lib/view.mjs';
+import { openQuestions, pushOf } from '../lib/view.mjs';
 import { AnswerRefused, answerQuestion, deliveries } from '../lib/answers.mjs';
 import { autoChoice } from '../lib/auto-answer.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
@@ -110,6 +110,55 @@ test('createGit makes OpenSSH fail at once instead of asking for a passphrase; o
   const seen = [];
   createGit('/proj', { env: {}, exec: (cmd, args, opts) => { if (!args.includes('core.sshCommand')) seen.push(opts.env.GIT_SSH_COMMAND); return ''; } })(['-c', 'remote.origin.mirror=false', 'push', 'origin', 'x']);
   assert.deepEqual(seen, ['ssh -o BatchMode=yes']);
+});
+
+// #01123 (seen live 2026-12-17): git's whole stderr of the push that failed
+const RPC_408 = 'error: RPC failed; HTTP 408 curl 22 The requested URL returned error: 408\nsend-pack: unexpected disconnect while reading sideband packet\nfatal: the remote end hung up unexpectedly\n';
+
+test('#01123: createGit marks a fetch or a push the network cut short as transient, read in git\'s whole stderr; a failure that is the owner\'s never is', () => {
+  const thrown = (args, err) => {
+    try {
+      createGit('/proj', { exec: (cmd, a) => { if (a.includes('core.sshCommand')) throw Object.assign(new Error('x'), { status: 1 }); throw err; } })(args);
+    } catch (e) {
+      return e;
+    }
+    return null;
+  };
+  const stderr = (s) => Object.assign(new Error('Command failed'), { status: 128, stderr: s });
+  const push = ['-c', 'remote.origin.mirror=false', 'push', 'origin', 'x'];
+  const e = thrown(push, stderr(RPC_408));
+  assert.equal(e.transient, true);
+  assert.equal(e.message, 'error: RPC failed; HTTP 408 curl 22 The requested URL returned error: 408 / send-pack: unexpected disconnect while reading sideband packet / fatal: the remote end hung up unexpectedly', 'git\'s words stay the reason');
+  const network = [
+    // the ssh line the reason's last three lines leave out
+    'ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n',
+    "fatal: unable to access 'https://github.com/a/b.git/': Could not resolve host: github.com\n",
+    "fatal: unable to access 'https://github.com/a/b.git/': Failed to connect to github.com port 443 after 21040 ms: Couldn't connect to server\n",
+    "fatal: unable to access 'https://github.com/a/b.git/': Recv failure: Connection was reset\n",
+    "fatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 502\n",
+    'error: RPC failed; curl 92 HTTP/2 stream 7 was not closed cleanly: CANCEL (err 8)\nfatal: early EOF\n',
+    'kex_exchange_identification: read: Connection reset by peer\nfatal: Could not read from remote repository.\n',
+  ];
+  for (const s of network) for (const args of [push, ['fetch', '--quiet', 'origin', 'main']]) assert.equal(thrown(args, stderr(s)).transient, true, s);
+  const owners = [
+    // a pre-push hook's own words (the hook test below): no network failure
+    "fatal: unable to access 'https://[secret]@example.com/r.git/'\nerror: failed to push some refs to '/tmp/r.git'\n",
+    'remote: Permission to a/b.git denied to bot.\nfatal: unable to access \'https://github.com/a/b.git/\': The requested URL returned error: 403\n',
+    // a refusal that also hangs up: the refusal decides
+    'error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nfatal: the remote end hung up unexpectedly\n',
+    'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n',
+    "fatal: couldn't find remote ref refs/heads/feature\n",
+    ' ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to \'github.com:a/b.git\'\n',
+    'remote: error: GH006: Protected branch update failed for refs/heads/main.\n ! [remote rejected] main -> main (protected branch hook declined)\n',
+    "fatal: unable to access 'https://github.com/a/b.git/': SSL certificate problem: unable to get local issuer certificate\n",
+  ];
+  for (const s of owners) assert.ok(!thrown(push, stderr(s)).transient, s);
+  // the time limit of a fetch or a push is the network's (lib/tree-timeout.mjs, or the wrapper's backstop); of a local
+  // command, never; nor are a local command's words
+  assert.equal(thrown(push, Object.assign(new Error('x'), { status: 124, stderr: 'turbo: timed out, process tree ended\n' })).transient, true);
+  assert.equal(thrown(['fetch', 'origin'], Object.assign(new Error('x'), { code: 'ETIMEDOUT' })).transient, true);
+  assert.ok(!thrown(['log', '-p'], Object.assign(new Error('x'), { code: 'ETIMEDOUT' })).transient);
+  assert.ok(!thrown(['log', '-p'], stderr(RPC_408)).transient);
 });
 
 test('scanRange names forbidden files and secret kinds from every commit of the range, never the value', () => {
@@ -1253,8 +1302,115 @@ test('a git call that times out while the supervisor handles a request fails tha
   assert.equal(describeRecord(rec).line, 'failed: the secret scan failed: timed out after 60 s');
   const n = calls.length;
   await pushTick(ctx, NOW);
-  assert.equal(calls.length, n, 'the failed request is not tried again');
+  // the failed request is not tried again (no scan, no push); #01123: it is only checked for a push by hand, as a
+  // refusal is (the remote-tracking branch, then a fetch)
+  assert.deepEqual(calls.slice(n).map(sub), ['merge-base', 'fetch', 'merge-base']);
   assert.equal(notes.length, 1);
+});
+
+// #01123: what createGit throws for a push the network cut short (seen live 2026-12-17), while state.down holds
+function networkDown(ctx, calls, { on = 'push' } = {}) {
+  const inner = ctx.deps.git;
+  const state = { down: true };
+  ctx.deps.git = (args, opts) => {
+    if (!state.down || sub(args) !== on) return inner(args, opts);
+    calls.push(args);
+    throw Object.assign(new Error(RPC_408.trim().split('\n').join(' / ')), { status: 128, transient: true });
+  };
+  return state;
+}
+
+test('#01123: a push the network cut short is tried again by the supervisor after 1, 2, 5 and 10 min, then every 15; the owner is told once, in words, after 30 min and 5 tries; it goes through once the network is back', async () => {
+  const r = pushRepo();
+  const { ctx, calls, notes, logs } = supervisorCtx(r);
+  const net = networkDown(ctx, calls);
+  const before = r.remoteHead();
+  const sha = r.commit('src/a.mjs', 'export const a = 1;\n');
+  const req = ask(r, ctx.config.push).request;
+  const count = (s, from = 0) => calls.slice(from).filter((a) => sub(a) === s).length;
+  await pushTick(ctx, later(0));
+  let rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.requestId, rec.outcome, rec.sha, rec.retry], [req.id, 'failed', sha, { tries: 1, since: later(0).toISOString(), next: later(1).toISOString() }]);
+  assert.match(rec.reason, /^git push to origin\/main failed: error: RPC failed; HTTP 408/, 'git\'s words stay in the record');
+  assert.ok(logs.some((l) => /^push p3: failed [0-9a-f]{7}: git push to origin\/main failed: error: RPC failed/.test(l)), 'and in the log');
+  assert.deepEqual(notes, [], 'a network failure is never told at once');
+  // view --json keeps git's words and the retry; the band shows no ✗ while turbo tries again by itself
+  assert.deepEqual(pushOf(r.root, '3'), { outcome: 'failed', at: later(0).toISOString(), sha: null, ci: null, reason: rec.reason, retry: { tries: 1, next: later(1).toISOString(), told: false } });
+  // a lane waiting for it keeps waiting, and the same head asked again keeps the request, so its tries go on counting
+  assert.deepEqual(describeRecord(rec), { code: 3, line: `retrying: ${rec.reason}; the supervisor tries again at ${later(1).toISOString()}` });
+  assert.equal(ask(r, ctx.config.push).request.id, req.id);
+  // before it is due: no push and no fetch, only a look at the remote-tracking branch for a push by hand
+  let mark = calls.length;
+  await pushTick(ctx, later(0.5));
+  assert.deepEqual(calls.slice(mark).map(sub), ['merge-base']);
+  // due at 1, 3, 8, 18 and 33 min; told at the first try that is 30 min or more after the first failure and the fifth
+  // try or later (the sixth, at 33 min)
+  for (const [min, tries, next] of [[1, 2, 3], [3, 3, 8], [8, 4, 18], [18, 5, 33]]) {
+    mark = calls.length;
+    await pushTick(ctx, later(min));
+    rec = readJson(recordFile(r.root, '3'));
+    assert.deepEqual([rec.retry.tries, rec.retry.next, rec.retry.told, count('fetch', mark), count('push', mark)], [tries, later(next).toISOString(), undefined, 1, 1], `${min} min`);
+  }
+  assert.deepEqual(notes, []);
+  await pushTick(ctx, later(33));
+  rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual(rec.retry, { tries: 6, since: later(0).toISOString(), next: later(48).toISOString(), told: true });
+  assert.deepEqual(notes, [{ key: 'pushStuck', vars: { phase: '3', remote: 'origin', branch: 'main', minutes: 33, tries: 6 } }]);
+  assert.deepEqual(describeRecord(rec), { code: 1, line: `failed: ${rec.reason}; the supervisor keeps trying every 15 min, and the owner was told` });
+  assert.equal(pushOf(r.root, '3').retry.told, true);
+  // told once; it keeps trying every 15 min
+  await pushTick(ctx, later(40));
+  await pushTick(ctx, later(48));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).retry.tries, readJson(recordFile(r.root, '3')).retry.next, notes.length], [7, later(63).toISOString(), 1]);
+  assert.equal(r.remoteHead(), before);
+  // the network is back: the next try pushes, and nothing more is told
+  net.down = false;
+  await pushTick(ctx, later(63));
+  rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.requestId, rec.outcome, rec.sha, rec.retry, r.remoteHead(), notes.length], [req.id, 'pushed', sha, undefined, sha, 1]);
+});
+
+test('#01123: a failed push is checked for a push by hand, as a refusal is: one that is not the network\'s waits for the owner, a retry until it is due; a push by hand ends either', async () => {
+  // a failing pre-push hook: not the network, so told once and never tried again by turbo
+  const r = pushRepo();
+  const { ctx, calls, notes } = supervisorCtx(r);
+  const hook = path.join(r.root, '.git', 'hooks', 'pre-push');
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, '#!/bin/sh\necho "pre-push: the checks failed" >&2\nexit 1\n');
+  fs.chmodSync(hook, 0o755);
+  const sha = r.commit('src/a.mjs', 'export const a = 1;\n');
+  const req = ask(r, ctx.config.push).request;
+  await pushTick(ctx, later(0));
+  let rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.outcome, rec.retry], ['failed', undefined]);
+  assert.deepEqual(notes.map((n) => n.key), ['pushFailed']);
+  await pushTick(ctx, later(20));
+  assert.equal(readJson(recordFile(r.root, '3')).outcome, 'failed', 'not pushed: it waits for the owner');
+  // the owner pushes it by hand, past the hook: seen at the next check, never pushed, scanned or told again
+  r.sh('push', '-q', '--no-verify', 'origin', 'main');
+  let mark = calls.length;
+  await pushTick(ctx, later(21));
+  rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.requestId, rec.outcome, rec.already, rec.sha], [req.id, 'pushed', true, sha]);
+  assert.deepEqual(calls.slice(mark).map(sub), ['merge-base']);
+  assert.deepEqual(notes.map((n) => n.key), ['pushFailed']);
+
+  // a network failure the supervisor tries again: a push by hand from this checkout ends it before the next try is due,
+  // with no fetch
+  const q = pushRepo();
+  const s = supervisorCtx(q);
+  networkDown(s.ctx, s.calls);
+  const sha2 = q.commit('src/b.mjs', 'export const b = 2;\n');
+  ask(q, s.ctx.config.push);
+  await pushTick(s.ctx, later(0));
+  assert.equal(readJson(recordFile(q.root, '3')).retry.tries, 1);
+  q.sh('push', '-q', 'origin', 'main');
+  mark = s.calls.length;
+  await pushTick(s.ctx, later(0.5));
+  rec = readJson(recordFile(q.root, '3'));
+  assert.deepEqual([rec.outcome, rec.already, rec.sha, rec.retry], ['pushed', true, sha2, undefined]);
+  assert.deepEqual(s.calls.slice(mark).map(sub), ['merge-base']);
+  assert.deepEqual(s.notes, []);
 });
 
 test('a tick starts no new push or CI work once its time budget is used; a watch it skipped goes first in the next tick', async () => {

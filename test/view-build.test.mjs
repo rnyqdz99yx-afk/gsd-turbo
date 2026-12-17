@@ -388,6 +388,31 @@ test('#01122 look: the chain of a build phase ends with the next phase the super
   }
 });
 
+// A red CI the phase fixes itself is said by Now on the older path; a build lane has no Now of its own (nowOf), so
+// with a question open (the verdict then speaks of the question) the pane said nothing of it but the band's CI ✗
+test('a build lane whose red CI the phase fixes itself says so under its line, once, amber', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const E = '\x1b';
+  const base = viewOf(buildLaneProject({ step: 'tests', at: 'tests', role: 'fixer', steps: DONE_BEFORE }));
+  const red = (over = {}) => ({ ...base, ...over, lanes: [{ ...base.lanes[0], push: { outcome: 'pushed', sha: 'a1b2c3d', at: null, ci: 'red' }, ci: { fixes: 1, rounds: 2 } }] });
+  const q = { id: 'q1', phase: '5', plan: '05-04', task: '1', kind: 'decision', header: 'Deploy', question: 'Deploy after green CI?', options: [{ label: 'Yes' }, { label: 'Stop' }], allowOther: true, state: 'open', rev: 1 };
+  const asked = red({ questions: [q] });
+  const line = (v, lang = 'en') => formatView({ ...v, ui: { ...v.ui, lang } }, { color: true }).split('\n').filter((l) => /CI red|CI красный/.test(l));
+  assert.deepEqual(line(asked), [`${E}[33m  CI red — the phase fixes it itself (attempt 1 of 2), nothing needed from you${E}[0m`]);
+  assert.deepEqual(line(asked, 'ru'), [`${E}[33m  CI красный — фаза чинит сама (попытка 1 из 2), от вас ничего не нужно${E}[0m`]);
+  // with no question the verdict says it: not twice
+  assert.equal(line(red()).length, 1);
+  assert.match(line(red())[0], /^.*Phase 5 — running all tests .* · CI red — the phase fixes it itself/);
+  // the pane draws the card as a card: the lines above it are the text view's
+  const above = (lines) => lines.slice(0, lines.findIndex((l) => /^(Needs your answer|Нужен ваш ответ)/.test(l)));
+  for (const lang of ['en', 'ru']) {
+    const x = { ...asked, ui: { ...asked.ui, lang } };
+    assert.deepEqual(above(pane.paneLines(pane.render(x))), above(formatView(x).split('\n')), lang);
+    const y = { ...red(), ui: { ...base.ui, lang } };
+    assert.equal(formatView(y), pane.paneLines(pane.render(y)).join('\n'), lang);
+  }
+});
+
 test('the band names the build step', async () => {
   const pane = await import('../mod/hooks/view-model.mjs');
   assert.match(pane.bandLine(viewOf(buildLaneProject())), /phase 5: building slices/);

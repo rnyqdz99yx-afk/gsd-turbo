@@ -133,6 +133,27 @@ test('#40: the probe reads Claude Code\'s usage-limit wrap-up note in a lane ses
   assert.equal(probe.limitNote('ffffffff', since), null);
 });
 
+// #40 (v0.11.24): the session recorded failed under the note and Claude Code then cut its turn off with its own stop. The
+// supervisor reads both on the one transcript (lib/supervisor.mjs limitStep): the stop for the wait, the note for the
+// resume. The two shapes are the ones above.
+test('#40: on one transcript with the wrap-up note, the session\'s own words and Claude Code\'s stop last, the probe reads both the stop and the note', () => {
+  const base = tmpDir('limit-both');
+  const root = path.join(base, 'app');
+  fs.mkdirSync(root);
+  const home = path.join(base, 'home');
+  const dir = projectDirFor(home, root);
+  writeJob(home, JOB, { sessionId: SID, cwd: root });
+  const GRACE = "[Usage limit reached; a short grace allowance remains, then this turn is cut off without warning. Judge what's left.]";
+  const LIMIT = "You've hit your 5-hour limit · resets 1:20am (Asia/Bangkok)";
+  const note = { ...entry.user(GRACE, at('10:20')), isMeta: true, turnCompanion: true, usageLimitNote: 'wrap_up' };
+  const stop = { ...entry.assistant({ ts: at('10:23'), text: LIMIT }), isApiErrorMessage: true, error: 'rate_limit', message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: LIMIT }] } };
+  writeSession(dir, SID, [entry.assistant({ ts: at('10:00'), text: 'working' }), note, entry.assistant({ ts: at('10:21'), text: 'The usage limit was reached: recording failed.' }), entry.toolResult('toolu_01DDDDDDDDDDDDDDDDDDDDDD', 'lane prep-2: failed', at('10:22')), stop]);
+  const probe = createLaneProbe(root, { CLAUDE_CONFIG_DIR: home });
+  const since = Date.parse(at('10:15'));
+  assert.deepEqual(probe.limit(JOB, since), { limit: '5-hour', resets: '1:20am (Asia/Bangkok)', atMs: Date.parse(at('10:23')) });
+  assert.deepEqual(probe.limitNote(JOB, since), { note: 'wrap_up', atMs: Date.parse(at('10:20')) });
+});
+
 test('v0.3.3: a wake for checkpoint answers and the lane\'s own question names both; a new full session takes the lane\'s own one itself', () => {
   const p = answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'], lane: [{ id: 'ask-2', option: 1, label: 'Go -on' }] });
   assert.match(p, /^The owner answered the questions phase 32 stopped for: 32-09-t2\. Deliver them first: .* The owner answered the question you asked at your stop: ask-2 \(option 1, Go -on\)\. .*--delivered ask-2 --path lane\. Then go on with the turbo-phase skill for phase 32 /);

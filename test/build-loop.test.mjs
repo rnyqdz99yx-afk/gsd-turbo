@@ -1686,6 +1686,29 @@ test('#49: a list of files in the condition given with the grant option allows t
   }
 });
 
+// Seen live on 0.11.23: the fixer's question answered with the grant option, and the condition's Files list granted one
+// more file; the log said the grant allows it, yet the same fixer, woken with that answer, asked for that very file two
+// minutes later. The answer that wakes the fixer names every file the grant covers; an answer that grants nothing, none.
+test('the answer that wakes the fixer names every file its grant covers: the card\'s Files line and the list in the condition', async (t) => {
+  for (const [option, words] of [[1, 'Allowed paths: src/extra.js'], [2, 'Allowed paths: src/extra.js']]) {
+    const r = await scopeFixRig(t, { files: BOTH });
+    const asked = [];
+    every(t, () => {
+      const q = openCard(r.root);
+      if (!q || asked.some((a) => a.id === q.id)) return false;
+      asked.push(q);
+      answerQuestion({ root: r.root, phase: '5', id: q.id, option: isAsk(q) ? option : 3, by: 'agent', laneRunning: true, ...(isAsk(q) ? { condition: words } : {}) });
+      return false;
+    });
+    assert.equal(await runStep(r.ctx, 'build'), option === 1 ? 'done' : 'stopped', r.lines.join('\n'));
+    const resumed = r.f.calls().find((c) => c.stdin.startsWith(`The answer to the question you asked (${asked[0].id})`));
+    assert.ok(resumed, 'the fixer was resumed with the answer');
+    const named = 'The option chosen allows these files outside slice 05-01 for this fix: src/shared.js, src/extra.js.';
+    if (option === 1) assert.ok(resumed.stdin.includes(named), resumed.stdin);
+    else assert.ok(!resumed.stdin.includes('The option chosen allows'), resumed.stdin);
+  }
+});
+
 test('#49: a path the condition only mentions, a directory or a pattern in its list allow nothing more: the guard keeps the file for the scope card', async (t) => {
   // the list is the run of paths right after its label: a sentence or an aside after it is no part of it
   for (const words of ['but do not touch src/extra.js', 'Files: src/, src/*.js, ../src/extra.js', 'Allowed paths: src/shared.js. Do not touch src/extra.js', 'Files: src/shared.js (src/extra.js stays as it is)', 'Files: src/shared.js but never src/extra.js']) {

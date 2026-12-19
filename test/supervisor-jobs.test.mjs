@@ -927,7 +927,7 @@ test('#40: the commits of a failed prep job a slot prepare kept aside are logged
   h.ctx.deps.slots.prepare = (slot, job) => ({ ...prepare(slot, job), kept });
   const s = await tick(freshLanes(), h.ctx);
   assert.deepEqual(Object.keys(s.lanes), ['annotate']);
-  const line = `slot 1: the failed prep-48 job's commits on turbo/prep-48 touch only what that job may change, or GSD's STATE.md after its discuss; kept under refs/turbo/kept/prep-48-20261205T030000Z (git log refs/turbo/kept/prep-48-20261205T030000Z in ${h.slots[0].path})`;
+  const line = `slot 1: the failed prep-48 job's commits on turbo/prep-48 touch only what that job may change, or .planning/STATE.md; kept under refs/turbo/kept/prep-48-20261205T030000Z (git log refs/turbo/kept/prep-48-20261205T030000Z in ${h.slots[0].path})`;
   assert.deepEqual(h.logs.filter((l) => l.includes('refs/turbo/kept')), [line], h.logs.join('\n'));
   assert.deepEqual(h.notes, []);
   // a refusal after the keep (a failed install, say) still names the kept ref, once

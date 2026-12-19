@@ -594,6 +594,47 @@ test('#40: a note the session worked past does not go with a later stop: an hour
   assert.deepEqual([s.lanes['prep-2'], s.jobsFailed?.['prep-2']?.why], [undefined, 'failed']);
 });
 
+// Second review (S2b): a note whose read failed was never marked. The read threw once, the wait went by the stop, and
+// after the plain resume and the session's answer the same note began a 15-minute note wait at the second check.
+test('#40: a note whose read failed is spent at the stop it came before: after the plain wait and the session\'s answer, it begins no note wait', async () => {
+  const h = prepLane();
+  let s = await tick(freshLanes(), h.ctx);
+  const t = limitProbes(h, s.lanes['prep-2'].sessionId);
+  const read = h.ctx.deps.lanes.limitNote;
+  let fail = true;
+  h.ctx.deps.lanes.limitNote = (...a) => {
+    if (fail) {
+      fail = false;
+      throw new Error('EBUSY: resource busy or locked, read');
+    }
+    return read(...a);
+  };
+  h.advance(1);
+  t.note = Date.parse(h.at());
+  h.advance(1);
+  t.cut = Date.parse(h.at());
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lanes['prep-2'].limit.until, s.lanes['prep-2'].limit.note], ['2026-01-01T09:01:00.000Z', undefined]);
+  // the reset, the plain resume; the woken session works, answers and ends its turn, with no failed record
+  h.advance(540);
+  s = await tick(s, h.ctx);
+  assert.equal(h.resumed.at(-1).prompt, LIMIT_RESUME_TEXT);
+  h.agentOf('prep-2').state = 'working';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  h.advance(1);
+  t.answered = Date.parse(h.at());
+  h.advance(1);
+  h.agentOf('prep-2').state = 'blocked';
+  for (let i = 0; i < 3; i++) {
+    s = await tick(s, h.ctx);
+    h.advance(1);
+  }
+  assert.deepEqual([s.lanes['prep-2'].sessionId, h.logs.filter((l) => /^lane prep-2: .*wrap up/.test(l)), s.lanes['prep-2'].noteWaits], [t.id, [], undefined]);
+});
+
 // Review (S7): the answer after a wait narrowed lane.limit and dropped its last resume, so at the next check the note was
 // floored at the launch only, and the same note began a second wait and counted again.
 test('#40: a note that began a wait is spent for good: after the owner wakes the session by hand and it answers, the same note begins no second wait', async () => {

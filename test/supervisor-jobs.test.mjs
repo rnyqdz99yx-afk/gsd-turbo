@@ -8,7 +8,7 @@ import { ownerQuestionsFile, readJobStatus, writeJobStatus, writeLaneStatus } fr
 import { acquireGate, heldGates } from '../lib/gate-locks.mjs';
 import { inboxWakePrompt } from '../lib/wake.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
-import { LIMIT_NOTE_RESUME_TEXT } from '../lib/headless.mjs';
+import { LIMIT_NOTE_RESUME_TEXT, LIMIT_RESUME_TEXT } from '../lib/headless.mjs';
 
 // L2's fake: each call takes the next outcome; merged marks the phase complete in main and records the merge state,
 // as L2 does; the slot stays held until mergeFollowUp releases it (reconcile R5). An empty list is L2's wait for a
@@ -505,6 +505,42 @@ test('#40: when the waits in a row run out on a stop with a note, the lane is le
   assert.deepEqual([lim.gaveUp, lim.spent, s.lanes['prep-2'].noteWaits, s.jobsFailed], [true, undefined, undefined, undefined]);
   assert.ok(h.logs.includes(`lane prep-2: the account's usage limit did not reset in 2 waits; session ${t.id} is left to the usual checks`), h.logs.join('\n'));
   // the session answers and ends its turn: that note begins no wait later either
+  h.advance(1);
+  t.answered = Date.parse(h.at());
+  for (let i = 0; i < 2; i++) {
+    h.advance(1);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([h.logs.filter((l) => /^lane prep-2: .*wrap up/.test(l)), s.lanes['prep-2'].noteWaits], [[], undefined]);
+});
+
+// Review (S5): a note, then two hours of work in the same turn, then Claude Code's stop. The note went with the stop: the
+// resume was the note's, launchedAt moved and a note wait was counted, so a real failed recorded between them would have
+// been set aside.
+test('#40: a note long before Claude Code\'s stop in the same turn does not go with it: a plain wait, launchedAt stays, no note wait counted; the note begins no wait later', async () => {
+  const h = prepLane();
+  let s = await tick(freshLanes(), h.ctx);
+  const t = limitProbes(h, s.lanes['prep-2'].sessionId);
+  t.resets = null;
+  h.advance(1);
+  t.note = Date.parse(h.at());
+  // the turn goes on for two hours
+  for (let i = 0; i < 12; i++) {
+    h.advance(10);
+    s = await tick(s, h.ctx);
+  }
+  const launched = s.lanes['prep-2'].launchedAt;
+  t.cut = Date.parse(h.at());
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  const lim = s.lanes['prep-2'].limit;
+  assert.deepEqual([lim.waits, lim.note, s.lanes['prep-2'].noteWaits], [1, undefined, undefined]);
+  // the wait is over: the plain resume, and what the session recorded before it still counts
+  h.advance(16);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([h.resumed.at(-1).prompt, s.lanes['prep-2'].launchedAt], [LIMIT_RESUME_TEXT, launched]);
+  // it answers in its own words and ends its turn: the old note begins no wait
   h.advance(1);
   t.answered = Date.parse(h.at());
   for (let i = 0; i < 2; i++) {

@@ -516,8 +516,9 @@ test('#40: a note long before Claude Code\'s stop in the same turn does not go w
   t.resets = null;
   h.advance(1);
   t.note = Date.parse(h.at());
-  // the turn goes on for two hours
+  // the turn goes on for two hours, the session working in its own words
   for (let i = 0; i < 12; i++) {
+    t.answered = Date.parse(h.at());
     h.advance(10);
     s = await tick(s, h.ctx);
   }
@@ -540,6 +541,57 @@ test('#40: a note long before Claude Code\'s stop in the same turn does not go w
     s = await tick(s, h.ctx);
   }
   assert.deepEqual([h.logs.filter((l) => /^lane prep-2: .*wrap up/.test(l)), s.lanes['prep-2'].noteWaits], [[], undefined]);
+});
+
+// Second review (S9): a note, an hour of work in the session's own words, a real failed, silence past stall_minutes, the
+// stall wake, and Claude Code's stop at once. Measured from the stall wake, the stop came a minute after it and the note
+// went with it: the resume was the note's and the real failed was set aside, where main failed the job.
+test('#40: a note the session worked past does not go with a later stop: an hour of work, a real failed, the stall wake and a stop at once give the plain wait, and the failed counts', async () => {
+  const h = prepLane();
+  let s = await tick(freshLanes(), h.ctx);
+  const t = limitProbes(h, s.lanes['prep-2'].sessionId);
+  let quiet = null;
+  h.ctx.deps.lanes.activity = (sid) => ({ lastMs: sid === t.id && quiet ? quiet : Date.parse(h.at()), active: 0, calls: [] });
+  h.advance(1);
+  t.note = Date.parse(h.at());
+  // an hour of work in its own words
+  for (let i = 0; i < 6; i++) {
+    h.advance(10);
+    t.answered = Date.parse(h.at());
+    s = await tick(s, h.ctx);
+  }
+  // a real failure, recorded; then silence past stall_minutes, and the stall wake
+  h.advance(1);
+  writeJobStatus(h.root, { kind: 'prep', phase: '2' }, 'failed', { reason: 'a real failure', at: h.at() });
+  t.answered = Date.parse(h.at());
+  quiet = Date.parse(h.at());
+  h.advance(16);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.resumed.map((r) => r.prompt), ['Wake stall prep 2']);
+  const launched = s.lanes['prep-2'].launchedAt;
+  // Claude Code stops the woken turn at once
+  h.advance(1);
+  t.cut = Date.parse(h.at());
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  const lim = s.lanes['prep-2'].limit;
+  assert.deepEqual([lim.note, lim.until, s.lanes['prep-2'].noteWaits], [undefined, '2026-01-01T09:01:00.000Z', undefined]);
+  assert.ok(h.logs.includes(`lane prep-2: the account's usage limit stopped session ${t.id} (resets 9am (UTC)); it goes on in the same session after 2026-01-01T09:01:00.000Z; nothing wakes it until then`), h.logs.join('\n'));
+  // the reset: the plain resume, launchedAt stays
+  h.advance(480);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([h.resumed.at(-1).prompt, s.lanes['prep-2'].launchedAt], [LIMIT_RESUME_TEXT, launched]);
+  // it answers and ends its turn: its real failed ends the job, as on main
+  quiet = null;
+  h.agentOf('prep-2').state = 'working';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  t.answered = Date.parse(h.at());
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lanes['prep-2'], s.jobsFailed?.['prep-2']?.why], [undefined, 'failed']);
 });
 
 // Review (S7): the answer after a wait narrowed lane.limit and dropped its last resume, so at the next check the note was

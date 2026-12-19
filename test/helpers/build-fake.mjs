@@ -311,7 +311,8 @@ export function claudeHome() {
 }
 
 // A build project, a scripted act and the fake claude running it, with the build deps that use them.
-// -> { root, phaseDir, rel, git, write, commit, a, f, deps, lines (what ctx.log wrote) }
+// -> { root, phaseDir, rel, git, write, commit, a, f, deps, lines (what ctx.log wrote), notified (the owner's
+// notifications the build sent: { key, vars, lang }; never a real one in a test) }
 export async function buildRig({ project = {}, script = {}, deps = {} } = {}) {
   const { runSession, resumeSession } = await import('../../lib/headless.mjs');
   const { fakeClaude } = await import('./fake-claude.mjs');
@@ -320,14 +321,18 @@ export async function buildRig({ project = {}, script = {}, deps = {} } = {}) {
   const a = buildAct(dir, script);
   const f = fakeClaude(dir, { act: a.act });
   const lines = [];
+  const notified = [];
   const all = {
     runSession: (o) => runSession(o, { bin: f.bin, pollMs: 100 }),
     resumeSession: (id, text, o) => resumeSession(id, text, o, { bin: f.bin, pollMs: 100 }),
     pollMs: 20,
     log: (l) => lines.push(l),
+    notify: (config, key, vars) => {
+      notified.push({ key, vars, lang: config?.lang });
+    },
     ...deps,
   };
-  return { ...p, a, f, deps: all, lines };
+  return { ...p, a, f, deps: all, lines, notified };
 }
 
 // <dir>/bin with a claude that runs <dir>/fake-claude.cjs (fakeClaude's script): claude.cmd as an npm shim (resolveBin

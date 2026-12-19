@@ -8,8 +8,10 @@ import { compactPlan } from './helpers/slices.mjs';
 import { laneProject } from './helpers/lane-merge.mjs';
 import { fakeGsdCore, setStrictComplete } from './helpers/fake-gsd.mjs';
 import { ISOLATED } from './helpers/slots.mjs';
-import { BUILD_STEPS, haltQuestion, openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
-import { readQuestions, askOwner } from '../lib/questions.mjs';
+import { BUILD_STEPS, adoptRound, haltQuestion, openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
+import { failingTests, failureSigns } from '../lib/build-queue.mjs';
+import { msg } from '../lib/messages.mjs';
+import { readQuestions, askOwner, laneQuestion } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { applyUatResults, parseUat } from '../lib/uat.mjs';
@@ -323,6 +325,167 @@ test('v0.11.7: a full run red only on tests that pass when run again alone count
   assert.match(seen[0].question, /the tests stay red after one fix/);
   assert.equal(red.ctx.state.flakes, undefined);
   assert.ok(red.lines.some((l) => l.endsWith('build: the 1 red test of the full run stays red when run again alone')), red.lines.join('\n'));
+});
+
+// --- #42: a full run red only in tests red at the phase base ---------------------------------------------------------
+
+// #42 (a full run red in 105 files, each one red at the phase base the same way: suites that need a disposable database
+// and fail on purpose without its variable, and two timing tests; the fixer changed nothing, and the card offered Try
+// again, which runs the same command): the phase's full run still excuses none of them, on purpose, but it sends no
+// fixer for a red that holds nothing of this phase, and its card says so and what changes it. The build step's base
+// record is set here as baseRedOf keeps it (its tests, and how each fails there).
+const dbRed = (tests) => ({ code: 1, out: ['✖ failing tests:', '', ...tests.flatMap(([file, name, why]) => [`test at ${file}:3:1`, `✖ ${name} (12ms)`, `  Error: ${why}`, '']), 'ℹ tests 3', `ℹ fail ${tests.length}`, ''].join('\n') });
+const A_DB = ['test/a.test.js', 'a', 'needs the database'];
+const B_NEW = ['test/b.test.js', 'b', 'expected 2, got 1'];
+const redSpec = (name, why) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('${name}', () => { assert.fail('${why}'); });\n`;
+const dbFiles = (x) => {
+  x.write('test/a.test.js', redSpec('a', 'needs the database'));
+  x.write('test/b.test.js', redSpec('b', 'expected 2, got 1'));
+  x.commit('test: a and b');
+};
+const BASE_LOG = (r) => path.join(runDir(r.root), 'build-p5', 'tests-base-abc1234.log');
+function setBaseRed(r, base) {
+  const { out } = dbRed(base);
+  r.ctx.state.baseRed = { sha: r.ctx.state.base, green: false, tests: failingTests(out, { roots: [r.root] }), known: true, why: null, log: BASE_LOG(r), signs: failureSigns(out, { roots: [r.root] }), lockMissing: null, at: '2026-12-01T00:00:00.000Z' };
+  r.ctx.save();
+}
+// Answers the open cards of phase 5 in turn with the options given, and keeps them in seen.
+function answerInTurn(t, root, options, seen = []) {
+  every(t, () => {
+    const q = readQuestions(root, '5').find((x) => x.state === 'open' && !seen.some((y) => y.id === x.id));
+    if (!q) return false;
+    answerQuestion({ root, phase: '5', id: q.id, option: options[seen.length], by: 'pane', laneRunning: true });
+    seen.push(q);
+    return seen.length >= options.length;
+  });
+  return seen;
+}
+const fullFixers = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
+const BASE_Q = {
+  en: "Phase 5: the phase's full test run is red only in tests that were already red before this phase started. What should the build do?",
+  ru: 'Фаза 5: полный прогон тестов фазы красный только в тестах, которые были красными ещё до начала этой фазы. Что делать сборке?',
+};
+const BASE_CONTEXT = {
+  en: (n) => `${n === 1 ? 'This test was' : `These ${n} tests were`} red before this phase started and ${n === 1 ? 'fails' : 'fail'} the same way now, so no fixer was sent: nothing of this phase is red. The phase's full test run ${n === 1 ? 'does not excuse it' : 'excuses none of them'}, so as the tests stand here it cannot be green. The ways out: give the tests what they need on this machine (\`lanes.preflight\` starts their services, \`lanes.env\` sets their values), or set a \`test.full\` that can be green here. Try again is for after that change.`,
+  ru: (n) => `${n === 1 ? 'Этот тест был красным' : `Эти тесты (${n}) были красными`} ещё до начала этой фазы и ${n === 1 ? 'падает' : 'падают'} так же, поэтому исправляющего не запускали: красного от этой фазы нет. Полный прогон тестов фазы ${n === 1 ? 'его не прощает' : 'не прощает ни одного из них'}, поэтому, пока тесты здесь такие, зелёным он не станет. Выход: дать тестам то, что им нужно на этом компьютере (\`lanes.preflight\` запускает их службы, \`lanes.env\` задаёт их значения), или задать \`test.full\`, который здесь может быть зелёным. «Ещё раз» — после такого изменения.`,
+};
+
+test('#42: the card of a full run red only in tests red before the phase: plain words in both languages, the ways out, no machine line; the base and the config in the details', () => {
+  const config = 'D:\\home\\dev\\app\\.planning\\turbo\\config.json';
+  for (const lang of ['en', 'ru']) {
+    for (const n of [1, 105]) {
+      const now = Array.from({ length: n }, (_, i) => `test/db${i}.test.js > reads row ${i}`);
+      const env = { en: 'connections to this machine itself failed in several test files at once', ru: 'подключения к самому этому компьютеру не удались сразу в нескольких файлах тестов', sign: 'connect ECONNREFUSED 127.0.0.1' };
+      const facts = { variant: 'base', whole: false, now, line: '', log: 'D:\\home\\dev\\app\\.planning\\turbo\\run\\build-p5\\tests-full-1.log', step: 'tests', env, base: { sha: 'abc1234def5678', log: 'D:\\home\\dev\\app\\.planning\\turbo\\run\\build-p5\\tests-base-abc1234.log' }, config };
+      const h = haltQuestion('red', { phase: '5', lang, facts });
+      assert.equal(h.question, BASE_Q[lang]);
+      assert.equal(h.context, BASE_CONTEXT[lang](n), 'the base words alone: no count line, no machine line that says Try again fits');
+      assert.deepEqual(h.options.map((o) => o.label), lang === 'en' ? ['Try again', 'Stop here'] : ['Ещё раз', 'Остановить']);
+      const card = laneQuestion({ ...h, phase: '5', id: 'ask-1', lang });
+      assert.equal(card.context, h.context, 'the card keeps the context whole');
+      for (const line of [`red at the phase base abc1234 too, failing there the same way: all ${n}; the base run's log: ${facts.base.log}`, `the turbo config the next full run reads: ${config}`, `environment signature: ${env.sign}`, 'step: tests']) assert.ok(card.details.includes(line), card.details.join('\n'));
+    }
+  }
+});
+
+test('#42: a full run red only in tests red at the phase base, failing there the same way: no fixer; the card says so, and Try again runs the full run again', async (t) => {
+  const r = await closeRig(t, { turbo: { 'test-changed': [dbRed([A_DB]), dbRed([A_DB])] }, setup: dbFiles });
+  setBaseRed(r, [A_DB]);
+  const seen = answerInTurn(t, r.root, [1, 2]);
+  assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
+  assert.equal(fullFixers(r).length, 0, 'nothing of this phase to fix');
+  assert.equal(r.turbo.calls.filter((c) => c.args[0] === 'test-changed').length, 2, 'the full run, and again after Try again');
+  assert.deepEqual(seen.map((q) => q.question), [BASE_Q.en, BASE_Q.en]);
+  assert.equal(seen[0].context, BASE_CONTEXT.en(1));
+  const sha = r.ctx.state.base.slice(0, 7);
+  for (const line of ['red now (1): test/a.test.js > a', `red at the phase base ${sha} too, failing there the same way: all 1; the base run's log: ${BASE_LOG(r)}`, `the turbo config the next full run reads: ${path.join(r.root, '.planning', 'turbo', 'config.json')}`, 'step: tests']) assert.ok(seen[0].details.includes(line), seen[0].details.join('\n'));
+  const text = r.lines.join('\n');
+  // its red test ran alone first, as for any red full run: red there too
+  assert.match(text, /: the 1 red test of the full run stays red when run again alone$/m);
+  assert.match(text, new RegExp(`: the full test run is red only in tests red at the phase base ${sha} that fail there the same way \\(1: test/a\\.test\\.js > a\\): nothing of this phase is red, so no fixer; the phase's full run excuses none of them$`, 'm'));
+  assert.equal(readLaneStatus(r.root, '5').reason, "phase 5 build stopped at step tests: the phase's full test run is red only in tests that were already red before this phase started");
+  assert.equal(r.ctx.state.baseRed.excused, undefined, 'the full run excuses nothing, so nothing is recorded as excused');
+});
+
+test('#42: a full run red in a test of this phase beside one red at the phase base: the fixer as before; the card counts the one red before the phase', async (t) => {
+  const r = await closeRig(t, { turbo: { 'test-changed': [dbRed([A_DB, B_NEW]), dbRed([A_DB, B_NEW])] }, setup: dbFiles, script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
+  setBaseRed(r, [A_DB]);
+  const seen = answerNext(t, r.root, '5', 2);
+  assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
+  assert.equal(fullFixers(r).length, 1);
+  assert.match(seen[0].question, /the tests stay red after one fix/);
+  assert.match(seen[0].context, /Red tests now: 2\. Of them, red before this phase too and failing the same way: 1; the phase's full test run excuses none of them\./);
+  assert.ok(seen[0].details.includes('red at the phase base too, failing there the same way (1): test/a.test.js > a'), seen[0].details.join('\n'));
+  assert.match(r.lines.join('\n'), new RegExp(`: of the 2 red tests of the full run, 1 was red at the phase base ${r.ctx.state.base.slice(0, 7)} and fails there the same way; the phase's full run excuses none of them$`, 'm'));
+});
+
+test('#42: a test red at the phase base that fails another way in the full run is this phase\'s red: its fixer, then the red card', async (t) => {
+  const r = await closeRig(t, { turbo: { 'test-changed': [dbRed([A_DB]), dbRed([A_DB])] }, setup: dbFiles, script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
+  setBaseRed(r, [['test/a.test.js', 'a', 'connection refused']]);
+  const seen = answerNext(t, r.root, '5', 2);
+  assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
+  assert.equal(fullFixers(r).length, 1);
+  assert.match(seen[0].question, /the tests stay red after one fix/);
+  assert.match(r.lines.join('\n'), /base red: a test red at the phase base fails another way now, so it counts as red/);
+});
+
+test('#42: with no record of the phase base, or a green one, a red full run goes as before: no base run, its fixer, the red card', async (t) => {
+  for (const base of [null, 'green']) {
+    const r = await closeRig(t, { turbo: { 'test-changed': [dbRed([A_DB]), dbRed([A_DB])] }, setup: dbFiles, script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
+    if (base) {
+      r.ctx.state.baseRed = { sha: r.ctx.state.base, green: true, tests: [], known: true, why: null, log: null, at: '2026-12-01T00:00:00.000Z' };
+      r.ctx.save();
+    }
+    const seen = answerNext(t, r.root, '5', 2);
+    assert.equal(await runStep(r.ctx, 'tests'), 'stopped', String(base));
+    assert.equal(fullFixers(r).length, 1, String(base));
+    assert.match(seen[0].question, /the tests stay red after one fix/, String(base));
+    assert.ok(!r.lines.some((l) => /phase base/.test(l)), r.lines.join('\n'));
+  }
+});
+
+// #42 (the issue's point 1): a phase base red in named tests is told when the base run keeps it, not only in the log
+// line at the end of the build step: the log and one notification of the owner (no card: the phase goes on). Two red
+// merges here, each red only in that test: the base runs once, and it is told once.
+test('#42: a phase base red in named tests is told once, when its run keeps it: the log and one notification, no card; the merges excuse them', async (t) => {
+  const old = dbRed([A_DB]);
+  let baseRuns = 0;
+  const baseTests = async (root, dir, phase) => {
+    baseRuns++;
+    const log = path.join(dir, `build-p${phase}`, 'tests-base-abc1234.log');
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.writeFileSync(log, old.out);
+    return { green: false, code: 1, log, tests: failingTests(old.out, { roots: [root] }), whole: null, signs: failureSigns(old.out, { roots: [root] }), leftover: null };
+  };
+  const r = await buildRig({
+    project: { config: { test: { full: 'node old-red.cjs' } } },
+    script: { slices: { '05-01': { files: { 'src/a.js': 'module.exports = 1;\n' } }, '05-02': { files: { 'src/b.js': 'module.exports = 2;\n' } } } },
+    deps: { baseTests },
+  });
+  r.write('old-red.cjs', `process.stdout.write(${JSON.stringify(old.out)});\nprocess.exitCode = 1;\n`);
+  r.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js'] }));
+  r.write(`${REL}/05-02-PLAN.md`, compactPlan({ id: '05-02', files: ['src/b.js'] }));
+  r.commit('docs: plans');
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => ctx.release());
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  adoptRound(ctx, { round: 0 });
+  assert.equal(await runStep(ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.equal(baseRuns, 1);
+  assert.deepEqual(readQuestions(r.root, '5'), [], 'no card');
+  assert.deepEqual(Object.values(ctx.state.slices).map((s) => s.tests), ['green', 'green'], 'the merges excuse it');
+  assert.equal(ctx.state.baseRedTold, ctx.state.base);
+  const config = path.join(r.root, '.planning', 'turbo', 'config.json');
+  const log = path.join(ctx.runDir, 'build-p5', 'tests-base-abc1234.log');
+  assert.deepEqual(r.notified, [{ key: 'baseRedAhead', vars: { phase: '5', n: 1, list: 'test/a.test.js > a', config, log }, lang: 'en' }], 'told once');
+  assert.match(r.lines.join('\n'), new RegExp(`: the phase base's 1 red test is excused in this build's merges, but the phase's full test run \\(the tests and close steps\\) excuses none: as the tests stand it cannot be green; the ways out: give the tests what they need on this machine \\(lanes\\.preflight, lanes\\.env\\) or set a test\\.full that can be green \\(${config.replace(/[\\.()]/g, '\\$&')}\\); a notification goes to the owner$`, 'm'));
+  const [n] = r.notified;
+  const en = msg('en', n.key, n.vars);
+  assert.equal(en.title, 'Phase 5: tests red before it started (1)');
+  assert.equal(en.body, `Its merges excuse them (test/a.test.js > a), but its full test run at the end excuses none, so as the tests stand it cannot be green and the phase will stop there. The phase goes on meanwhile. Give the tests what they need on this machine (lanes.preflight starts their services, lanes.env sets their values) or set a test.full that can be green, in ${config}. The base run's log: ${log}`);
+  const ru = msg('ru', n.key, n.vars);
+  assert.equal(ru.title, 'Фаза 5: тестов, красных ещё до её начала: 1');
+  assert.equal(ru.body, `Её слияния их прощают (test/a.test.js > a), но полный прогон тестов в конце фазы не прощает ни одного, поэтому, пока тесты такие, зелёным он не станет и фаза на нём остановится. Пока фаза идёт дальше. Дайте тестам то, что им нужно на этом компьютере (lanes.preflight запускает их службы, lanes.env задаёт их значения), или задайте test.full, который может быть зелёным, в ${config}. Лог прогона базы: ${log}`);
 });
 
 test('push: off by default; on, push-request --wait until it ends; CI red → one fixer per round', async (t) => {

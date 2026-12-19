@@ -334,7 +334,7 @@ test('#40: a prep session Claude Code makes wrap up again at each wake waits for
   assert.deepEqual([h.resumed.length, s.lanes['prep-2'].limit.waits, s.lanes['prep-2'].noteWaits, s.lanes['prep-2'].limit.until !== null], [1, 1, 2, true], 'a second wait, counted');
   await wake();
   assert.equal(h.resumed.length, 2);
-  assert.ok(h.logs.includes(`lane prep-2: Claude Code's wrap-up note came again after 2 waits of session ${w.id} for the account's usage limit; the job ends failed`), h.logs.join('\n'));
+  assert.ok(h.logs.includes(`lane prep-2: Claude Code's wrap-up note came again after 2 waits of the job (session ${w.id}) for the account's usage limit; the job ends failed`), h.logs.join('\n'));
   // the job ends failed: its lane gone, its slot released, its own failed record kept
   assert.deepEqual([s.lanes['prep-2'], s.jobsFailed?.['prep-2']?.why, h.released], [undefined, 'usageLimit', [[2, 'failed']]]);
   assert.equal(readJobStatus(h.root, { kind: 'prep', phase: '2' }).reason, 'usage limit reached after discuss: CONTEXT.md committed; prologue not run');
@@ -464,7 +464,7 @@ test('#40: a job\'s waits for the wrap-up note are counted across its sessions: 
   noted();
   s = await tick(s, h.ctx);
   assert.deepEqual([s.lanes['prep-2'], s.jobsFailed?.['prep-2']?.why, h.launched.length], [undefined, 'usageLimit', 3]);
-  assert.ok(h.logs.includes(`lane prep-2: Claude Code's wrap-up note came again after 1 waits of session ${second} for the account's usage limit; the job ends failed`), h.logs.join('\n'));
+  assert.ok(h.logs.includes(`lane prep-2: Claude Code's wrap-up note came again after 1 wait of the job (session ${second}) for the account's usage limit; the job ends failed`), h.logs.join('\n'));
 });
 
 // Review (S3): the bound of waits in a row ran out on a stop with a note while the job's note waits were within theirs:

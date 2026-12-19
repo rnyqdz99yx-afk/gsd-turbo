@@ -8,7 +8,7 @@ import { dirNameMatchesPhase } from '../lib/phase-files.mjs';
 import { readProgress, readPrepProgress } from '../lib/phase-progress.mjs';
 import { localRunDir } from '../lib/paths.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
-import { allowedFor, annotateAllowed, outOfScope, prepAllowed } from '../lib/prep.mjs';
+import { allowedFor, annotateAllowed, asideAllowed, outOfScope, prepAllowed } from '../lib/prep.mjs';
 
 test('dirNameMatchesPhase: GSD\'s directory token, exact', () => {
   assert.ok(dirNameMatchesPhase('05-auth', '5'));
@@ -34,6 +34,19 @@ test('annotateAllowed: the ROADMAP, lanes.json and the decision files only', () 
   assert.ok(allowedFor({ kind: 'prep', phase: '5' })('.planning/phases/05-a/x.md'));
   assert.ok(allowedFor({ kind: 'annotate', phase: null })('.planning/ROADMAP.md'));
   assert.throws(() => allowedFor({ kind: 'phase', phase: '5' }), /no planning-only merge for a phase job/);
+});
+
+// #40 (v0.11.24): a failed prep that got as far as GSD's own commit after discuss (discuss-phase-assumptions, step
+// update_state: STATE.md alone) kept its slot refused for the rest of the run, as STATE.md is outside its phase directory.
+test('#40: asideAllowed: what a failed job\'s commits may touch to be kept aside: the job\'s own paths, and for a prep also GSD\'s STATE.md; the merge\'s predicate is unchanged', () => {
+  const prep = asideAllowed({ kind: 'prep', phase: '5' });
+  for (const p of ['.planning/phases/05-auth/05-CONTEXT.md', '.planning/phases/05-auth/05-DISCUSSION-LOG.md', '.planning/STATE.md']) assert.ok(prep(p), p);
+  for (const p of ['.planning/ROADMAP.md', '.planning/REQUIREMENTS.md', '.planning/config.json', '.planning/state.json', '.planning/STATE-ARCHIVE.md', '.planning/phases/06-x/06-CONTEXT.md', 'STATE.md', '.planning/phases/05-auth/../../STATE.md', 'src/a.js']) assert.ok(!prep(p), p);
+  const markup = asideAllowed({ kind: 'annotate', phase: null });
+  assert.ok(markup('.planning/ROADMAP.md'));
+  assert.ok(!markup('.planning/STATE.md'), 'the markup runs no GSD workflow');
+  assert.ok(!allowedFor({ kind: 'prep', phase: '5' })('.planning/STATE.md'), 'a prep\'s STATE.md never merges into main');
+  assert.throws(() => asideAllowed({ kind: 'phase', phase: '5' }), /no planning-only merge for a phase job/);
 });
 
 test('outOfScope: the net diff from the base and the uncommitted paths', () => {

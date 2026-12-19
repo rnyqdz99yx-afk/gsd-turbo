@@ -475,6 +475,45 @@ test('#40: a job\'s waits for the wrap-up note are counted across its sessions: 
   assert.ok(h.logs.includes(`lane prep-2: Claude Code's wrap-up note came again after 1 waits of session ${second} for the account's usage limit; the job ends failed`), h.logs.join('\n'));
 });
 
+// Review (S3): the bound of waits in a row ran out on a stop with a note while the job's note waits were within theirs:
+// the lane gave up as before, but the count took a note wait for a wait that never began.
+test('#40: when the waits in a row run out on a stop with a note, the lane is left to the usual checks and no note wait is counted for the wait that did not begin', async () => {
+  const h = prepLane();
+  h.ctx.deps.limitMaxWaits = 2;
+  let s = await tick(freshLanes(), h.ctx);
+  const t = limitProbes(h, s.lanes['prep-2'].sessionId);
+  t.resets = null;
+  // two plain stops in a row, no answer between
+  for (let i = 0; i < 2; i++) {
+    h.advance(1);
+    t.cut = Date.parse(h.at());
+    h.agentOf('prep-2').state = 'blocked';
+    h.advance(1);
+    s = await tick(s, h.ctx);
+    h.advance(16);
+    s = await tick(s, h.ctx);
+  }
+  // the third: a note, then Claude Code's stop a minute later
+  h.advance(1);
+  t.note = Date.parse(h.at());
+  h.advance(1);
+  t.cut = Date.parse(h.at());
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  const lim = s.lanes['prep-2'].limit;
+  assert.deepEqual([lim.gaveUp, lim.spent, s.lanes['prep-2'].noteWaits, s.jobsFailed], [true, undefined, undefined, undefined]);
+  assert.ok(h.logs.includes(`lane prep-2: the account's usage limit did not reset in 2 waits; session ${t.id} is left to the usual checks`), h.logs.join('\n'));
+  // the session answers and ends its turn: that note begins no wait later either
+  h.advance(1);
+  t.answered = Date.parse(h.at());
+  for (let i = 0; i < 2; i++) {
+    h.advance(1);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([h.logs.filter((l) => /^lane prep-2: .*wrap up/.test(l)), s.lanes['prep-2'].noteWaits], [[], undefined]);
+});
+
 // Review (S7): the answer after a wait narrowed lane.limit and dropped its last resume, so at the next check the note was
 // floored at the launch only, and the same note began a second wait and counted again.
 test('#40: a note that began a wait is spent for good: after the owner wakes the session by hand and it answers, the same note begins no second wait', async () => {

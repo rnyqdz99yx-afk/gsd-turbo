@@ -380,7 +380,11 @@ test('#42: the card of a full run red only in tests red before the phase: plain 
       assert.equal(h.question, BASE_Q[lang]);
       assert.equal(h.context, BASE_CONTEXT[lang](n), 'the base words alone: no count line, no machine line that says Try again fits');
       assert.deepEqual(h.options.map((o) => o.label), lang === 'en' ? ['Try again', 'Stop here'] : ['Ещё раз', 'Остановить']);
+      // review of #42: Try again is for after a change, so the card recommends Stop here (turbo-run resume after the
+      // change does what Try again does); an assistant that takes the recommended option never loops on the same run
+      assert.equal(h.recommended, 2);
       const card = laneQuestion({ ...h, phase: '5', id: 'ask-1', lang });
+      assert.deepEqual(card.options.map((o) => [o.label, o.recommended]), lang === 'en' ? [['Stop here', true], ['Try again', false]] : [['Остановить', true], ['Ещё раз', false]]);
       assert.equal(card.context, h.context, 'the card keeps the context whole');
       for (const line of [`red at the phase base abc1234 too, failing there the same way: all ${n}; the base run's log: ${facts.base.log}`, `the turbo config the next full run reads: ${config}`, `environment signature: ${env.sign}`, 'step: tests']) assert.ok(card.details.includes(line), card.details.join('\n'));
     }
@@ -390,7 +394,8 @@ test('#42: the card of a full run red only in tests red before the phase: plain 
 test('#42: a full run red only in tests red at the phase base, failing there the same way: no fixer; the card says so, and Try again runs the full run again', async (t) => {
   const r = await closeRig(t, { turbo: { 'test-changed': [dbRed([A_DB]), dbRed([A_DB])] }, setup: dbFiles });
   setBaseRed(r, [A_DB]);
-  const seen = answerInTurn(t, r.root, [1, 2]);
+  // the card puts its recommended option, Stop here, first: Try again is its option 2
+  const seen = answerInTurn(t, r.root, [2, 1]);
   assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
   assert.equal(fullFixers(r).length, 0, 'nothing of this phase to fix');
   assert.equal(r.turbo.calls.filter((c) => c.args[0] === 'test-changed').length, 2, 'the full run, and again after Try again');
@@ -423,7 +428,7 @@ test('#42: a full run red in a test of this phase beside one red at the phase ba
 test('#42: a fixer that leaves only tests red at the phase base: the base card after it, no second fixer', async (t) => {
   const r = await closeRig(t, { turbo: { 'test-changed': [dbRed([A_DB, B_NEW]), dbRed([A_DB])] }, setup: dbFiles, script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
   setBaseRed(r, [A_DB]);
-  const seen = answerNext(t, r.root, '5', 2);
+  const seen = answerNext(t, r.root, '5', 1); // Stop here, the base card's first and recommended option
   assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
   assert.equal(fullFixers(r).length, 1, 'the fixer of the red test of this phase, then none');
   assert.equal(r.turbo.calls.filter((c) => c.args[0] === 'test-changed').length, 2);

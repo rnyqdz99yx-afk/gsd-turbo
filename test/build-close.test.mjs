@@ -344,9 +344,8 @@ const dbFiles = (x) => {
   x.commit('test: a and b');
 };
 const BASE_LOG = (r) => path.join(runDir(r.root), 'build-p5', 'tests-base-abc1234.log');
-function setBaseRed(r, base) {
-  const { out } = dbRed(base);
-  r.ctx.state.baseRed = { sha: r.ctx.state.base, green: false, tests: failingTests(out, { roots: [r.root] }), known: true, why: null, log: BASE_LOG(r), signs: failureSigns(out, { roots: [r.root] }), lockMissing: null, at: '2026-12-01T00:00:00.000Z' };
+function setBaseRed(r, base, { out = dbRed(base).out, signs = failureSigns(out, { roots: [r.root] }) } = {}) {
+  r.ctx.state.baseRed = { sha: r.ctx.state.base, green: false, tests: failingTests(out, { roots: [r.root] }), known: true, why: null, log: BASE_LOG(r), signs, lockMissing: null, at: '2026-12-01T00:00:00.000Z' };
   r.ctx.save();
 }
 // Answers the open cards of phase 5 in turn with the options given, and keeps them in seen.
@@ -431,6 +430,30 @@ test('#42: a fixer that leaves only tests red at the phase base: the base card a
   assert.equal(seen[0].question, BASE_Q.en);
   assert.equal(seen[0].context, BASE_CONTEXT.en(1));
 });
+
+// review of #42: the full run's judgement keeps a test as red at the base, failing there the same way, only when both
+// runs show how it fails, in more than its own name. A failure line missing at the base or in the full run, or jest's
+// title line (failureSigns takes «● <suite> › <name>» as the failure of its file), compares nothing: the test is this
+// phase's red, and goes the old way (its fixer, then the plain card). Runs alone are off here: the judgement alone.
+const NODE_NO_LINE = { code: 1, out: ['✖ failing tests:', '', 'test at test/a.test.js:3:1', '✖ a (12ms)', '', 'ℹ tests 3', 'ℹ fail 1', ''].join('\n') };
+const jestRed = (why) => ({ code: 1, out: ['FAIL test/db.test.js', '  ● db › reads a row', '', `    Error: ${why}`, '', '      at Object.<anonymous> (test/db.test.js:3:11)', '', 'Tests:       1 failed, 2 passed, 3 total', ''].join('\n') });
+for (const [what, run, base] of [
+  ['no failure line at the phase base', dbRed([A_DB]), (r) => setBaseRed(r, [A_DB], { signs: {} })],
+  ['no failure line in the full run', NODE_NO_LINE, (r) => setBaseRed(r, [A_DB])],
+  ['only the test\'s own name as its failure (jest\'s title line)', jestRed('expected 2, got 1'), (r) => setBaseRed(r, [], { out: jestRed('DATABASE_URL is not set').out })],
+]) {
+  test(`#42 review: a test red at the phase base with ${what} is no base red for the full run: its fixer, then the plain card`, async (t) => {
+    const r = await closeRig(t, { turbo: { 'test-changed': [run, run] }, script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
+    base(r);
+    r.ctx.settings.flakeRerun = false;
+    const seen = answerNext(t, r.root, '5', 2);
+    assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
+    assert.equal(fullFixers(r).length, 1, 'its fixer');
+    assert.match(seen[0].question, /the tests stay red after one fix/);
+    assert.doesNotMatch(r.lines.join('\n'), /the full test run is red only in tests red at the phase base/);
+    assert.match(r.lines.join('\n'), /base red: (?:a test|\d+ tests) red at the phase base that the full run cannot compare with the base: (?:its|their) failure (?:line is|lines are) missing on one side or (?:says|say) no more than the test's own name, so (?:it counts|they count) as this phase's red/);
+  });
+}
 
 test('#42: a test red at the phase base that fails another way in the full run is this phase\'s red: its fixer, then the red card', async (t) => {
   const r = await closeRig(t, { turbo: { 'test-changed': [dbRed([A_DB]), dbRed([A_DB])] }, setup: dbFiles, script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });

@@ -486,7 +486,7 @@ const pyCut = (why) => ({ code: 1, out: ['F', '=================================
 // 'test failed', at the base and after the phase alike
 const NODE_EXIT = { code: 1, out: ['✖ failing tests:', '', 'test at test/exit.test.js:1:1', '✖ test/exit.test.js (78.6ms)', "  'test failed'", '', 'ℹ tests 1', 'ℹ fail 1', ''].join('\n') };
 // jest --verbose: what stands first under its FAIL line is a describe name, or, with no describe, a «✕ <name> (N ms)» line
-const jestVerbose = (why, { describe = true } = {}) => ({ code: 1, out: ['FAIL test/db.test.js', ...(describe ? ['  db', '    ✕ reads a row (3 ms)', '    ✓ other (1 ms)', '', '  ● db › reads a row'] : ['  ✕ reads a row (3 ms)', '  ✓ other (1 ms)', '', '  ● reads a row']), '', `    Error: ${why}`, '', 'Tests:       1 failed, 1 passed, 2 total', ''].join('\n') });
+const jestVerbose = (why, { describe = true, passedFirst = false } = {}) => ({ code: 1, out: ['FAIL test/db.test.js', ...(describe ? ['  db', '    ✕ reads a row (3 ms)', '    ✓ other (1 ms)', '', '  ● db › reads a row'] : [...(passedFirst ? ['  ✓ other (1 ms)', '  ✕ reads a row (3 ms)'] : ['  ✕ reads a row (3 ms)', '  ✓ other (1 ms)']), '', '  ● reads a row']), '', `    Error: ${why}`, '', 'Tests:       1 failed, 1 passed, 2 total', ''].join('\n') });
 for (const [what, run, base, named] of [
   ['no failure line at the phase base', dbRed([A_DB]), (r) => setBaseRed(r, [A_DB], { signs: {} }), 'test/a.test.js > a'],
   ['no failure line in the full run', NODE_NO_LINE, (r) => setBaseRed(r, [A_DB]), 'test/a.test.js > a'],
@@ -495,6 +495,7 @@ for (const [what, run, base, named] of [
   ['node\'s bare \'test failed\' in both runs', NODE_EXIT, (r) => setBaseRed(r, [], { out: NODE_EXIT.out }), 'test/exit.test.js'],
   ['jest --verbose, a describe name first under its FAIL line', jestVerbose('TypeError: row.id is not a function'), (r) => setBaseRed(r, [], { out: jestVerbose('DATABASE_URL is not set').out }), 'test/db.test.js'],
   ['jest --verbose, a «✕» line first under its FAIL line', jestVerbose('TypeError: row.id is not a function', { describe: false }), (r) => setBaseRed(r, [], { out: jestVerbose('DATABASE_URL is not set', { describe: false }).out }), 'test/db.test.js'],
+  ['jest --verbose, a passed test\'s «✓» line first under its FAIL line', jestVerbose('TypeError: row.id is not a function', { describe: false, passedFirst: true }), (r) => setBaseRed(r, [], { out: jestVerbose('DATABASE_URL is not set', { describe: false, passedFirst: true }).out }), 'test/db.test.js'],
 ]) {
   test(`#42 review: a test red at the phase base with ${what} is no base red for the full run: its fixer, then the plain card`, { timeout: 120000 }, async (t) => {
     const r = await closeRig(t, { turbo: { 'test-changed': [run, run] }, script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });

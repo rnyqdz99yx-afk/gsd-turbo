@@ -366,8 +366,8 @@ const BASE_Q = {
   ru: 'Фаза 5: полный прогон тестов фазы красный только в тестах, которые были красными ещё до начала этой фазы. Что делать сборке?',
 };
 const BASE_CONTEXT = {
-  en: (n) => `${n === 1 ? 'This test was' : `These ${n} tests were`} red before this phase started and ${n === 1 ? 'fails' : 'fail'} the same way now, so no fixer was sent: nothing of this phase is red. The phase's full test run ${n === 1 ? 'does not excuse it' : 'excuses none of them'}, so as the tests stand here it cannot be green. The ways out: give the tests what they need on this machine (\`lanes.preflight\` starts their services, \`lanes.env\` sets their values), or set a \`test.full\` that can be green here. Try again is for after that change.`,
-  ru: (n) => `${n === 1 ? 'Этот тест был красным' : `Эти тесты (${n}) были красными`} ещё до начала этой фазы и ${n === 1 ? 'падает' : 'падают'} так же, поэтому исправляющего не запускали: красного от этой фазы нет. Полный прогон тестов фазы ${n === 1 ? 'его не прощает' : 'не прощает ни одного из них'}, поэтому, пока тесты здесь такие, зелёным он не станет. Выход: дать тестам то, что им нужно на этом компьютере (\`lanes.preflight\` запускает их службы, \`lanes.env\` задаёт их значения), или задать \`test.full\`, который здесь может быть зелёным. «Ещё раз» — после такого изменения.`,
+  en: (n) => `${n === 1 ? 'This test was' : `These ${n} tests were`} red before this phase started and ${n === 1 ? 'fails' : 'fail'} the same way now: nothing of this phase is red, so there is nothing for a fixer to fix. The phase's full test run ${n === 1 ? 'does not excuse it' : 'excuses none of them'}, so as the tests stand here it cannot be green. The ways out: give the tests what they need on this machine (\`lanes.preflight\` starts their services, \`lanes.env\` sets their values), or set a \`test.full\` that can be green here. Try again is for after that change.`,
+  ru: (n) => `${n === 1 ? 'Этот тест был красным' : `Эти тесты (${n}) были красными`} ещё до начала этой фазы и ${n === 1 ? 'падает' : 'падают'} так же: красного от этой фазы нет, поэтому исправляющему здесь нечего чинить. Полный прогон тестов фазы ${n === 1 ? 'его не прощает' : 'не прощает ни одного из них'}, поэтому, пока тесты здесь такие, зелёным он не станет. Выход: дать тестам то, что им нужно на этом компьютере (\`lanes.preflight\` запускает их службы, \`lanes.env\` задаёт их значения), или задать \`test.full\`, который здесь может быть зелёным. «Ещё раз» — после такого изменения.`,
 };
 
 test('#42: the card of a full run red only in tests red before the phase: plain words in both languages, the ways out, no machine line; the base and the config in the details', () => {
@@ -417,6 +417,19 @@ test('#42: a full run red in a test of this phase beside one red at the phase ba
   assert.match(seen[0].context, /Red tests now: 2\. Of them, red before this phase too and failing the same way: 1; the phase's full test run excuses none of them\./);
   assert.ok(seen[0].details.includes('red at the phase base too, failing there the same way (1): test/a.test.js > a'), seen[0].details.join('\n'));
   assert.match(r.lines.join('\n'), new RegExp(`: of the 2 red tests of the full run, 1 was red at the phase base ${r.ctx.state.base.slice(0, 7)} and fails there the same way; the phase's full run excuses none of them$`, 'm'));
+});
+
+// the fixer of this phase's own red leaves only the base red: the base card after it, whose words hold for a run that
+// had a fixer before it as well
+test('#42: a fixer that leaves only tests red at the phase base: the base card after it, no second fixer', async (t) => {
+  const r = await closeRig(t, { turbo: { 'test-changed': [dbRed([A_DB, B_NEW]), dbRed([A_DB])] }, setup: dbFiles, script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
+  setBaseRed(r, [A_DB]);
+  const seen = answerNext(t, r.root, '5', 2);
+  assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
+  assert.equal(fullFixers(r).length, 1, 'the fixer of the red test of this phase, then none');
+  assert.equal(r.turbo.calls.filter((c) => c.args[0] === 'test-changed').length, 2);
+  assert.equal(seen[0].question, BASE_Q.en);
+  assert.equal(seen[0].context, BASE_CONTEXT.en(1));
 });
 
 test('#42: a test red at the phase base that fails another way in the full run is this phase\'s red: its fixer, then the red card', async (t) => {

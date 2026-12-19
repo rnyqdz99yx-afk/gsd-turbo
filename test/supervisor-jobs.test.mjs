@@ -443,6 +443,79 @@ test('#40: a wrap-up note check that fails does not cancel Claude Code\'s stop r
   assert.ok(h.logs.includes(`lane prep-2: the account's usage limit stopped session ${t.id} (resets 9am (UTC)); it goes on in the same session after 2026-01-01T09:01:00.000Z; nothing wakes it until then`), h.logs.join('\n'));
 });
 
+// Review (S7): the answer after a wait narrowed lane.limit and dropped its last resume, so at the next check the note was
+// floored at the launch only, and the same note began a second wait and counted again.
+test('#40: a note that began a wait is spent for good: after the owner wakes the session by hand and it answers, the same note begins no second wait', async () => {
+  const h = prepLane();
+  let s = await tick(freshLanes(), h.ctx);
+  const t = limitProbes(h, s.lanes['prep-2'].sessionId);
+  h.advance(1);
+  t.note = Date.parse(h.at());
+  h.advance(1);
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lanes['prep-2'].limit.note, s.lanes['prep-2'].limit.notes], ['wrap_up', 1]);
+  // the owner opens the session: it works again, answers in its own words and ends its turn, with no new note
+  h.agentOf('prep-2').state = 'working';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  h.advance(1);
+  t.answered = Date.parse(h.at());
+  h.advance(1);
+  h.agentOf('prep-2').state = 'blocked';
+  for (let i = 0; i < 3; i++) {
+    s = await tick(s, h.ctx);
+    h.advance(1);
+  }
+  assert.equal(h.logs.filter((l) => /^lane prep-2: .*wrap up/.test(l)).length, 1, h.logs.join('\n'));
+  assert.deepEqual([s.lanes['prep-2'].limit.until ?? null, s.lanes['prep-2'].limit.notes], [null, 1]);
+});
+
+// Review (S1): the note's threshold took the stall wake in. A note, failed, a session silent past stall_minutes, the stall
+// wake, and Claude Code's stop of the woken turn at once: the note was older than the wake and not read, the wait was the
+// plain one, launchedAt stayed, and the failed record from under the note failed the job after the resume.
+test('#40: a note before a stall wake still goes with the stop that cut the woken turn off: the job waits, resumes by the note, and its failed record no longer counts', async () => {
+  const h = prepLane();
+  let s = await tick(freshLanes(), h.ctx);
+  const t = limitProbes(h, s.lanes['prep-2'].sessionId);
+  let quiet = null;
+  h.ctx.deps.lanes.activity = (sid) => ({ lastMs: sid === t.id && quiet ? quiet : Date.parse(h.at()), active: 0, calls: [] });
+  h.advance(1);
+  t.note = Date.parse(h.at());
+  h.advance(1);
+  writeJobStatus(h.root, { kind: 'prep', phase: '2' }, 'failed', { reason: 'usage limit reached after discuss', at: h.at() });
+  quiet = Date.parse(h.at());
+  // alive and silent past stall_minutes: the stall wake
+  h.advance(16);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.resumed.map((r) => r.prompt), ['Wake stall prep 2']);
+  // Claude Code stops the woken turn at once
+  h.advance(1);
+  t.cut = Date.parse(h.at());
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  const lim = s.lanes['prep-2'].limit;
+  assert.deepEqual([lim.note, lim.until, s.jobsFailed], ['wrap_up', '2026-01-01T09:01:00.000Z', undefined]);
+  // the reset: the session resumes its job by the note's path
+  h.advance(600);
+  s = await tick(s, h.ctx);
+  assert.equal(h.resumed.at(-1).prompt, `${LIMIT_NOTE_RESUME_TEXT} Wake limit prep 2`);
+  assert.equal(s.lanes['prep-2'].launchedAt, h.at());
+  // it answers in its own words and ends its turn: the failed record from under the note fails nothing
+  quiet = null;
+  h.agentOf('prep-2').state = 'working';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  t.answered = Date.parse(h.at());
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.ok(s.lanes['prep-2']);
+  assert.deepEqual([s.jobsFailed, h.released], [undefined, []]);
+});
+
 test('phases come first: while a ready phase waits for a slot no job starts (D9)', async () => {
   const h = lanesHarness({ phases: [P('1'), P('2')], slots: 1, lanes: annotated({ 1: A('a/**'), 2: A('b/**') }), jobs: () => [{ kind: 'prep', phase: '3' }] });
   const s = await tick(freshLanes(), h.ctx);

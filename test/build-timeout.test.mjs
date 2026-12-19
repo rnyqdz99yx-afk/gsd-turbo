@@ -233,3 +233,102 @@ test('the run of the phase as it stands, for a red put off, ended by the time li
   assert.match(text, /: the last test run ran out of time and was ended: it names no red test, so no fixer; the tests run again$/m);
   assert.match(text, /: the retest is green$/m);
 });
+
+// --- the full run of the tests and close steps (fullTests) -------------------------------------------------------------
+
+// #39, the part 0.11.12 left open: the full run (TURBO_FULL=1 turbo-run test-changed) of the tests and close steps that
+// its time limit ended still got its fixer. deps.turbo is recorded here: `runs` are the results of the step's
+// test-changed runs in order (then green), each written to the run's log as the build's own turbo runner does
+// (lib/build.mjs turboRunner, checked on a real run: exit 124 and the time limit's line last in the log).
+const FULL_LIMIT_Q = { code: 124, out: `[turbo-test] full: TURBO_FULL=1\n✖ a returns 1 (2.1ms)\n............................${TREE_MARK}\n` };
+const FULL_LIMIT_V = { code: 124, out: `[turbo-test] full: TURBO_FULL=1\ntests/test_fast.py::test_ok PASSED\ntests/test_slow.py::test_waits ${TREE_MARK}\n` };
+const FULL_RED = { code: 1, out: 'red\n' };
+const FULL_TIMEOUT_CONTEXT = TIMEOUT_CONTEXT.en.replace('(30 min)', '(120 min)');
+async function fullRig(t, runs, { fixes = [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } = {}) {
+  const calls = [];
+  const turbo = async (args, o = {}) => {
+    calls.push({ args, o });
+    const v = args[0] === 'test-changed' ? runs.shift() ?? { code: 0, out: '' } : { code: 0, out: '' };
+    if (o.logFile) fs.appendFileSync(o.logFile, v.out);
+    return v;
+  };
+  const r = await buildRig({ script: { fixes }, deps: { turbo } });
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => end(ctx));
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  ctx.save();
+  return { r, ctx, full: () => calls.filter((c) => c.args[0] === 'test-changed') };
+}
+// Answers the open cards of phase 5 in turn with the options given, and keeps them in seen.
+function answerInTurn(t, root, options, seen = []) {
+  const timer = setInterval(() => {
+    try {
+      const q = readQuestions(root, '5').find((x) => x.state === 'open' && !seen.some((y) => y.id === x.id));
+      if (!q || seen.length >= options.length) return;
+      answerQuestion({ root, phase: '5', id: q.id, option: options[seen.length], by: 'pane', laneRunning: true });
+      seen.push(q);
+    } catch { /* again */ }
+  }, 15);
+  t.after(() => clearInterval(timer));
+  return seen;
+}
+
+test('the full run of the tests step that its time limit ended: no fixer, nothing run alone, the full run again; green then, the step goes on', LIMIT, async (t) => {
+  const { r, ctx, full } = await fullRig(t, [FULL_LIMIT_Q]);
+  assert.equal(await runStep(ctx, 'tests'), 'done', r.lines.join('\n'));
+  assert.equal(fixers(r).length, 0, 'no fixer for a run the time limit ended');
+  assert.equal(full().length, 2, 'the full run and the full run again');
+  assert.deepEqual(readQuestions(r.root, '5'), [], 'no card');
+  const text = r.lines.join('\n');
+  assert.match(text, /: the full test run ran out of time: TURBO_FULL=1 turbo-run test-changed was ended at its limit of 120 min; it names no red test$/m);
+  assert.match(text, /: the last full test run ran out of time and was ended: it names no red test, so nothing runs alone and no fixer; the full run runs again$/m);
+  assert.doesNotMatch(text, /the full test run is red|run again alone|\.{3}turbo: timed out/);
+});
+
+test('the full run ended by its time limit twice: no fixer, the card names the time limit and the test that was running', LIMIT, async (t) => {
+  const { r, ctx, full } = await fullRig(t, [FULL_LIMIT_V, FULL_LIMIT_V]);
+  const seen = answerAll(t, r.root, 2);
+  assert.equal(await runStep(ctx, 'tests'), 'stopped', r.lines.join('\n'));
+  assert.equal(fixers(r).length, 0, 'no fixer for a run the time limit ended');
+  assert.equal(full().length, 2);
+  assert.deepEqual(seen.map((q) => q.question), [TIMEOUT_Q.en]);
+  assert.equal(seen[0].context, FULL_TIMEOUT_CONTEXT);
+  for (const line of ['time limit: 120 min', 'the test running when the run was ended: tests/test_slow.py::test_waits', 'step: tests']) assert.ok(seen[0].details.includes(line), seen[0].details.join('\n'));
+  assert.match(r.lines.join('\n'), /: the full test run ran out of time: TURBO_FULL=1 turbo-run test-changed was ended at its limit of 120 min; it names no red test; the test running then: tests\/test_slow\.py::test_waits$/m);
+  assert.equal(readLaneStatus(r.root, '5').reason, 'phase 5 build stopped at step tests: the test run did not finish within its time limit, so it says nothing about the code');
+});
+
+test('a full run the time limit ended, then a full run that finishes red: that red gets its fixer as any red', LIMIT, async (t) => {
+  const { r, ctx, full } = await fullRig(t, [FULL_LIMIT_Q, FULL_RED]);
+  const seen = answerAll(t, r.root, 2);
+  assert.equal(await runStep(ctx, 'tests'), 'done', r.lines.join('\n'));
+  assert.deepEqual(seen, [], 'no card');
+  assert.equal(fixers(r).length, 1, 'the fixer of the red the second run found');
+  assert.equal(full().length, 3, 'the run the time limit ended, the red run, the run after the fixer');
+  assert.match(r.lines.join('\n'), /: the full test run is red \(exit 1\)$/m);
+});
+
+test('a full run red, its fixer, and the run after it ended by the time limit: the time limit\'s card at once, no second fixer', LIMIT, async (t) => {
+  const { r, ctx, full } = await fullRig(t, [FULL_RED, FULL_LIMIT_V]);
+  const seen = answerAll(t, r.root, 2);
+  assert.equal(await runStep(ctx, 'tests'), 'stopped', r.lines.join('\n'));
+  assert.equal(fixers(r).length, 1);
+  assert.equal(full().length, 2, 'the red run and the run after the fixer');
+  assert.deepEqual(seen.map((q) => q.question), [TIMEOUT_Q.en]);
+});
+
+test('Try again at the full run\'s time limit card runs the full run once, never a fixer: ended again, the card again; green, the step goes on', LIMIT, async (t) => {
+  const a = await fullRig(t, [FULL_LIMIT_Q, FULL_LIMIT_Q, FULL_LIMIT_Q]);
+  const seen = answerInTurn(t, a.r.root, [1, 2]);
+  assert.equal(await runStep(a.ctx, 'tests'), 'stopped', a.r.lines.join('\n'));
+  assert.deepEqual(seen.map((q) => q.question), [TIMEOUT_Q.en, TIMEOUT_Q.en]);
+  assert.equal(a.full().length, 3, 'two runs, Try again, one run');
+  assert.equal(fixers(a.r).length, 0);
+
+  const b = await fullRig(t, [FULL_LIMIT_Q, FULL_LIMIT_Q]);
+  const again = answerInTurn(t, b.r.root, [1]);
+  assert.equal(await runStep(b.ctx, 'tests'), 'done', b.r.lines.join('\n'));
+  assert.equal(again.length, 1);
+  assert.equal(b.full().length, 3, 'two runs, Try again, the green run');
+  assert.equal(fixers(b.r).length, 0);
+});

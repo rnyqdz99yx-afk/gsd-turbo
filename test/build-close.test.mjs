@@ -360,6 +360,18 @@ function answerInTurn(t, root, options, seen = []) {
   return seen;
 }
 const fullFixers = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
+// Answers every open card of phase 5 with its «Stop here» option, found by its label (the base card shows it first, the
+// plain red card last), and keeps the cards in seen.
+function stopEach(t, root, seen = []) {
+  every(t, () => {
+    const q = readQuestions(root, '5').find((x) => x.state === 'open' && !seen.some((y) => y.id === x.id));
+    if (!q) return false;
+    answerQuestion({ root, phase: '5', id: q.id, option: q.options.findIndex((o) => o.label === 'Stop here') + 1, by: 'pane', laneRunning: true });
+    seen.push(q);
+    return false;
+  });
+  return seen;
+}
 const BASE_Q = {
   en: "Phase 5: the phase's full test run is red only in tests that were already red before this phase started. What should the build do?",
   ru: 'Фаза 5: полный прогон тестов фазы красный только в тестах, которые были красными ещё до начала этой фазы. Что делать сборке?',
@@ -372,12 +384,15 @@ const BASE_CONTEXT = {
 };
 // review of #42: in a lane slot a change of the slot's turbo config must be committed there (the close step's integrate
 // refuses an uncommitted change); the card's details say so, only there
-const SLOT_CLAUSE = '; in this lane slot a change of it must be committed here: the close step does not take in the main branch over an uncommitted change';
+// (third review: a line of its own, so a long config path never cuts it at the card's cap on a details line)
+const SLOT_CLAUSE = 'in this lane slot a change of that turbo config must be committed here: the close step does not take in the main branch over an uncommitted change';
 
 test('#42: the card of a full run red only in tests red before the phase: plain words in both languages, the ways out, no machine line; the base and the config in the details', () => {
-  const config = 'D:\\home\\dev\\app\\.planning\\turbo\\config.json';
   for (const [lang, n, slot] of [['en', 1, false], ['en', 105, false], ['en', 105, true], ['ru', 1, false], ['ru', 105, false], ['ru', 1, true]]) {
     {
+      // (third review) a slot's config path long enough that one details line could not hold it and the clause
+      const config = slot ? `D:\\home\\dev\\${'lanes-of-a-long-project-name\\'.repeat(5)}lane-2\\.planning\\turbo\\config.json` : 'D:\\home\\dev\\app\\.planning\\turbo\\config.json';
+      if (slot) assert.ok(config.length > 140, String(config.length));
       const now = Array.from({ length: n }, (_, i) => `test/db${i}.test.js > reads row ${i}`);
       const env = { en: 'connections to this machine itself failed in several test files at once', ru: 'подключения к самому этому компьютеру не удались сразу в нескольких файлах тестов', sign: 'connect ECONNREFUSED 127.0.0.1' };
       const facts = { variant: 'base', whole: false, now, line: '', log: 'D:\\home\\dev\\app\\.planning\\turbo\\run\\build-p5\\tests-full-1.log', step: 'tests', env, base: { sha: 'abc1234def5678', log: 'D:\\home\\dev\\app\\.planning\\turbo\\run\\build-p5\\tests-base-abc1234.log' }, config, ...(slot ? { slot: true } : {}) };
@@ -391,7 +406,8 @@ test('#42: the card of a full run red only in tests red before the phase: plain 
       const card = laneQuestion({ ...h, phase: '5', id: 'ask-1', lang });
       assert.deepEqual(card.options.map((o) => [o.label, o.recommended]), lang === 'en' ? [['Stop here', true], ['Try again', false]] : [['Остановить', true], ['Ещё раз', false]]);
       assert.equal(card.context, h.context, 'the card keeps the context whole');
-      for (const line of [`red at the phase base abc1234 too, failing there the same way: all ${n}; the base run's log: ${facts.base.log}`, `the turbo config the next full run reads: ${config}${slot ? SLOT_CLAUSE : ''}`, `environment signature: ${env.sign}`, 'step: tests']) assert.ok(card.details.includes(line), card.details.join('\n'));
+      for (const line of [`red at the phase base abc1234 too, failing there the same way: all ${n}; the base run's log: ${facts.base.log}`, `the turbo config the next full run reads: ${config}`, ...(slot ? [SLOT_CLAUSE] : []), `environment signature: ${env.sign}`, 'step: tests']) assert.ok(card.details.includes(line), card.details.join('\n'));
+      assert.equal(card.details.includes(SLOT_CLAUSE), slot);
     }
   }
 });
@@ -425,7 +441,7 @@ test('#42 review: the base card of a build in a lane slot names lanes.env, and i
   assert.equal(await runStep(a.ctx, 'tests'), 'stopped', a.r.lines.join('\n'));
   assert.equal(seen[0].question, BASE_Q.en);
   assert.equal(seen[0].context, BASE_CONTEXT.en(1, true));
-  assert.ok(seen[0].details.includes(`the turbo config the next full run reads: ${path.join(a.p.slot, '.planning', 'turbo', 'config.json')}${SLOT_CLAUSE}`), seen[0].details.join('\n'));
+  for (const line of [`the turbo config the next full run reads: ${path.join(a.p.slot, '.planning', 'turbo', 'config.json')}`, SLOT_CLAUSE]) assert.ok(seen[0].details.includes(line), seen[0].details.join('\n'));
   // the base record read by the full run's judgement is told too (once per base sha), with the slot's words
   assert.deepEqual(a.r.notified.map((n) => [n.key, n.vars.slot]), [['baseRedAhead', 'yes']]);
   assert.match(msg('en', 'baseRedAhead', a.r.notified[0].vars).body, /\(lanes\.preflight starts its services, lanes\.env sets its values\).*This phase runs in a lane slot: commit the change there/);
@@ -462,23 +478,54 @@ test('#42: a fixer that leaves only tests red at the phase base: the base card a
 // phase's red, and goes the old way (its fixer, then the plain card). Runs alone are off here: the judgement alone.
 const NODE_NO_LINE = { code: 1, out: ['✖ failing tests:', '', 'test at test/a.test.js:3:1', '✖ a (12ms)', '', 'ℹ tests 3', 'ℹ fail 1', ''].join('\n') };
 const jestRed = (why) => ({ code: 1, out: ['FAIL test/db.test.js', '  ● db › reads a row', '', `    Error: ${why}`, '', '      at Object.<anonymous> (test/db.test.js:3:11)', '', 'Tests:       1 failed, 2 passed, 3 total', ''].join('\n') });
-for (const [what, run, base] of [
-  ['no failure line at the phase base', dbRed([A_DB]), (r) => setBaseRed(r, [A_DB], { signs: {} })],
-  ['no failure line in the full run', NODE_NO_LINE, (r) => setBaseRed(r, [A_DB])],
-  ['only the test\'s own name as its failure (jest\'s title line)', jestRed('expected 2, got 1'), (r) => setBaseRed(r, [], { out: jestRed('DATABASE_URL is not set').out })],
+// third review of #42 (a live pytest 9.2.0 run with its output in a file): pytest takes 80 columns and cuts the message
+// of its summary line, so with an id of middling length only the exception's class is left, at the base and after the
+// phase broke the test another way alike
+const pyCut = (why) => ({ code: 1, out: ['F', '=================================== FAILURES ===================================', '______________________ test_refund_is_applied_to_the_card ______________________', '', '    def test_refund_is_applied_to_the_card():', `>       assert refund(10) == 10, "${why}"`, `E       AssertionError: ${why}`, '', 'tests/test_pay.py:5: AssertionError', '=========================== short test summary info ============================', 'FAILED tests/test_pay.py::test_refund_is_applied_to_the_card - AssertionError...', '1 failed in 0.15s', ''].join('\n') });
+// (a live node 24 run) a file that ends through process.exit(1) or process.exitCode = 1 with no error line: node's bare
+// 'test failed', at the base and after the phase alike
+const NODE_EXIT = { code: 1, out: ['✖ failing tests:', '', 'test at test/exit.test.js:1:1', '✖ test/exit.test.js (78.6ms)', "  'test failed'", '', 'ℹ tests 1', 'ℹ fail 1', ''].join('\n') };
+// jest --verbose: what stands first under its FAIL line is a describe name, or, with no describe, a «✕ <name> (N ms)» line
+const jestVerbose = (why, { describe = true } = {}) => ({ code: 1, out: ['FAIL test/db.test.js', ...(describe ? ['  db', '    ✕ reads a row (3 ms)', '    ✓ other (1 ms)', '', '  ● db › reads a row'] : ['  ✕ reads a row (3 ms)', '  ✓ other (1 ms)', '', '  ● reads a row']), '', `    Error: ${why}`, '', 'Tests:       1 failed, 1 passed, 2 total', ''].join('\n') });
+for (const [what, run, base, named] of [
+  ['no failure line at the phase base', dbRed([A_DB]), (r) => setBaseRed(r, [A_DB], { signs: {} }), 'test/a.test.js > a'],
+  ['no failure line in the full run', NODE_NO_LINE, (r) => setBaseRed(r, [A_DB]), 'test/a.test.js > a'],
+  ['only the test\'s own name as its failure (jest\'s title line)', jestRed('expected 2, got 1'), (r) => setBaseRed(r, [], { out: jestRed('DATABASE_URL is not set').out }), 'test/db.test.js'],
+  ['pytest\'s summary line cut short in both runs', pyCut('the refund amount is wrong after this phase'), (r) => setBaseRed(r, [], { out: pyCut('the database is not configured for this run').out }), 'tests/test_pay.py::test_refund_is_applied_to_the_card'],
+  ['node\'s bare \'test failed\' in both runs', NODE_EXIT, (r) => setBaseRed(r, [], { out: NODE_EXIT.out }), 'test/exit.test.js'],
+  ['jest --verbose, a describe name first under its FAIL line', jestVerbose('TypeError: row.id is not a function'), (r) => setBaseRed(r, [], { out: jestVerbose('DATABASE_URL is not set').out }), 'test/db.test.js'],
+  ['jest --verbose, a «✕» line first under its FAIL line', jestVerbose('TypeError: row.id is not a function', { describe: false }), (r) => setBaseRed(r, [], { out: jestVerbose('DATABASE_URL is not set', { describe: false }).out }), 'test/db.test.js'],
 ]) {
-  test(`#42 review: a test red at the phase base with ${what} is no base red for the full run: its fixer, then the plain card`, async (t) => {
+  test(`#42 review: a test red at the phase base with ${what} is no base red for the full run: its fixer, then the plain card`, { timeout: 120000 }, async (t) => {
     const r = await closeRig(t, { turbo: { 'test-changed': [run, run] }, script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
     base(r);
     r.ctx.settings.flakeRerun = false;
-    const seen = answerNext(t, r.root, '5', 2);
+    const seen = stopEach(t, r.root);
     assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
     assert.equal(fullFixers(r).length, 1, 'its fixer');
     assert.match(seen[0].question, /the tests stay red after one fix/);
-    assert.doesNotMatch(r.lines.join('\n'), /the full test run is red only in tests red at the phase base/);
-    assert.match(r.lines.join('\n'), /base red: (?:a test|\d+ tests) red at the phase base that the full run cannot compare with the base: (?:its|their) failure (?:line is|lines are) missing on one side or (?:says|say) no more than the test's own name, so (?:it counts|they count) as this phase's red/);
+    // (third review) nor counted on the plain card as red before the phase and failing the same way
+    assert.doesNotMatch(seen[0].context, /red before this phase too/);
+    const text = r.lines.join('\n');
+    assert.doesNotMatch(text, /the full test run is red only in tests red at the phase base|red at the phase base [0-9a-f]{7} and fails? there the same way/);
+    const line = text.split('\n').find((l) => l.includes('the full run cannot compare with the base')) ?? '';
+    assert.match(line, /base red: (?:a test|\d+ tests) red at the phase base that the full run cannot compare with the base \(no failure line on one side, or one that tells nothing of how it fails: the test's own name, pytest's summary line cut short, node's bare 'test failed'\), so (?:it counts|they count) as this phase's red: /, text);
+    assert.ok(line.includes(named), line);
   });
 }
+
+// third review of #42: node's other generic line, «test did not finish before its parent and was cancelled» (the tests
+// of a suite whose before hook failed, the usual shape of #42), still compares: such a full run keeps its base card
+test('#42 review: tests of a suite whose before hook failed, red the same way at the base and in the full run, keep the base card', { timeout: 120000 }, async (t) => {
+  const cancelled = { code: 1, out: ['✖ failing tests:', '', 'test at test/db.test.js:5:3', '✖ reads a row (0.4ms)', "  'test did not finish before its parent and was cancelled'", '', 'ℹ tests 1', 'ℹ fail 1', ''].join('\n') };
+  const r = await closeRig(t, { turbo: { 'test-changed': [cancelled, cancelled] }, script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
+  setBaseRed(r, [], { out: cancelled.out });
+  r.ctx.settings.flakeRerun = false;
+  const seen = stopEach(t, r.root);
+  assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
+  assert.equal(fullFixers(r).length, 0);
+  assert.equal(seen[0].question, BASE_Q.en);
+});
 
 test('#42: a test red at the phase base that fails another way in the full run is this phase\'s red: its fixer, then the red card', async (t) => {
   const r = await closeRig(t, { turbo: { 'test-changed': [dbRed([A_DB]), dbRed([A_DB])] }, setup: dbFiles, script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
@@ -509,8 +556,9 @@ test('#42: with no record of the phase base, or a green one, a red full run goes
 // line at the end of the build step: the log and one notification of the owner (no card: the phase goes on). Two red
 // merges here, each red only in that test: the base runs once, and it is told once.
 // A build of two slices whose merges are each red only in a test red at the phase base (A_DB), the base run faked
-// (baseTests, counted). setup(ctx): the state before the build step (a base record left before, say).
-async function baseRedBuild(t, setup = () => {}) {
+// (baseTests, counted). setup(ctx): the state before the build step (a base record left before, say). files: committed
+// with the plans.
+async function baseRedBuild(t, setup = () => {}, { files = {} } = {}) {
   const old = dbRed([A_DB]);
   let baseRuns = 0;
   const baseTests = async (root, dir, phase) => {
@@ -528,6 +576,7 @@ async function baseRedBuild(t, setup = () => {}) {
   r.write('old-red.cjs', `process.stdout.write(${JSON.stringify(old.out)});\nprocess.exitCode = 1;\n`);
   r.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js'] }));
   r.write(`${REL}/05-02-PLAN.md`, compactPlan({ id: '05-02', files: ['src/b.js'] }));
+  for (const [f, text] of Object.entries(files)) r.write(f, text);
   r.commit('docs: plans');
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
   t.after(() => ctx.release());
@@ -558,6 +607,26 @@ test('#42 review: the red phase base is told once per base sha, from a record an
   assert.equal(moved.baseRuns(), 1, 'the record of another base: this base runs');
   assert.deepEqual(moved.r.notified.map((n) => n.key), ['baseRedAhead'], 'a new base sha: told once more, once');
   assert.equal(moved.ctx.state.baseRedTold, moved.ctx.state.base);
+});
+
+// third review of #42: a record an older turbo left has no signatures; baseSigns reads them from its log and drops the
+// tests that failed there on a package the project's lockfile names (no red of the base's code, so never excused). The
+// tell from that record came before it, and named and counted such a test too. Now the notification names only the
+// tests the merges still excuse.
+test('#42 review: the red base read from an older record is told after its tests failing on a package the lockfile names are dropped', async (t) => {
+  const PKG = ['test/pkg.test.js', 'pkg', "Cannot find module 'left-pad'"];
+  const lock = `${JSON.stringify({ name: 'demo', lockfileVersion: 3, packages: { '': { name: 'demo' }, 'node_modules/left-pad': { version: '1.3.0' } } }, null, 2)}\n`;
+  const b = await baseRedBuild(t, (ctx, r) => {
+    setBaseRed({ ctx, root: r.root }, [A_DB, PKG]);
+    fs.mkdirSync(path.dirname(BASE_LOG(r)), { recursive: true });
+    fs.writeFileSync(BASE_LOG(r), dbRed([A_DB, PKG]).out);
+    // as an older turbo wrote it: no signatures, no check of the lockfile yet
+    delete ctx.state.baseRed.signs;
+    delete ctx.state.baseRed.lockMissing;
+  }, { files: { 'package-lock.json': lock } });
+  assert.equal(b.baseRuns(), 0);
+  assert.deepEqual(b.ctx.state.baseRed.lockMissing?.pkgs, ['left-pad'], 'the package test is no base red');
+  assert.deepEqual(b.r.notified.map((n) => [n.vars.n, n.vars.names, n.vars.more]), [[1, 'test/a.test.js > a', 0]], 'only the test the merges still excuse');
 });
 
 test('#42: a phase base red in named tests is told once, when its run keeps it: the log and one notification, no card; the merges excuse them', async (t) => {

@@ -261,7 +261,7 @@ test('#40: a prep session the usage limit made wrap up and record failed is kept
   s = await tick(s, h.ctx);
   assert.deepEqual(h.resumed.map((r) => [r.id, r.prompt, r.cwd]), [[w.id, `${LIMIT_NOTE_RESUME_TEXT} Wake limit prep 2`, h.slots[1].path]]);
   assert.equal(s.lanes['prep-2'].launchedAt, h.at(), 'what the session recorded before the resume no longer counts');
-  assert.deepEqual([s.lanes['prep-2'].limit.waits, s.lanes['prep-2'].limit.notes], [0, 0], 'a wait the owner ended is not counted, among the note waits neither');
+  assert.deepEqual([s.lanes['prep-2'].limit.waits, s.lanes['prep-2'].noteWaits], [0, 0], 'a wait the owner ended is not counted, among the note waits neither');
   // the session is still listed blocked at the next check: its old failed record fails nothing
   h.agentOf('prep-2').state = 'blocked';
   h.advance(1);
@@ -318,7 +318,7 @@ test('#40: a prep session Claude Code makes wrap up again at each wake waits for
   w.id = s.lanes['prep-2'].sessionId;
   w.wrapUp();
   s = await tick(s, h.ctx);
-  assert.deepEqual([s.lanes['prep-2'].limit.waits, s.lanes['prep-2'].limit.notes], [1, 1]);
+  assert.deepEqual([s.lanes['prep-2'].limit.waits, s.lanes['prep-2'].noteWaits], [1, 1]);
   // each wake: the session works and answers, then Claude Code's next note, a new failed record, its turn ends
   const wake = async () => {
     h.advance(16);
@@ -331,7 +331,7 @@ test('#40: a prep session Claude Code makes wrap up again at each wake waits for
     s = await tick(s, h.ctx);
   };
   await wake();
-  assert.deepEqual([h.resumed.length, s.lanes['prep-2'].limit.waits, s.lanes['prep-2'].limit.notes, s.lanes['prep-2'].limit.until !== null], [1, 1, 2, true], 'a second wait, counted');
+  assert.deepEqual([h.resumed.length, s.lanes['prep-2'].limit.waits, s.lanes['prep-2'].noteWaits, s.lanes['prep-2'].limit.until !== null], [1, 1, 2, true], 'a second wait, counted');
   await wake();
   assert.equal(h.resumed.length, 2);
   assert.ok(h.logs.includes(`lane prep-2: Claude Code's wrap-up note came again after 2 waits of session ${w.id} for the account's usage limit; the job ends failed`), h.logs.join('\n'));
@@ -443,6 +443,38 @@ test('#40: a wrap-up note check that fails does not cancel Claude Code\'s stop r
   assert.ok(h.logs.includes(`lane prep-2: the account's usage limit stopped session ${t.id} (resets 9am (UTC)); it goes on in the same session after 2026-01-01T09:01:00.000Z; nothing wakes it until then`), h.logs.join('\n'));
 });
 
+// Review (S4): the count lived in lane.limit, which belongs to one session. A note wake that failed started a new
+// session, lane.limit went with the old one, and the next note counted from 1 again: no bound for the job.
+test('#40: a job\'s waits for the wrap-up note are counted across its sessions: a note wake that fails starts a new session, and its note still counts', async () => {
+  const h = prepLane();
+  h.ctx.deps.limitMaxWaits = 1;
+  let s = await tick(freshLanes(), h.ctx);
+  const t = limitProbes(h, s.lanes['prep-2'].sessionId);
+  h.ctx.deps.claude.resume = () => { throw new Error('claude --bg --resume failed'); };
+  const noted = () => {
+    h.advance(1);
+    t.note = Date.parse(h.at());
+    h.advance(1);
+    writeJobStatus(h.root, { kind: 'prep', phase: '2' }, 'failed', { reason: 'usage limit reached', at: h.at() });
+    h.agentOf('prep-2').state = 'blocked';
+    h.advance(1);
+  };
+  noted();
+  s = await tick(s, h.ctx);
+  assert.notEqual(s.lanes['prep-2'].limit.until, null, 'the first session waits');
+  // 15 minutes on: the wake fails and a new session starts
+  h.advance(16);
+  s = await tick(s, h.ctx);
+  const second = s.lanes['prep-2'].sessionId;
+  assert.deepEqual([second !== t.id, h.launched.length], [true, 3]);
+  // the new session's own note is the job's second: past its bound, the job ends failed
+  t.id = second;
+  noted();
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lanes['prep-2'], s.jobsFailed?.['prep-2']?.why, h.launched.length], [undefined, 'usageLimit', 3]);
+  assert.ok(h.logs.includes(`lane prep-2: Claude Code's wrap-up note came again after 1 waits of session ${second} for the account's usage limit; the job ends failed`), h.logs.join('\n'));
+});
+
 // Review (S7): the answer after a wait narrowed lane.limit and dropped its last resume, so at the next check the note was
 // floored at the launch only, and the same note began a second wait and counted again.
 test('#40: a note that began a wait is spent for good: after the owner wakes the session by hand and it answers, the same note begins no second wait', async () => {
@@ -455,7 +487,7 @@ test('#40: a note that began a wait is spent for good: after the owner wakes the
   h.agentOf('prep-2').state = 'blocked';
   h.advance(1);
   s = await tick(s, h.ctx);
-  assert.deepEqual([s.lanes['prep-2'].limit.note, s.lanes['prep-2'].limit.notes], ['wrap_up', 1]);
+  assert.deepEqual([s.lanes['prep-2'].limit.note, s.lanes['prep-2'].noteWaits], ['wrap_up', 1]);
   // the owner opens the session: it works again, answers in its own words and ends its turn, with no new note
   h.agentOf('prep-2').state = 'working';
   h.advance(1);
@@ -469,7 +501,7 @@ test('#40: a note that began a wait is spent for good: after the owner wakes the
     h.advance(1);
   }
   assert.equal(h.logs.filter((l) => /^lane prep-2: .*wrap up/.test(l)).length, 1, h.logs.join('\n'));
-  assert.deepEqual([s.lanes['prep-2'].limit.until ?? null, s.lanes['prep-2'].limit.notes], [null, 1]);
+  assert.deepEqual([s.lanes['prep-2'].limit.until ?? null, s.lanes['prep-2'].noteWaits], [null, 1]);
 });
 
 // Review (S1): the note's threshold took the stall wake in. A note, failed, a session silent past stall_minutes, the stall

@@ -426,6 +426,9 @@ test('#42 review: the base card of a build in a lane slot names lanes.env, and i
   assert.equal(seen[0].question, BASE_Q.en);
   assert.equal(seen[0].context, BASE_CONTEXT.en(1, true));
   assert.ok(seen[0].details.includes(`the turbo config the next full run reads: ${path.join(a.p.slot, '.planning', 'turbo', 'config.json')}${SLOT_CLAUSE}`), seen[0].details.join('\n'));
+  // the base record read by the full run's judgement is told too (once per base sha), with the slot's words
+  assert.deepEqual(a.r.notified.map((n) => [n.key, n.vars.slot]), [['baseRedAhead', 'yes']]);
+  assert.match(msg('en', 'baseRedAhead', a.r.notified[0].vars).body, /\(lanes\.preflight starts its services, lanes\.env sets its values\).*This phase runs in a lane slot: commit the change there/);
 });
 
 test('#42: a full run red in a test of this phase beside one red at the phase base: the fixer as before; the card counts the one red before the phase', async (t) => {
@@ -505,7 +508,9 @@ test('#42: with no record of the phase base, or a green one, a red full run goes
 // #42 (the issue's point 1): a phase base red in named tests is told when the base run keeps it, not only in the log
 // line at the end of the build step: the log and one notification of the owner (no card: the phase goes on). Two red
 // merges here, each red only in that test: the base runs once, and it is told once.
-test('#42: a phase base red in named tests is told once, when its run keeps it: the log and one notification, no card; the merges excuse them', async (t) => {
+// A build of two slices whose merges are each red only in a test red at the phase base (A_DB), the base run faked
+// (baseTests, counted). setup(ctx): the state before the build step (a base record left before, say).
+async function baseRedBuild(t, setup = () => {}) {
   const old = dbRed([A_DB]);
   let baseRuns = 0;
   const baseTests = async (root, dir, phase) => {
@@ -528,8 +533,36 @@ test('#42: a phase base red in named tests is told once, when its run keeps it: 
   t.after(() => ctx.release());
   ctx.state.base = r.git('rev-parse', 'HEAD');
   adoptRound(ctx, { round: 0 });
+  setup(ctx, r);
+  ctx.save();
   assert.equal(await runStep(ctx, 'build'), 'done', r.lines.join('\n'));
-  assert.equal(baseRuns, 1);
+  return { r, ctx, baseRuns: () => baseRuns };
+}
+
+// review of #42: the tell ran only where baseRedOf ran the base afresh, so a record an older turbo left (an update in
+// the middle of a phase) was never told, though the full run's base card works by it; and «once» came from the cache,
+// never from state.baseRedTold. Two red merges read the same record (no base run): one notification. A record of an
+// earlier base that was told: the new base runs and is told once more.
+test('#42 review: the red phase base is told once per base sha, from a record an older turbo left too: two reads, one notification; a new base, one more', async (t) => {
+  const left = await baseRedBuild(t, (ctx, r) => setBaseRed({ ctx, root: r.root }, [A_DB]));
+  assert.equal(left.baseRuns(), 0, 'the record left before is read, the base not run again');
+  assert.deepEqual(left.r.notified.map((n) => [n.key, n.vars.n]), [['baseRedAhead', 1]], 'two reads of the same record: one notification');
+  assert.equal(left.ctx.state.baseRedTold, left.ctx.state.base);
+
+  const earlier = 'f'.repeat(40);
+  const moved = await baseRedBuild(t, (ctx, r) => {
+    setBaseRed({ ctx, root: r.root }, [A_DB]);
+    ctx.state.baseRed.sha = earlier;
+    ctx.state.baseRedTold = earlier;
+  });
+  assert.equal(moved.baseRuns(), 1, 'the record of another base: this base runs');
+  assert.deepEqual(moved.r.notified.map((n) => n.key), ['baseRedAhead'], 'a new base sha: told once more, once');
+  assert.equal(moved.ctx.state.baseRedTold, moved.ctx.state.base);
+});
+
+test('#42: a phase base red in named tests is told once, when its run keeps it: the log and one notification, no card; the merges excuse them', async (t) => {
+  const { r, ctx, baseRuns } = await baseRedBuild(t);
+  assert.equal(baseRuns(), 1);
   assert.deepEqual(readQuestions(r.root, '5'), [], 'no card');
   assert.deepEqual(Object.values(ctx.state.slices).map((s) => s.tests), ['green', 'green'], 'the merges excuse it');
   assert.equal(ctx.state.baseRedTold, ctx.state.base);

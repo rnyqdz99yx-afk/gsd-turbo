@@ -413,6 +413,36 @@ test('#40: an annotate session the usage limit made wrap up and record failed wa
   assert.equal(t.lanes['1'].limit, undefined);
 });
 
+// Review of #40 (v0.11.24): a prep lane whose probes answer from times the test sets. t.note and t.cut: Claude Code's
+// note and stop in the session's transcript; t.answered: the session's last own words (the real probe reads a stop only
+// while it is the last assistant entry, so an answer after it hides it).
+const prepLane = () => lanesHarness({ phases: [P('1'), P('2', ['1'])], jobs: () => [{ kind: 'prep', phase: '2' }] });
+function limitProbes(h, id) {
+  const t = { id, note: null, cut: null, answered: 0, resets: '9am (UTC)' };
+  h.ctx.deps.lanes.limitNote = (sid, sinceMs) => (t.note && sid === t.id && t.note > sinceMs ? { note: 'wrap_up', atMs: t.note } : null);
+  h.ctx.deps.lanes.limit = (sid, sinceMs) => (t.cut && sid === t.id && t.cut > sinceMs && t.cut > t.answered ? { limit: '5-hour', resets: t.resets, atMs: t.cut } : null);
+  h.ctx.deps.lanes.replied = (sid, sinceMs) => sid === t.id && t.answered > sinceMs;
+  return t;
+}
+
+test('#40: a wrap-up note check that fails does not cancel Claude Code\'s stop read beside it: the wait goes by the stop, one line logged', async () => {
+  const h = prepLane();
+  let s = await tick(freshLanes(), h.ctx);
+  const t = limitProbes(h, s.lanes['prep-2'].sessionId);
+  h.ctx.deps.lanes.limitNote = () => { throw new Error('EBUSY: resource busy or locked, read'); };
+  h.advance(1);
+  writeJobStatus(h.root, { kind: 'prep', phase: '2' }, 'failed', { reason: 'usage limit reached', at: h.at() });
+  h.advance(1);
+  t.cut = Date.parse(h.at());
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.ok(s.lanes['prep-2'], 'the job is kept');
+  assert.deepEqual([s.jobsFailed, h.released, s.lanes['prep-2'].limit.until, s.lanes['prep-2'].limit.note], [undefined, [], '2026-01-01T09:01:00.000Z', undefined]);
+  assert.deepEqual(h.logs.filter((l) => /^lane prep-2: .*check failed/.test(l)), ['lane prep-2: wrap-up note check failed: EBUSY: resource busy or locked, read']);
+  assert.ok(h.logs.includes(`lane prep-2: the account's usage limit stopped session ${t.id} (resets 9am (UTC)); it goes on in the same session after 2026-01-01T09:01:00.000Z; nothing wakes it until then`), h.logs.join('\n'));
+});
+
 test('phases come first: while a ready phase waits for a slot no job starts (D9)', async () => {
   const h = lanesHarness({ phases: [P('1'), P('2')], slots: 1, lanes: annotated({ 1: A('a/**'), 2: A('b/**') }), jobs: () => [{ kind: 'prep', phase: '3' }] });
   const s = await tick(freshLanes(), h.ctx);

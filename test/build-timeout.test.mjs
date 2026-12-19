@@ -317,7 +317,7 @@ test('a full run red, its fixer, and the run after it ended by the time limit: t
   assert.deepEqual(seen.map((q) => q.question), [TIMEOUT_Q.en]);
 });
 
-test('Try again at the full run\'s time limit card runs the full run once, never a fixer: ended again, the card again; green, the step goes on', LIMIT, async (t) => {
+test('Try again at the full run\'s time limit card runs the full run once, no fixer for the limit: ended again, the card again; green, the step goes on; red, its fixer', LIMIT, async (t) => {
   const a = await fullRig(t, [FULL_LIMIT_Q, FULL_LIMIT_Q, FULL_LIMIT_Q]);
   const seen = answerInTurn(t, a.r.root, [1, 2]);
   assert.equal(await runStep(a.ctx, 'tests'), 'stopped', a.r.lines.join('\n'));
@@ -331,4 +331,12 @@ test('Try again at the full run\'s time limit card runs the full run once, never
   assert.equal(again.length, 1);
   assert.equal(b.full().length, 3, 'two runs, Try again, the green run');
   assert.equal(fixers(b.r).length, 0);
+
+  // (review of #39: docs/reference.md says so) after Try again, a run that finishes red is a red as any other: its fixer
+  const c = await fullRig(t, [FULL_LIMIT_Q, FULL_LIMIT_Q, FULL_RED]);
+  const red = answerInTurn(t, c.r.root, [1]);
+  assert.equal(await runStep(c.ctx, 'tests'), 'done', c.r.lines.join('\n'));
+  assert.equal(red.length, 1, 'the time limit\'s card only');
+  assert.equal(c.full().length, 4, 'two runs, Try again, the red run, the run after the fixer');
+  assert.equal(fixers(c.r).length, 1);
 });

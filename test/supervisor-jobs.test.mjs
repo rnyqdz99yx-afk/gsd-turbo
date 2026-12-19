@@ -269,6 +269,42 @@ test('#40: a prep session the usage limit made wrap up and record failed is kept
   assert.deepEqual([s.jobsFailed, h.released, h.launched.length], [undefined, [], 2]);
 });
 
+// #40 (v0.11.24): the other order of the same events. The session recorded failed under the wrap-up note, and Claude Code
+// then cut its turn off with its own stop, so the stop was read first: a plain wait, the resume told it to go on where
+// it stopped, and the failed record it had left before the stop failed the job at its next ended turn.
+test('#40: a prep session that recorded failed under the wrap-up note and was then cut off by Claude Code\'s stop waits for the reset the stop names, resumes its job, and its failed record no longer counts', async () => {
+  const w = wrappedUp('prep');
+  const { h } = w;
+  let cut = null;
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (cut && id === w.id && cut > sinceMs ? { limit: '5-hour', resets: '9am (UTC)', atMs: cut } : null);
+  let s = await tick(freshLanes(), h.ctx);
+  w.id = s.lanes['prep-2'].sessionId;
+  // the note at 00:01, failed at 00:02, Claude Code's stop half a minute later
+  w.wrapUp();
+  cut = Date.parse(h.at()) - 30000;
+  s = await tick(s, h.ctx);
+  const until = '2026-01-01T09:01:00.000Z';
+  assert.ok(s.lanes['prep-2'], 'the job is kept');
+  const lim = s.lanes['prep-2'].limit;
+  assert.deepEqual([s.jobsFailed, h.released, lim.until, lim.resets, lim.note, lim.waits], [undefined, [], until, '9am (UTC)', 'wrap_up', 1]);
+  assert.ok(h.logs.includes(`lane prep-2: the account's usage limit made session ${w.id} wrap up (Claude Code's wrap-up note at 2026-01-01T00:01:00.000Z), then stopped it (resets 9am (UTC)); the failed status it recorded is set aside; the job goes on in the same session after ${until}; nothing wakes it until then`), h.logs.join('\n'));
+  // the wait: no failure, no wake, no notice
+  h.advance(60);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([h.resumed.length, h.launched.length, h.notes, h.released], [0, 2, [], []]);
+  // the reset: the same session resumes its job from its step records, with the note's resume sentence
+  h.advance(480);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.resumed.map((r) => [r.id, r.prompt, r.cwd]), [[w.id, `${LIMIT_NOTE_RESUME_TEXT} Wake limit prep 2`, h.slots[1].path]]);
+  assert.equal(s.lanes['prep-2'].launchedAt, h.at(), 'what the session recorded before the resume no longer counts');
+  // still listed blocked at the next check: its old failed record fails nothing
+  h.agentOf('prep-2').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.ok(s.lanes['prep-2']);
+  assert.deepEqual([s.jobsFailed, h.released, h.launched.length], [undefined, [], 2]);
+});
+
 test('#40: a prep session that wrapped up under the usage limit without recording anything waits for the reset too: no block notice, no stall wake', async () => {
   const w = wrappedUp('prep', { record: false });
   const { h } = w;

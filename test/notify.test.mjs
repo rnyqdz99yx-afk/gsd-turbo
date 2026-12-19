@@ -70,7 +70,7 @@ test('laneHalted, laneFailed and phaseMissing end with the resume command in en 
 });
 
 test('every message exists in en and ru with the same placeholders', () => {
-  const keys = ['laneNeedsOwner', 'laneBlocked', 'laneHalted', 'laneFailed', 'launchHalted', 'phaseMissing', 'noReadyPhase', 'phasesParked', 'phaseDone', 'milestoneDone', 'rangeDone', 'supervisorFailing', 'supervisorDown', 'mergeCloseWaits', 'baseRedAhead'];
+  const keys = ['laneNeedsOwner', 'laneBlocked', 'laneHalted', 'laneFailed', 'launchHalted', 'phaseMissing', 'noReadyPhase', 'phasesParked', 'phaseDone', 'milestoneDone', 'rangeDone', 'supervisorFailing', 'supervisorDown', 'mergeCloseWaits'];
   const keep = new Proxy({}, { get: (_, k) => `{${String(k)}}` }); // renders each {name} as itself
   const holes = (m) => [...`${m.title}\n${m.body}`.matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort();
   for (const key of keys) {
@@ -310,9 +310,9 @@ test('a session id shows only inside the command that needs it', () => {
 
 test('the Russian notifications hold no English but commands, paths, names and the variables', () => {
   const keep = new Proxy({}, { get: (_, k) => `{${String(k)}}` });
-  const keys = ['laneNeedsOwner', 'laneStalled', 'questionsReady', 'laneDowngraded', 'ownerChecklist', 'baseRedAhead', 'laneBlocked', 'laneHalted', 'laneFailed', 'launchHalted', 'phaseMissing', 'workspaceUntrusted', 'noReadyPhase', 'phasesParked', 'phaseDone', 'milestoneDone', 'rangeDone', 'rangeBlocked', 'supervisorFailing', 'supervisorDown', 'pushDiverged', 'pushRefused', 'pushAllowed', 'pushFailed', 'pushStuck', 'ciRed', 'ciTimeout', 'ciUnavailable'];
+  const keys = ['laneNeedsOwner', 'laneStalled', 'questionsReady', 'laneDowngraded', 'ownerChecklist', 'laneBlocked', 'laneHalted', 'laneFailed', 'launchHalted', 'phaseMissing', 'workspaceUntrusted', 'noReadyPhase', 'phasesParked', 'phaseDone', 'milestoneDone', 'rangeDone', 'rangeBlocked', 'supervisorFailing', 'supervisorDown', 'pushDiverged', 'pushRefused', 'pushAllowed', 'pushFailed', 'pushStuck', 'ciRed', 'ciTimeout', 'ciUnavailable'];
   // commands the owner runs, as printed, and the names of tools and files
-  const COMMANDS = [/\/turbo-autonomous [a-z]+(?: \{\w+\})?/g, /\/turbo-autonomous --only \{dep\}/g, /--(?:from|to|all)\b/g, /claude attach \{id\}/g, /\{turboRun\} doctor/g, /\{turboRun\} lane-status \{phase\} done/g, /turbo-phase restore, fanout, fix, final-gate и uat/g, /git push \{remote\} \{branch\}/g, /turbo-run push-allow \{phase\}(?: \{refusal\})?/g, /gh run list\{repo\} --commit \{commit\}/g, /\.planning\/turbo\/logs\/supervisor\.log/g, /ROADMAP\.md/g, /\b(?:lanes\.preflight|lanes\.env|test\.full)\b/g];
+  const COMMANDS = [/\/turbo-autonomous [a-z]+(?: \{\w+\})?/g, /\/turbo-autonomous --only \{dep\}/g, /--(?:from|to|all)\b/g, /claude attach \{id\}/g, /\{turboRun\} doctor/g, /\{turboRun\} lane-status \{phase\} done/g, /turbo-phase restore, fanout, fix, final-gate и uat/g, /git push \{remote\} \{branch\}/g, /turbo-run push-allow \{phase\}(?: \{refusal\})?/g, /gh run list\{repo\} --commit \{commit\}/g, /\.planning\/turbo\/logs\/supervisor\.log/g, /ROADMAP\.md/g];
   const NAMES = new Set(['CI', 'GSD', 'Claude', 'Code', 'claude', 'turbo', 'turbo-phase', 'doctor', 'gh', 'Telegram']);
   for (const key of keys) {
     const m = msg('ru', key, keep);
@@ -328,6 +328,39 @@ test('msg renders gateWait in en and ru (Stage 4 L1)', () => {
   const v = { phase: '4', gate: 'prod-deploy', holder: '3', minutes: 9 };
   assert.deepEqual(msg('en', 'gateWait', v), { title: 'Phase 4 waits for prod-deploy', body: 'Phase 3 holds the shared resource prod-deploy; phase 4 waited 9 min for it. Its lane tries once more, then asks you. To free it by hand: turbo-run unlock prod-deploy 3' });
   assert.deepEqual(msg('ru', 'gateWait', v), { title: 'Фаза 4 ждёт prod-deploy', body: 'Общий ресурс prod-deploy занят фазой 3; фаза 4 ждала его 9 мин. Её полоса попробует ещё раз, затем спросит вас. Освободить вручную: turbo-run unlock prod-deploy 3' });
+});
+
+// #42 (review): the red phase base's notification (lib/build.mjs tellBaseRed), rendered with real values: one test and
+// many, the rest counted in each language's own words, lanes.env and the commit in a slot only, no log when none
+test('baseRedAhead in en and ru with real values: one test or many, the rest counted in words, lanes.env and the commit only in a slot', () => {
+  const config = 'D:\\home\\dev\\app\\.planning\\turbo\\config.json';
+  const log = 'D:\\home\\dev\\app\\.planning\\turbo\\run\\build-p5\\tests-base-abc1234.log';
+  const many = { phase: '5', n: 105, names: 'test/a.test.js > a; test/b.test.js > b; test/c.test.js > c', more: 102, config, log };
+  const one = { phase: '5', n: 1, names: 'test/a.test.js > a', more: 0, config, log: '' };
+  assert.deepEqual(msg('en', 'baseRedAhead', { ...many, slot: '' }), {
+    title: 'Phase 5: 105 tests red before it started',
+    body: `Its merges excuse them (test/a.test.js > a; test/b.test.js > b; test/c.test.js > c and 102 more), but its full test run at the end excuses none of them, so as the tests stand that run cannot be green and the phase will stop there. The phase goes on meanwhile. Give the tests what they need on this machine (lanes.preflight starts their services) or set a test.full that can be green, in ${config}. The base run's log: ${log}`,
+  });
+  assert.deepEqual(msg('en', 'baseRedAhead', { ...one, slot: 'yes' }), {
+    title: 'Phase 5: a test red before it started',
+    body: `Its merges excuse it (test/a.test.js > a), but its full test run at the end does not, so as the test stands that run cannot be green and the phase will stop there. The phase goes on meanwhile. Give the test what it needs on this machine (lanes.preflight starts its services, lanes.env sets its values) or set a test.full that can be green, in ${config}. This phase runs in a lane slot: commit the change there, since the close step does not take in the main branch over an uncommitted change.`,
+  });
+  assert.deepEqual(msg('ru', 'baseRedAhead', { ...many, slot: 'yes' }), {
+    title: 'Фаза 5: тестов, красных ещё до её начала: 105',
+    body: `Её слияния их прощают (test/a.test.js > a; test/b.test.js > b; test/c.test.js > c и ещё 102), но полный прогон тестов в конце фазы не прощает ни одного из них, поэтому, пока тесты такие, этот прогон не станет зелёным и фаза на нём остановится. Пока фаза идёт дальше. Дайте тестам то, что им нужно на этом компьютере (lanes.preflight запускает их службы, lanes.env задаёт их значения), или задайте test.full, который может быть зелёным, в ${config}. Фаза идёт в слоте полосы: закоммитьте изменение там, иначе шаг слияния не возьмёт основную ветку поверх незакоммиченного изменения. Лог прогона базы: ${log}`,
+  });
+  assert.deepEqual(msg('ru', 'baseRedAhead', { ...one, slot: '' }), {
+    title: 'Фаза 5: тест, красный ещё до её начала',
+    body: `Её слияния его прощают (test/a.test.js > a), но полный прогон тестов в конце фазы его не прощает, поэтому, пока тест такой, этот прогон не станет зелёным и фаза на нём остановится. Пока фаза идёт дальше. Дайте тесту то, что ему нужно на этом компьютере (lanes.preflight запускает его службы), или задайте test.full, который может быть зелёным, в ${config}.`,
+  });
+  // the Russian texts hold no English but the test names, the paths and the config's keys
+  for (const v of [{ ...many, slot: 'yes' }, { ...one, slot: '' }]) {
+    const m = msg('ru', 'baseRedAhead', v);
+    let text = `${m.title}\n${m.body}`;
+    for (const s of [v.names, v.config, v.log].filter(Boolean)) text = text.split(s).join(' ');
+    text = text.replace(/\b(?:lanes\.preflight|lanes\.env|test\.full)\b/g, ' ');
+    assert.deepEqual(text.match(/[A-Za-z][A-Za-z-]*/g) ?? [], [], text);
+  }
 });
 
 test('msg renders milestonePrepared in en and ru (Stage 4 L1, reconcile R10)', () => {

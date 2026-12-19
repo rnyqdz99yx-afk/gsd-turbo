@@ -364,21 +364,26 @@ const BASE_Q = {
   en: "Phase 5: the phase's full test run is red only in tests that were already red before this phase started. What should the build do?",
   ru: 'Фаза 5: полный прогон тестов фазы красный только в тестах, которые были красными ещё до начала этой фазы. Что делать сборке?',
 };
+// review of #42: lanes.env is named only in a lane slot, the one place it is applied (the main checkout keeps its own
+// environment); lanes.preflight everywhere
 const BASE_CONTEXT = {
-  en: (n) => `${n === 1 ? 'This test was' : `These ${n} tests were`} red before this phase started and ${n === 1 ? 'fails' : 'fail'} the same way now: nothing of this phase is red, so there is nothing for a fixer to fix. The phase's full test run ${n === 1 ? 'does not excuse it' : 'excuses none of them'}, so as the tests stand here it cannot be green. The ways out: give the tests what they need on this machine (\`lanes.preflight\` starts their services, \`lanes.env\` sets their values), or set a \`test.full\` that can be green here. Try again is for after that change.`,
-  ru: (n) => `${n === 1 ? 'Этот тест был красным' : `Эти тесты (${n}) были красными`} ещё до начала этой фазы и ${n === 1 ? 'падает' : 'падают'} так же: красного от этой фазы нет, поэтому исправляющему здесь нечего чинить. Полный прогон тестов фазы ${n === 1 ? 'его не прощает' : 'не прощает ни одного из них'}, поэтому, пока тесты здесь такие, зелёным он не станет. Выход: дать тестам то, что им нужно на этом компьютере (\`lanes.preflight\` запускает их службы, \`lanes.env\` задаёт их значения), или задать \`test.full\`, который здесь может быть зелёным. «Ещё раз» — после такого изменения.`,
+  en: (n, slot = false) => `${n === 1 ? 'This test was' : `These ${n} tests were`} red before this phase started and ${n === 1 ? 'fails' : 'fail'} the same way now: nothing of this phase is red, so there is nothing for a fixer to fix. The phase's full test run ${n === 1 ? 'does not excuse it' : 'excuses none of them'}, so as the tests stand here it cannot be green. The ways out: give the tests what they need on this machine (\`lanes.preflight\` starts their services${slot ? ', `lanes.env` sets their values' : ''}), or set a \`test.full\` that can be green here. Try again is for after that change.`,
+  ru: (n, slot = false) => `${n === 1 ? 'Этот тест был красным' : `Эти тесты (${n}) были красными`} ещё до начала этой фазы и ${n === 1 ? 'падает' : 'падают'} так же: красного от этой фазы нет, поэтому исправляющему здесь нечего чинить. Полный прогон тестов фазы ${n === 1 ? 'его не прощает' : 'не прощает ни одного из них'}, поэтому, пока тесты здесь такие, зелёным он не станет. Выход: дать тестам то, что им нужно на этом компьютере (\`lanes.preflight\` запускает их службы${slot ? ', `lanes.env` задаёт их значения' : ''}), или задать \`test.full\`, который здесь может быть зелёным. «Ещё раз» — после такого изменения.`,
 };
+// review of #42: in a lane slot a change of the slot's turbo config must be committed there (the close step's integrate
+// refuses an uncommitted change); the card's details say so, only there
+const SLOT_CLAUSE = '; in this lane slot a change of it must be committed here: the close step does not take in the main branch over an uncommitted change';
 
 test('#42: the card of a full run red only in tests red before the phase: plain words in both languages, the ways out, no machine line; the base and the config in the details', () => {
   const config = 'D:\\home\\dev\\app\\.planning\\turbo\\config.json';
-  for (const lang of ['en', 'ru']) {
-    for (const n of [1, 105]) {
+  for (const [lang, n, slot] of [['en', 1, false], ['en', 105, false], ['en', 105, true], ['ru', 1, false], ['ru', 105, false], ['ru', 1, true]]) {
+    {
       const now = Array.from({ length: n }, (_, i) => `test/db${i}.test.js > reads row ${i}`);
       const env = { en: 'connections to this machine itself failed in several test files at once', ru: 'подключения к самому этому компьютеру не удались сразу в нескольких файлах тестов', sign: 'connect ECONNREFUSED 127.0.0.1' };
-      const facts = { variant: 'base', whole: false, now, line: '', log: 'D:\\home\\dev\\app\\.planning\\turbo\\run\\build-p5\\tests-full-1.log', step: 'tests', env, base: { sha: 'abc1234def5678', log: 'D:\\home\\dev\\app\\.planning\\turbo\\run\\build-p5\\tests-base-abc1234.log' }, config };
+      const facts = { variant: 'base', whole: false, now, line: '', log: 'D:\\home\\dev\\app\\.planning\\turbo\\run\\build-p5\\tests-full-1.log', step: 'tests', env, base: { sha: 'abc1234def5678', log: 'D:\\home\\dev\\app\\.planning\\turbo\\run\\build-p5\\tests-base-abc1234.log' }, config, ...(slot ? { slot: true } : {}) };
       const h = haltQuestion('red', { phase: '5', lang, facts });
       assert.equal(h.question, BASE_Q[lang]);
-      assert.equal(h.context, BASE_CONTEXT[lang](n), 'the base words alone: no count line, no machine line that says Try again fits');
+      assert.equal(h.context, BASE_CONTEXT[lang](n, slot), 'the base words alone: no count line, no machine line that says Try again fits');
       assert.deepEqual(h.options.map((o) => o.label), lang === 'en' ? ['Try again', 'Stop here'] : ['Ещё раз', 'Остановить']);
       // review of #42: Try again is for after a change, so the card recommends Stop here (turbo-run resume after the
       // change does what Try again does); an assistant that takes the recommended option never loops on the same run
@@ -386,7 +391,7 @@ test('#42: the card of a full run red only in tests red before the phase: plain 
       const card = laneQuestion({ ...h, phase: '5', id: 'ask-1', lang });
       assert.deepEqual(card.options.map((o) => [o.label, o.recommended]), lang === 'en' ? [['Stop here', true], ['Try again', false]] : [['Остановить', true], ['Ещё раз', false]]);
       assert.equal(card.context, h.context, 'the card keeps the context whole');
-      for (const line of [`red at the phase base abc1234 too, failing there the same way: all ${n}; the base run's log: ${facts.base.log}`, `the turbo config the next full run reads: ${config}`, `environment signature: ${env.sign}`, 'step: tests']) assert.ok(card.details.includes(line), card.details.join('\n'));
+      for (const line of [`red at the phase base abc1234 too, failing there the same way: all ${n}; the base run's log: ${facts.base.log}`, `the turbo config the next full run reads: ${config}${slot ? SLOT_CLAUSE : ''}`, `environment signature: ${env.sign}`, 'step: tests']) assert.ok(card.details.includes(line), card.details.join('\n'));
     }
   }
 });
@@ -409,6 +414,18 @@ test('#42: a full run red only in tests red at the phase base, failing there the
   assert.match(text, new RegExp(`: the full test run is red only in tests red at the phase base ${sha} that fail there the same way \\(1: test/a\\.test\\.js > a\\): nothing of this phase is red, so no fixer; the phase's full run excuses none of them$`, 'm'));
   assert.equal(readLaneStatus(r.root, '5').reason, "phase 5 build stopped at step tests: the phase's full test run is red only in tests that were already red before this phase started");
   assert.equal(r.ctx.state.baseRed.excused, undefined, 'the full run excuses nothing, so nothing is recorded as excused');
+});
+
+test('#42 review: the base card of a build in a lane slot names lanes.env, and its details say a change of the slot\'s turbo config must be committed there', async (t) => {
+  const a = await slotRig(t, { files: { 'test/a.test.js': redSpec('a', 'needs the database') }, turbo: { 'test-changed': [dbRed([A_DB])] } });
+  a.ctx.state.base = a.p.inSlot('rev-parse', 'HEAD');
+  a.ctx.settings.flakeRerun = false;
+  setBaseRed({ ctx: a.ctx, root: a.p.slot }, [A_DB]);
+  const seen = answerNext(t, a.p.slot, '5', 1);
+  assert.equal(await runStep(a.ctx, 'tests'), 'stopped', a.r.lines.join('\n'));
+  assert.equal(seen[0].question, BASE_Q.en);
+  assert.equal(seen[0].context, BASE_CONTEXT.en(1, true));
+  assert.ok(seen[0].details.includes(`the turbo config the next full run reads: ${path.join(a.p.slot, '.planning', 'turbo', 'config.json')}${SLOT_CLAUSE}`), seen[0].details.join('\n'));
 });
 
 test('#42: a full run red in a test of this phase beside one red at the phase base: the fixer as before; the card counts the one red before the phase', async (t) => {
@@ -518,15 +535,17 @@ test('#42: a phase base red in named tests is told once, when its run keeps it: 
   assert.equal(ctx.state.baseRedTold, ctx.state.base);
   const config = path.join(r.root, '.planning', 'turbo', 'config.json');
   const log = path.join(ctx.runDir, 'build-p5', 'tests-base-abc1234.log');
-  assert.deepEqual(r.notified, [{ key: 'baseRedAhead', vars: { phase: '5', n: 1, list: 'test/a.test.js > a', config, log }, lang: 'en' }], 'told once');
-  assert.match(r.lines.join('\n'), new RegExp(`: the phase base's 1 red test is excused in this build's merges, but the phase's full test run \\(the tests and close steps\\) excuses none: as the tests stand it cannot be green; the ways out: give the tests what they need on this machine \\(lanes\\.preflight, lanes\\.env\\) or set a test\\.full that can be green \\(${config.replace(/[\\.()]/g, '\\$&')}\\); a notification goes to the owner$`, 'm'));
+  // (review of #42) the first names and the rest counted apart, so each language builds its own words; not in a slot
+  assert.deepEqual(r.notified, [{ key: 'baseRedAhead', vars: { phase: '5', n: 1, names: 'test/a.test.js > a', more: 0, slot: '', config, log }, lang: 'en' }], 'told once');
+  // (review of #42) not in a slot: lanes.env, applied only there, is not named
+  assert.match(r.lines.join('\n'), new RegExp(`: the phase base's 1 red test is excused in this build's merges, but the phase's full test run \\(the tests and close steps\\) excuses none: as the tests stand it cannot be green; the ways out: give the tests what they need on this machine \\(lanes\\.preflight\\) or set a test\\.full that can be green \\(${config.replace(/[\\.()]/g, '\\$&')}\\); a notification goes to the owner$`, 'm'));
   const [n] = r.notified;
   const en = msg('en', n.key, n.vars);
-  assert.equal(en.title, 'Phase 5: tests red before it started (1)');
-  assert.equal(en.body, `Its merges excuse them (test/a.test.js > a), but its full test run at the end excuses none, so as the tests stand it cannot be green and the phase will stop there. The phase goes on meanwhile. Give the tests what they need on this machine (lanes.preflight starts their services, lanes.env sets their values) or set a test.full that can be green, in ${config}. The base run's log: ${log}`);
+  assert.equal(en.title, 'Phase 5: a test red before it started');
+  assert.equal(en.body, `Its merges excuse it (test/a.test.js > a), but its full test run at the end does not, so as the test stands that run cannot be green and the phase will stop there. The phase goes on meanwhile. Give the test what it needs on this machine (lanes.preflight starts its services) or set a test.full that can be green, in ${config}. The base run's log: ${log}`);
   const ru = msg('ru', n.key, n.vars);
-  assert.equal(ru.title, 'Фаза 5: тестов, красных ещё до её начала: 1');
-  assert.equal(ru.body, `Её слияния их прощают (test/a.test.js > a), но полный прогон тестов в конце фазы не прощает ни одного, поэтому, пока тесты такие, зелёным он не станет и фаза на нём остановится. Пока фаза идёт дальше. Дайте тестам то, что им нужно на этом компьютере (lanes.preflight запускает их службы, lanes.env задаёт их значения), или задайте test.full, который может быть зелёным, в ${config}. Лог прогона базы: ${log}`);
+  assert.equal(ru.title, 'Фаза 5: тест, красный ещё до её начала');
+  assert.equal(ru.body, `Её слияния его прощают (test/a.test.js > a), но полный прогон тестов в конце фазы его не прощает, поэтому, пока тест такой, этот прогон не станет зелёным и фаза на нём остановится. Пока фаза идёт дальше. Дайте тесту то, что ему нужно на этом компьютере (lanes.preflight запускает его службы), или задайте test.full, который может быть зелёным, в ${config}. Лог прогона базы: ${log}`);
 });
 
 test('push: off by default; on, push-request --wait until it ends; CI red → one fixer per round', async (t) => {

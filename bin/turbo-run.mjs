@@ -673,8 +673,8 @@ function slotDeps(root, config, { salvageDone = null } = {}) {
       background: (o) => launchInstall({ root, ...o, script: SELF, logFile: path.join(logsDir(root), `install-slot${o.k}.log`) }),
       failedInstall: (shas) => failedInstallFor(slotPaths(root, config), shas),
       ...(salvageDone ? { salvageDone } : {}),
-      // #40: a failed prep or annotate job's commits within what it may change (a prep: also GSD's STATE.md commit after
-      // discuss) are kept aside, not left to block the slot
+      // #40: a failed prep or annotate job's commits within what it may change (a prep: also .planning/STATE.md, which
+      // GSD's discuss commits) are kept aside, not left to block the slot
       jobAllowed: asideAllowed,
     }),
     installState: (k) => installState(slotPath(root, config, k)),

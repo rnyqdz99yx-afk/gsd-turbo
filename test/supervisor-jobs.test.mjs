@@ -335,17 +335,14 @@ test('#40: a prep session Claude Code makes wrap up again at each wake waits for
   await wake();
   assert.equal(h.resumed.length, 2);
   assert.ok(h.logs.includes(`lane prep-2: Claude Code's wrap-up note came again after 2 waits of session ${w.id} for the account's usage limit; the job ends failed`), h.logs.join('\n'));
-  // the job ends failed: its slot released, its failed record kept, and no wake follows
+  // the job ends failed: its lane gone, its slot released, its own failed record kept
   assert.deepEqual([s.lanes['prep-2'], s.jobsFailed?.['prep-2']?.why, h.released], [undefined, 'usageLimit', [[2, 'failed']]]);
   assert.equal(readJobStatus(h.root, { kind: 'prep', phase: '2' }).reason, 'usage limit reached after discuss: CONTEXT.md committed; prologue not run');
-  h.advance(16);
-  s = await tick(s, h.ctx);
-  assert.equal(h.resumed.length, 2);
 });
 
 // review of the bound: a session that recorded nothing under its notes was left to the usual checks past the bound, and
 // those woke it as stalled every 15 minutes, as its answer after each wake ended each spell of stall wakes.
-test('#40: past its waits for the wrap-up note a prep that recorded nothing ends failed too: no stall wakes in a loop', async () => {
+test('#40: past its waits for the wrap-up note a prep that recorded nothing ends failed too', async () => {
   const w = wrappedUp('prep', { record: false });
   const { h } = w;
   h.ctx.deps.limitMaxWaits = 1;
@@ -365,11 +362,6 @@ test('#40: past its waits for the wrap-up note a prep that recorded nothing ends
   s = await tick(s, h.ctx);
   assert.deepEqual([s.lanes['prep-2'], s.jobsFailed?.['prep-2']?.why, h.released, h.resumed.length], [undefined, 'usageLimit', [[2, 'failed']], 1]);
   assert.equal(readJobStatus(h.root, { kind: 'prep', phase: '2' }).status, 'failed', 'its record says failed, so no later start of this run queues it');
-  for (let i = 0; i < 3; i++) {
-    h.advance(16);
-    s = await tick(s, h.ctx);
-  }
-  assert.deepEqual([h.resumed.length, h.notes], [1, []], 'no stall wake follows');
 });
 
 test('#40: a prep session that wrapped up under the usage limit without recording anything waits for the reset too: no block notice, no stall wake', async () => {

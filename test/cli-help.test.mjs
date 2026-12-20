@@ -84,7 +84,13 @@ test('a flag that takes no value in its own command never hides --help after it;
 
 test('--help with no command, or with one that has no usage line of its own, prints the general usage', () => {
   const s = setup();
-  for (const args of [['--help'], ['-h'], ['status', '--help'], ['stop', '-h'], ['doctor', '--help']]) assert.match(help(s, args), GENERAL, args.join(' '));
+  for (const args of [['--help'], ['-h'], ['status', '--help'], ['stop', '-h']]) assert.match(help(s, args), GENERAL, args.join(' '));
+});
+
+// #42: doctor's own line names --full-test; with --help nothing runs, the tests least of all
+test('doctor --help prints doctor\'s usage with --full-test and runs nothing', () => {
+  const s = setup();
+  for (const args of [['doctor', '--help'], ['doctor', '--full-test', '-h'], ['doctor', '--json', '--full-test', '--help']]) assert.equal(help(s, args), 'usage: turbo-run doctor [--json] [--full-test]\n', args.join(' '));
 });
 
 // v0.11.10 (live run 2026-12-04: a controller probed four commands for their usage in one shell line; on an older turbo
@@ -130,7 +136,7 @@ test('every command answers --help with a usage line and changes nothing in a gi
 });
 
 // v0.11.10: start and stop take no argument and only their own flags; anything else is an error, and nothing is done
-test('an unknown flag or a stray argument on stop or start is an error: exit 1, the usage, nothing done', () => {
+test('an unknown flag or a stray argument on stop, start or doctor is an error: exit 1, the usage, nothing done', () => {
   const s = gitProject();
   const before = [tree(s.root), tree(s.home), s.state()];
   const cases = [
@@ -140,6 +146,9 @@ test('an unknown flag or a stray argument on stop or start is an error: exit 1, 
     [['start', '--frm', '3'], /^turbo-run start: unknown flag --frm; nothing was done\nusage: turbo-run start \[--from <phase>\] \[--to <phase>\] \| start --only <phase> \| start --all\n$/],
     [['start', '3'], /^turbo-run start: it takes no argument \(got "3"\); nothing was done/],
     [['start', '--from', '3', '--wait'], /^turbo-run start: unknown flag --wait; nothing was done/],
+    // #42: a mistyped --full-test once ran plain doctor and exited 0, which read as green
+    [['doctor', '--full-tests'], /^turbo-run doctor: unknown flag --full-tests; nothing was done\nusage: turbo-run doctor \[--json\] \[--full-test\]\n$/],
+    [['doctor', '--json', 'full'], /^turbo-run doctor: it takes no argument \(got "full"\); nothing was done/],
   ];
   for (const [args, re] of cases) {
     const r = spawnSync(process.execPath, [CLI, ...args], { cwd: s.root, env: s.env, encoding: 'utf8', windowsHide: true, timeout: 30000 });

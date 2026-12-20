@@ -59,7 +59,7 @@ import { recoverSupervisor } from '../lib/sup-recover.mjs';
 import { WHATIF_USAGE, WHATIF_VALUE_FLAGS, runExecWhatif } from '../lib/exec-whatif.mjs';
 import { gitRunner } from '../lib/staleness.mjs';
 import { COST_USAGE, runCostCommand, spawnCostLog } from '../lib/cost.mjs';
-import { buildLaneDeps, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
+import { buildLaneDeps, doctorRunAlive, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
 import { loadBuildState } from '../lib/build-queue.mjs';
 import { buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
 import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
@@ -84,9 +84,12 @@ const LOCK_USAGE = 'usage: turbo-run lock <gate> <phase> [--wait-seconds <s>] | 
 const CONTEXT_USAGE = 'usage: turbo-run context [<phase>] [--json]';
 const TEST_ONLY_USAGE = 'test-changed [--only <test file>]...';
 const TEST_MERGE_USAGE = 'test-changed [--merge <sha>]';
-// What --help and -h print (main): the command's usage line; a command with none (doctor, status, view, stop, daemon,
-// notify, away, back, brief) gets USAGE. build's is BUILD_USAGE of lib/build.mjs, loaded only for build.
+// #42: --full-test runs test.full once, as the build path's phase-base run (lib/doctor-full-test.mjs); start never does
+const DOCTOR_USAGE = 'doctor [--json] [--full-test]';
+// What --help and -h print (main): the command's usage line; a command with none (status, view, stop, daemon, notify,
+// away, back, brief) gets USAGE. build's is BUILD_USAGE of lib/build.mjs, loaded only for build.
 const COMMAND_USAGE = {
+  doctor: DOCTOR_USAGE,
   init: INIT_USAGE,
   start: START_USAGE,
   'lane-status': `${LANE_STATUS_USAGE} | ${JOB_USAGE}`,
@@ -161,9 +164,10 @@ function helpAsked(cmd, args) {
 // and only these flags; anything else is refused with the usage before the command does anything (start's lane check,
 // stop's owner-stop mark). daemon, which start spawns, keeps its own reading (rangeFlags).
 const STOP_USAGE = 'usage: turbo-run stop [--project <root>]';
-// #35: limit-reset too (no phase: the limit is the account's)
-const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--project'], 'limit-reset': ['--project'] };
-const OWN_USAGE = { start: START_USAGE, stop: STOP_USAGE, 'limit-reset': LIMIT_RESET_USAGE };
+// #35: limit-reset too (no phase: the limit is the account's). #42: doctor too, since a mistyped --full-test ran plain
+// doctor and exited 0, which read as green (every caller in turbo runs it bare)
+const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--project'], 'limit-reset': ['--project'], doctor: ['--json', '--full-test', '--project'] };
+const OWN_USAGE = { start: START_USAGE, stop: STOP_USAGE, 'limit-reset': LIMIT_RESET_USAGE, doctor: usageLine(DOCTOR_USAGE) };
 function refuseStrays(cmd, args) {
   const own = OWN_FLAGS[cmd];
   for (let i = 0; i < args.length; i++) {
@@ -1390,14 +1394,33 @@ async function main() {
   }
   switch (cmd) {
     case 'doctor': {
+      const json = args.includes('--json');
       const r = doctor({ root });
-      if (args.includes('--json')) out(JSON.stringify(r, null, 2));
-      else {
-        for (const c of r.checks) out(`${!c.ok ? 'FAIL' : c.warn ? 'warn' : 'ok  '} ${c.name} ${c.detail}`);
+      const line = (c) => `${!c.ok ? 'FAIL' : c.warn ? 'warn' : 'ok  '} ${c.name} ${c.detail}`;
+      if (!json) {
+        for (const c of r.checks) out(line(c));
         for (const w of r.warnings ?? []) out(`warn ${w}`);
         out(`mode: ${r.mode}`);
       }
-      return r.mode === 'unsupported' ? 2 : 0;
+      // #42: test.full once, after the checks, only when asked: loaded here alone, so start never runs it. Nothing runs
+      // in mode unsupported. Exit 1 when it was asked for and is not ok (red, timed out, could not start or run,
+      // stopped by lanes.preflight, refused); 2 still wins; Ctrl+C during the run exits 130 (SIGTERM 143)
+      let full = null;
+      if (args.includes('--full-test')) {
+        const { fullTestCheck } = await import('../lib/doctor-full-test.mjs');
+        const say = json ? (l) => process.stderr.write(`${l}\n`) : out;
+        const print = (f) => {
+          if (json) out(JSON.stringify({ ...r, fullTest: f.fullTest }, null, 2));
+          else for (const c of f.lines) out(line(c));
+        };
+        const onInterrupt = (f, code) => {
+          print(f);
+          process.exit(code);
+        };
+        full = await fullTestCheck({ root, mode: r.mode, deps: { say, onInterrupt, supervisorAlive: () => supAlive(readJson(supPath(root), null), pollOf(root)) } });
+        print(full);
+      } else if (json) out(JSON.stringify(r, null, 2));
+      return r.mode === 'unsupported' ? 2 : full && !full.ok ? 1 : 0;
     }
     case 'init': {
       if (!root) die('no .planning directory found');
@@ -1672,7 +1695,10 @@ async function main() {
         if (!root) return null;
         if (supAlive(readJson(supPath(root), null), pollOf(root))) return 'the supervisor of this project is running';
         const builds = runningBuilds(root);
-        return builds.length ? `the build of phase ${builds.map((b) => b.phase).join(', ')} is running` : null;
+        if (builds.length) return `the build of phase ${builds.map((b) => b.phase).join(', ')} is running`;
+        // #42: a doctor --full-test runs its tests from this install too
+        const doc = doctorRunAlive(root);
+        return doc ? `a doctor --full-test of this project is running (pid ${doc.pid})` : null;
       };
       return runUpdateCommand(args, { root, out, deps: { busy } });
     }

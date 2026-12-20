@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
-import { tmpDir } from './helpers/tmp.mjs';
+import { sandboxTmp, tmpDir } from './helpers/tmp.mjs';
 import { SITTING_PLAN } from './helpers/plans.mjs';
 import { GUARD_SCRIPT, laneSessionName, projectHash } from '../lib/claude.mjs';
 import { decodeGuardArg } from '../lib/lane-guard.mjs';
@@ -1142,6 +1142,86 @@ test('doctor warns when GSD\'s effective context_window differs from turbo\'s; t
   const q = fakeProject({ contextWindow: '1000000' });
   stdout = run(['doctor'], q.root, q.env);
   assert.match(stdout, /^ok {3}context-window 1000000$/m);
+});
+
+// #42 (point 3): doctor --full-test's line comes after the mode; nothing to run is exit 0, a refusal exit 1, --json one
+// document with fullTest; without the flag nothing of it. No test runs in any of these.
+test('doctor --full-test: its line after the checks, exit 0 with nothing to run, exit 1 while the supervisor runs, fullTest in --json', async () => {
+  const p = fakeProject();
+  const plain = await runAsync(['doctor'], p.root, p.env);
+  assert.equal(plain.code, 0, plain.stderr);
+  assert.doesNotMatch(plain.stdout, /full-test/);
+  // the fake project's config sets no test.full
+  const none = await runAsync(['doctor', '--full-test'], p.root, p.env);
+  assert.equal(none.code, 0, none.stderr);
+  assert.match(none.stdout, /^mode: full\r?\nwarn full-test not run: .*config\.json sets no test\.full \(a phase's full run would be the default npm test\); set test\.full to the command that runs every test, then run doctor --full-test again\r?\n$/m);
+  const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), test: { full: 'npm test' } }));
+  writeSup(p.root, { pid: process.pid, updatedAt: ago(0) });
+  const busy = await runAsync(['doctor', '--full-test'], p.root, p.env);
+  assert.equal(busy.code, 1, busy.stdout);
+  assert.match(busy.stdout, /^mode: full\r?\nFAIL full-test not run: this project's supervisor is running, and its lanes run their tests now, so a run here would tell nothing; run it again after turbo-run stop, or once the run is over\r?\n$/m);
+  const json = await runAsync(['doctor', '--json', '--full-test'], p.root, p.env);
+  assert.equal(json.code, 1);
+  const doc = JSON.parse(json.stdout);
+  assert.deepEqual([doc.mode, doc.fullTest.result, doc.fullTest.ran, doc.fullTest.ok], ['full', 'refused', false, false]);
+  assert.equal(JSON.parse((await runAsync(['doctor', '--json'], p.root, p.env)).stdout).fullTest, undefined);
+  // mode unsupported: nothing runs, one warn line, exit 2 as before
+  p.setClaude({ version: '2.1.100' });
+  const unsupported = await runAsync(['doctor', '--full-test'], p.root, p.env);
+  assert.equal(unsupported.code, 2);
+  assert.match(unsupported.stdout, /^mode: unsupported\r?\nwarn full-test not run: mode unsupported\r?\n$/m);
+});
+
+// #42 (the read of the first round, point 16): the real run through the bin, in a git repository with one commit whose
+// test.full is a node one-liner that prints where it runs and exits 3. It pins runBaseTests' worktree and logDir options
+// and the line field. One temp root (sandboxTmp) holds the project and the worktrees beside it, removed after; the bin's
+// git sees no global or system git config (ISOLATED).
+test('doctor --json --full-test runs the phase-base run at HEAD for real: red as a whole, its line, in the base-doctor worktree, gone after, the log in logs/doctor, no run/, a clean git status', async (t) => {
+  const sb = sandboxTmp();
+  t.after(() => sb.restore());
+  const p = fakeProject();
+  const env = { ...p.env, GIT_CONFIG_GLOBAL: ISOLATED.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: '1', XDG_CONFIG_HOME: ISOLATED.XDG_CONFIG_HOME };
+  const git = (...a) => execFileSync('git', a, { cwd: p.root, env: ISOLATED, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).replace(/\r?\n$/, '');
+  const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), test: { full: `node -e "console.log('cwd: ' + process.cwd()); console.error('demo: the database is not set'); process.exit(3)"` } }));
+  // what turbo-run init writes, and the fakes kept out of git
+  fs.writeFileSync(path.join(p.root, '.planning', 'turbo', '.gitignore'), 'run/\nlogs/\nlocks/\n');
+  fs.writeFileSync(path.join(p.root, '.gitignore'), 'fake-bin/\n.claude/\nclaude-home/\n');
+  git('init', '-q');
+  for (const [k, v] of [['user.email', 'test@example.invalid'], ['user.name', 'test'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) git('config', k, v);
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  const sha = git('rev-parse', 'HEAD');
+  const r = await runAsync(['doctor', '--json', '--full-test'], p.root, env);
+  assert.equal(r.code, 1, `${r.stdout}${r.stderr}`);
+  const doc = JSON.parse(r.stdout);
+  assert.equal(doc.mode, 'full');
+  const log = path.join(p.root, '.planning', 'turbo', 'logs', 'doctor', `tests-base-${sha.slice(0, 7)}.log`);
+  assert.deepEqual(
+    [doc.fullTest.result, doc.fullTest.ran, doc.fullTest.whole, doc.fullTest.line, doc.fullTest.code, doc.fullTest.sha, doc.fullTest.log, doc.fullTest.timeoutMin],
+    ['whole', true, 'the run ended with exit code 3', 'demo: the database is not set', 3, sha, log, 120],
+  );
+  assert.match(r.stderr, new RegExp(`^full-test: every test\\.full entry \\(1\\) runs full at ${sha.slice(0, 7)}, the commit HEAD names, in a fresh worktree`, 'm'));
+  const text = fs.readFileSync(log, 'utf8');
+  assert.match(text, /demo: the database is not set/);
+  // the run's own working directory: the worktree the option names, under <slots>/b
+  const cwd = /^cwd: (.+)$/m.exec(text)?.[1]?.trim().replace(/\\/g, '/');
+  assert.ok(cwd?.endsWith('/b/base-doctor'), `the run ran in ${cwd}`);
+  assert.doesNotMatch(git('worktree', 'list', '--porcelain'), /base-doctor/);
+  assert.equal(fs.existsSync(path.join(`${p.root}.turbo`, 'b', 'base-doctor')), false, 'the worktree folder is gone');
+  assert.ok(path.relative(sb.dir, `${p.root}.turbo`).split(path.sep)[0] !== '..', 'the worktrees beside the project are inside the sandbox');
+  assert.equal(fs.existsSync(path.join(p.root, '.planning', 'turbo', 'run')), false, 'no run/ folder');
+  assert.equal(fs.existsSync(path.join(p.root, '.planning', 'turbo', 'locks', 'doctor-run.json')), false, 'the record is freed');
+  assert.equal(git('status', '--porcelain', '--untracked-files=all'), '');
+  // the config is taken from this checkout as it is now, an uncommitted edit included, and timedOut reaches the answer:
+  // a stand-in that prints the time limit's line last and exits 124, as lib/tree-timeout.mjs ends a run
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), test: { full: `node -e "process.stdout.write('tests/test_slow.py::test_wait\\nturbo: timed out, process tree ended\\n'); process.exit(124)"` } }));
+  const late = await runAsync(['doctor', '--json', '--full-test'], p.root, env);
+  assert.equal(late.code, 1, `${late.stdout}${late.stderr}`);
+  const ft = JSON.parse(late.stdout).fullTest;
+  assert.deepEqual([ft.result, ft.ran, ft.code, ft.timeoutMin, ft.sha], ['timeout', true, 124, 120, sha]);
+  assert.match(ft.detail, /^ran out of time on this commit \([0-9a-f]{7}\): the run was ended at the limit of the build path's test runs, 120 min \(build\.timeout_min\); it names no red test; log: /);
 });
 
 test('init aborts before config-set when config-get fails, and on a corrupt turbo config', () => {

@@ -12,7 +12,7 @@ import { writeAttend } from '../lib/attend.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { gsdCoreDir, runDir } from '../lib/paths.mjs';
 import { pidAlive, processAlive } from '../lib/merge-lock.mjs';
-import { buildPathFor, buildLaneDeps, buildLogFile, claimRunner, launchBuild, processAlive as laneProcessAlive, runnerAlive, runnerFile, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
+import { buildPathFor, buildLaneDeps, buildLogFile, claimRunner, doctorRunAlive, doctorRunFile, launchBuild, processAlive as laneProcessAlive, runnerAlive, runnerFile, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
 
 const DEAD = 2147483644;
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
@@ -144,6 +144,38 @@ test('claimRunner: one holder per phase; a dead or silent holder is replaced', a
   assert.equal(runnerOf(p.root, '5').token, second.record.token);
   second.release();
   assert.equal(fs.existsSync(file), false);
+});
+
+// #42: doctor --full-test holds its run by the same rule in a record of its own, which runningBuilds never lists
+test('claimRunner with file: another record by the same rule, read and written there; runningBuilds does not list it', () => {
+  const p = buildProject();
+  const file = path.join(path.dirname(runnerFile(p.root, '5')), 'other-run.json');
+  const first = claimRunner(p.root, 'other', { file });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).pid, process.pid);
+  assert.equal(fs.existsSync(runnerFile(p.root, 'other')), false);
+  assert.deepEqual(runningBuilds(p.root), []);
+  assert.equal(claimRunner(p.root, 'other', { file }).busy.pid, process.pid, 'its holder is read from that file');
+  first.release();
+  assert.equal(fs.existsSync(file), false);
+  fs.writeFileSync(file, JSON.stringify({ pid: DEAD, token: 'x', startedAt: ago(0), beat: ago(0) }));
+  const over = claimRunner(p.root, 'other', { file });
+  assert.equal(over.record.pid, process.pid, 'a dead holder is replaced');
+  over.release();
+});
+
+// #42: turbo-run update's busy check reads doctor --full-test's record by its path, without loading lib/doctor-full-test.mjs
+test('doctorRunAlive: the record doctor --full-test holds counts while its holder lives and beats', () => {
+  const p = buildProject();
+  assert.equal(path.basename(doctorRunFile(p.root)), 'doctor-run.json');
+  assert.equal(doctorRunAlive(p.root), null, 'no record');
+  const held = claimRunner(p.root, 'doctor', { file: doctorRunFile(p.root) });
+  assert.equal(doctorRunAlive(p.root).pid, process.pid);
+  held.release();
+  assert.equal(doctorRunAlive(p.root), null, 'freed');
+  fs.writeFileSync(doctorRunFile(p.root), JSON.stringify({ pid: DEAD, token: 'x', startedAt: ago(0), beat: ago(0) }));
+  assert.equal(doctorRunAlive(p.root), null, 'a dead holder');
+  fs.writeFileSync(doctorRunFile(p.root), JSON.stringify({ pid: process.pid, token: 'x', startedAt: ago(0), beat: ago(6 * 60000) }));
+  assert.equal(doctorRunAlive(p.root), null, 'a silent holder');
 });
 
 test('runnerAlive and the supervisor\'s alive', () => {

@@ -263,12 +263,12 @@ test('an interruption during the run: one line first, the live test process tree
   assert.deepEqual(t.interrupts, [['interrupted', 143]]);
   assert.equal(term.lines[0].detail, 'interrupted at abc1234 (SIGTERM): the test run was ended; its worktree /w/app.turbo/b/base-doctor could not be removed (EBUSY, 7 tries over 16 s: a process still holds a file in it): the next doctor --full-test removes it first');
   assert.equal(term.fullTest.leftover, '/w/app.turbo/b/base-doctor');
-  // a hang-up, when the test run had already gone (its wrapper ends its own tree on the same signal): nothing is
-  // killed here, so the line says it was asked to end, not that it was ended
+  // a hang-up, when the test run had already gone (its wrapper may have ended its own tree on the same signal): nothing
+  // is killed here, so the line says only that it had ended, not that this check ended it
   const h = rig({ green: true, code: 0 }, { during: fire('SIGHUP', []) });
   const hup = await fullTestCheck({ root: p.root, deps: h.deps });
   assert.deepEqual([h.killed, h.interrupts], [[], [['interrupted', 129]]]);
-  assert.equal(hup.lines[0].detail, 'interrupted at abc1234 (SIGHUP): the test run was asked to end (the signal reached it too); its worktree was removed');
+  assert.equal(hup.lines[0].detail, 'interrupted at abc1234 (SIGHUP): the test run had already ended when this check came to end it; its worktree was removed');
 });
 
 test('Windows: SIGBREAK too, with 130; the handlers are there from before the record is taken, so a signal then frees it without a worktree to remove', async () => {

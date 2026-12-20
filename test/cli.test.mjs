@@ -1166,9 +1166,44 @@ test('doctor --full-test: its line after the checks, exit 0 with nothing to run,
   const doc = JSON.parse(json.stdout);
   assert.deepEqual([doc.mode, doc.fullTest.result, doc.fullTest.ran, doc.fullTest.ok], ['full', 'refused', false, false]);
   assert.equal(JSON.parse((await runAsync(['doctor', '--json'], p.root, p.env)).stdout).fullTest, undefined);
-  // mode unsupported still exits 2
+  // mode unsupported: nothing runs, one warn line, exit 2 as before
   p.setClaude({ version: '2.1.100' });
-  assert.equal((await runAsync(['doctor', '--full-test'], p.root, p.env)).code, 2);
+  const unsupported = await runAsync(['doctor', '--full-test'], p.root, p.env);
+  assert.equal(unsupported.code, 2);
+  assert.match(unsupported.stdout, /^mode: unsupported\r?\nwarn full-test not run: mode unsupported\r?\n$/m);
+});
+
+// #42 (the read of the first round, point 16): the real run through the bin, in a git repository with one commit whose
+// test.full is a node one-liner that exits 3. It pins runBaseTests' worktree and logDir options and the line field.
+test('doctor --json --full-test runs the phase-base run at HEAD for real: red as a whole, its line, the worktree gone, the log in logs/doctor, no run/, a clean git status', async () => {
+  const p = fakeProject();
+  const git = (...a) => execFileSync('git', a, { cwd: p.root, env: ISOLATED, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).replace(/\r?\n$/, '');
+  const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), test: { full: `node -e "console.error('demo: the database is not set'); process.exit(3)"` } }));
+  // what turbo-run init writes, and the fakes kept out of git
+  fs.writeFileSync(path.join(p.root, '.planning', 'turbo', '.gitignore'), 'run/\nlogs/\nlocks/\n');
+  fs.writeFileSync(path.join(p.root, '.gitignore'), 'fake-bin/\n.claude/\nclaude-home/\n');
+  git('init', '-q');
+  for (const [k, v] of [['user.email', 'test@example.invalid'], ['user.name', 'test'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) git('config', k, v);
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  const sha = git('rev-parse', 'HEAD');
+  const r = await runAsync(['doctor', '--json', '--full-test'], p.root, p.env);
+  assert.equal(r.code, 1, `${r.stdout}${r.stderr}`);
+  const doc = JSON.parse(r.stdout);
+  assert.equal(doc.mode, 'full');
+  const log = path.join(p.root, '.planning', 'turbo', 'logs', 'doctor', `tests-base-${sha.slice(0, 7)}.log`);
+  assert.deepEqual(
+    [doc.fullTest.result, doc.fullTest.ran, doc.fullTest.whole, doc.fullTest.line, doc.fullTest.code, doc.fullTest.sha, doc.fullTest.log, doc.fullTest.timeoutMin],
+    ['whole', true, 'the run ended with exit code 3', 'demo: the database is not set', 3, sha, log, 120],
+  );
+  assert.match(r.stderr, new RegExp(`^full-test: every test\\.full entry \\(1\\) runs full at ${sha.slice(0, 7)}, the commit HEAD names, in a fresh worktree`, 'm'));
+  assert.match(fs.readFileSync(log, 'utf8'), /demo: the database is not set/);
+  assert.doesNotMatch(git('worktree', 'list', '--porcelain'), /base-doctor/);
+  assert.equal(fs.existsSync(path.join(`${p.root}.turbo`, 'b', 'base-doctor')), false, 'the worktree folder is gone');
+  assert.equal(fs.existsSync(path.join(p.root, '.planning', 'turbo', 'run')), false, 'no run/ folder');
+  assert.equal(fs.existsSync(path.join(p.root, '.planning', 'turbo', 'locks', 'doctor-full-test.json')), false, 'the record is freed');
+  assert.equal(git('status', '--porcelain', '--untracked-files=all'), '');
 });
 
 test('init aborts before config-set when config-get fails, and on a corrupt turbo config', () => {

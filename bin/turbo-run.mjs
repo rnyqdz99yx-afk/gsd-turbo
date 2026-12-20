@@ -1402,16 +1402,24 @@ async function main() {
         for (const w of r.warnings ?? []) out(`warn ${w}`);
         out(`mode: ${r.mode}`);
       }
-      // #42: test.full once, after the checks, only when asked: loaded here alone, so start never runs it. Exit 1 when it
-      // was asked for and is not green (red, timed out, could not start, refused while a supervisor runs); 2 still wins
+      // #42: test.full once, after the checks, only when asked: loaded here alone, so start never runs it. Nothing runs
+      // in mode unsupported. Exit 1 when it was asked for and is not ok (red, timed out, could not start or run,
+      // stopped by lanes.preflight, refused); 2 still wins; Ctrl+C during the run exits 130 (SIGTERM 143)
       let full = null;
       if (args.includes('--full-test')) {
         const { fullTestCheck } = await import('../lib/doctor-full-test.mjs');
         const say = json ? (l) => process.stderr.write(`${l}\n`) : out;
-        full = await fullTestCheck({ root, deps: { say, supervisorAlive: () => supAlive(readJson(supPath(root), null), pollOf(root)) } });
-        if (!json) for (const c of full.lines) out(line(c));
-      }
-      if (json) out(JSON.stringify(full ? { ...r, fullTest: full.fullTest } : r, null, 2));
+        const print = (f) => {
+          if (json) out(JSON.stringify({ ...r, fullTest: f.fullTest }, null, 2));
+          else for (const c of f.lines) out(line(c));
+        };
+        const onInterrupt = (f, code) => {
+          print(f);
+          process.exit(code);
+        };
+        full = await fullTestCheck({ root, mode: r.mode, deps: { say, onInterrupt, supervisorAlive: () => supAlive(readJson(supPath(root), null), pollOf(root)) } });
+        print(full);
+      } else if (json) out(JSON.stringify(r, null, 2));
       return r.mode === 'unsupported' ? 2 : full && !full.ok ? 1 : 0;
     }
     case 'init': {

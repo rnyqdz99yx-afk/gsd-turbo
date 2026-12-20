@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
-import { DOCTOR_LOG_DIR, DOCTOR_WORKTREE, fullTestCheck } from '../lib/doctor-full-test.mjs';
-import { logsDir } from '../lib/paths.mjs';
+import { DOCTOR_LOG_DIR, DOCTOR_WORKTREE, doctorLockFile, fullTestCheck } from '../lib/doctor-full-test.mjs';
+import { locksDir, logsDir } from '../lib/paths.mjs';
 
-// #42 (point 3): turbo-run doctor --full-test runs test.full once, as a phase's full run gets it, before any run starts.
-// Every run here is a stand-in for lib/build-queue.mjs runBaseTests (deps.baseTests): no test of anything runs.
+// #42 (point 3): turbo-run doctor --full-test runs the build path's phase-base run once at HEAD, before any run starts.
+// Every run here is a stand-in for lib/build-queue.mjs runBaseTests (deps.baseTests): no test of anything runs. The real
+// run through the bin: test/cli.test.mjs.
 const SHA = 'abc1234def5678abc1234def5678abc1234def56';
+const DEAD = 2147483644;
+const WAYS = (config, one = false) => `give ${one ? 'the test what it needs' : 'the tests what they need'} on this machine (lanes.preflight, lanes.env, lanes.copy) or set a test.full that can be green (${config})`;
 
 function project(config = { test: { full: 'npm test' } }) {
   const root = tmpDir('doctor-full');
@@ -17,167 +20,265 @@ function project(config = { test: { full: 'npm test' } }) {
   return { root, config: path.join(root, '.planning', 'turbo', 'config.json') };
 }
 
-// A run's result as runBaseTests gives it; calls: what each call was given
-function rig(result, { alive = false, head = SHA } = {}) {
-  const calls = [];
-  const said = [];
+// result: what runBaseTests answers (or an Error it throws, or a function of its options); during(opts, rig): what
+// happens while it runs (a child spawned, a signal)
+function rig(result, { alive = false, builds = [], busy = null, head = SHA, during = null, claimThrows = null, rm = { removed: true, leftover: null, why: null } } = {}) {
+  const r = { calls: [], said: [], killed: [], removed: 0, released: 0, interrupts: [], handlers: new Map(), registered: [] };
   let clock = 1_000_000;
-  const deps = {
+  r.deps = {
     baseTests: async (root, runDir, phase, opts) => {
-      calls.push({ root, runDir, phase, opts });
+      r.calls.push({ root, runDir, phase, opts: { ...opts, onChild: typeof opts.onChild } });
+      r.registered.push([...r.handlers.keys()].sort());
+      if (during) await during(opts, r);
       clock += 192_000; // the run took 3 min 12 s
       if (result instanceof Error) throw result;
       return { green: false, code: 1, log: null, tests: [], whole: null, leftover: null, signs: {}, line: '', timedOut: null, ...result };
     },
-    supervisorAlive: () => alive,
-    head: () => head,
+    supervisorAlive: () => {
+      if (alive instanceof Error) throw alive;
+      return alive;
+    },
+    runningBuilds: () => {
+      if (builds instanceof Error) throw builds;
+      return builds;
+    },
+    // claimRunner's release frees once, however often it is called
+    claim: () => {
+      if (claimThrows) throw claimThrows;
+      let held = true;
+      return busy ? { busy } : { record: { pid: process.pid }, release: () => { if (held) r.released++; held = false; } };
+    },
+    head: () => (head instanceof Error ? (() => { throw head; })() : head),
     now: () => clock,
-    say: (l) => said.push(l),
+    say: (l) => r.said.push(l),
+    signals: { on: (s, f) => r.handlers.set(s, f), off: (s, f) => { if (r.handlers.get(s) === f) r.handlers.delete(s); } },
+    kill: (pid) => r.killed.push(pid),
+    removeWorktree: () => { r.removed++; return rm; },
+    onInterrupt: (res, code) => r.interrupts.push([res.fullTest.result, code]),
   };
-  return { deps, calls, said };
+  return r;
 }
+const LOG = '/w/app/.planning/turbo/logs/doctor/tests-base-abc1234.log';
 
-test('green: the run is runBaseTests\' at HEAD in the doctor\'s own worktree, its log under logs/doctor, under build.timeout_min; one ok line', async () => {
+test('green: runBaseTests as the build calls it for its phase base (alone by build.flake_rerun, build.timeout_min), in the doctor\'s worktree and log folder; the record taken and freed, the signal handlers only during the run', async () => {
   const p = project();
-  const log = path.join(logsDir(p.root), 'doctor', 'tests-base-abc1234.log');
-  const r = rig({ green: true, code: 0, log });
+  const r = rig({ green: true, code: 0, log: LOG });
   const out = await fullTestCheck({ root: p.root, deps: r.deps });
-  assert.deepEqual(r.calls, [{ root: p.root, runDir: logsDir(p.root), phase: null, opts: { sha: SHA, timeoutMin: 120, worktree: DOCTOR_WORKTREE, logDir: DOCTOR_LOG_DIR } }]);
-  assert.equal(DOCTOR_WORKTREE, 'base-doctor');
+  assert.deepEqual(r.calls, [{ root: p.root, runDir: logsDir(p.root), phase: null, opts: { sha: SHA, timeoutMin: 120, alone: true, worktree: DOCTOR_WORKTREE, logDir: DOCTOR_LOG_DIR, onChild: 'function' } }]);
+  assert.deepEqual([DOCTOR_WORKTREE, DOCTOR_LOG_DIR], ['base-doctor', 'doctor']);
   assert.equal(out.ok, true);
   assert.deepEqual(out.lines, [{ name: 'full-test', ok: true, detail: 'green at abc1234: 1 test.full entry ran full in 3 min 12 s' }]);
-  assert.deepEqual(out.fullTest, { ran: true, result: 'green', ok: true, detail: out.lines[0].detail, sha: SHA, entries: 1, timeoutMin: 120, seconds: 192, log, code: 0 });
-  // said before the run: what runs where, and how long it may take
-  assert.deepEqual(r.said, ["full-test: every test.full entry (1) runs full at abc1234, the commit HEAD names (uncommitted changes are not in it), in a worktree as a lane's tests get it; it may take up to 120 min (build.timeout_min)"]);
-  // the phase's full run's limit: build.timeout_min as the project sets it; each entry of a list counted
+  assert.deepEqual(out.fullTest, { ran: true, result: 'green', ok: true, detail: out.lines[0].detail, sha: SHA, entries: 1, timeoutMin: 120, seconds: 192, log: LOG, code: 0 });
+  assert.deepEqual(r.said, ["full-test: every test.full entry (1) runs full at abc1234, the commit HEAD names, in a fresh worktree made as the build path makes its phase-base worktree (node_modules linked, lanes.copy copied, the turbo config taken from this checkout as it is now); uncommitted code is not in it; each run may take up to 120 min (build.timeout_min), and red test files run again alone (build.flake_rerun)"]);
+  assert.deepEqual(r.registered, [['SIGINT', 'SIGTERM']], 'handlers while the run goes');
+  assert.equal(r.handlers.size, 0, 'and none after it');
+  assert.equal(r.released, 1);
+  // the project's build.timeout_min and build.flake_rerun; each entry of a list counted
   fs.mkdirSync(path.join(p.root, 'web'));
-  fs.writeFileSync(p.config, JSON.stringify({ test: { full: ['npm test', { dir: 'web', command: 'npm test' }] }, build: { timeout_min: 45 } }));
-  const r2 = rig({ green: true, code: 0, log });
+  fs.writeFileSync(p.config, JSON.stringify({ test: { full: ['npm test', { dir: 'web', command: 'npm test' }] }, build: { timeout_min: 45, flake_rerun: false } }));
+  const r2 = rig({ green: true, code: 0, log: LOG });
   const two = await fullTestCheck({ root: p.root, deps: r2.deps });
-  assert.equal(r2.calls[0].opts.timeoutMin, 45);
+  assert.deepEqual([r2.calls[0].opts.timeoutMin, r2.calls[0].opts.alone], [45, false]);
   assert.equal(two.lines[0].detail, 'green at abc1234: 2 test.full entries ran full in 3 min 12 s');
+  assert.ok(!r2.said[0].includes('alone'), r2.said[0]);
 });
 
-test('red in named tests: the count, the first three (each test once), the log, and that a phase\'s full run excuses none of them, with the ways out', async () => {
+test('red in tests that stay red: on this commit, before a phase adds anything; what a build and the phase\'s full run make of them, conditionally; the ways out; those that passed alone counted apart', async () => {
   const p = project();
-  const log = path.join(logsDir(p.root), 'doctor', 'tests-base-abc1234.log');
-  const r = rig({ code: 1, log, tests: ['parses', 'test/a.test.js > parses', 'test/b.test.js > reads', 'reads', 'tests/test_c.py::test_c', 'tests/test_d.py::test_d'] });
+  const r = rig({ code: 1, log: LOG, tests: ['parses', 'test/a.test.js > parses', 'test/b.test.js > reads', 'reads', 'tests/test_c.py::test_c', 'tests/test_d.py::test_d'], alone: { log: '/w/app/alone.log', passed: ['flips', 'test/e.test.js > flips'], why: null } });
   const out = await fullTestCheck({ root: p.root, deps: r.deps });
   assert.equal(out.ok, false);
-  assert.equal(out.lines.length, 1);
-  assert.equal(out.lines[0].ok, false);
-  assert.equal(out.lines[0].detail, `red at abc1234 before any phase started: 4 red tests (test/a.test.js > parses; test/b.test.js > reads; tests/test_c.py::test_c; and 1 more); log: ${log}. A phase's full test run at its end (the tests and close steps) excuses none of them: as the tests stand it cannot be green; the ways out: give the tests what they need on this machine (lanes.preflight, lanes.env, lanes.copy) or set a test.full that can be green (${p.config})`);
-  assert.deepEqual([out.fullTest.result, out.fullTest.ran, out.fullTest.count, out.fullTest.tests], ['red', true, 4, ['test/a.test.js > parses', 'test/b.test.js > reads', 'tests/test_c.py::test_c', 'tests/test_d.py::test_d']]);
-  // one red test is one, in the words for one
-  const one = await fullTestCheck({ root: p.root, deps: rig({ code: 1, log, tests: ['test/a.test.js > parses', 'parses'] }).deps });
-  assert.equal(one.lines[0].detail, `red at abc1234 before any phase started: 1 red test (test/a.test.js > parses); log: ${log}. A phase's full test run at its end (the tests and close steps) does not excuse it: as the test stands that run cannot be green; the ways out: give the test what it needs on this machine (lanes.preflight, lanes.env, lanes.copy) or set a test.full that can be green (${p.config})`);
+  assert.deepEqual(out.lines.map((l) => [l.ok, l.warn]), [[false, undefined]]);
+  assert.equal(out.lines[0].detail, `red on this commit (abc1234), before a phase adds anything: 4 red tests (test/a.test.js > parses; test/b.test.js > reads; tests/test_c.py::test_c; and 1 more); log: ${LOG}. 1 more was red too and passed when run again alone: a build counts that one as a flake; the run alone: /w/app/alone.log. A build's merges excuse them while they fail the same way, but the phase's full test run at its end excuses none of them: if they are red there too, the phase stops at its tests step; the ways out: ${WAYS(p.config)}`);
+  assert.ok(!/cannot be green|before any phase started/.test(out.lines[0].detail));
+  assert.deepEqual([out.fullTest.result, out.fullTest.ran, out.fullTest.count, out.fullTest.tests, out.fullTest.flaky], ['red', true, 4, ['test/a.test.js > parses', 'test/b.test.js > reads', 'tests/test_c.py::test_c', 'tests/test_d.py::test_d'], ['test/e.test.js > flips']]);
+  // one test, in the words for one; files that could not run alone keep every red test
+  const one = await fullTestCheck({ root: p.root, deps: rig({ code: 1, log: LOG, tests: ['test/a.test.js > parses', 'parses'], alone: { log: null, passed: [], why: 'the output names no test file' } }).deps });
+  assert.equal(one.lines[0].detail, `red on this commit (abc1234), before a phase adds anything: 1 red test (test/a.test.js > parses); log: ${LOG}. The red test files could not run again alone (the output names no test file), so every red test is kept. A build's merges excuse it while it fails the same way, but the phase's full test run at its end does not: if it is red there too, the phase stops at its tests step; the ways out: ${WAYS(p.config, true)}`);
 });
 
-test('red as a whole: why (wholeRed), no test named, and the same consequence', async () => {
+test('flaky: red only in tests that pass when run again alone is ok with a warning, not red: how many, and that a build counts it as a flake', async () => {
   const p = project();
-  const r = rig({ code: 2, log: '/w/app/log', whole: 'the run ended with exit code 2' });
+  // runBaseTests drops the tests that passed alone from tests
+  const r = rig({ code: 1, log: LOG, tests: [], alone: { log: '/w/app/alone.log', passed: ['flips', 'test/e.test.js > flips', 'test/f.test.js > flops'], why: null } });
   const out = await fullTestCheck({ root: p.root, deps: r.deps });
-  assert.equal(out.ok, false);
-  assert.equal(out.lines[0].detail, `red as a whole at abc1234 (the run ended with exit code 2), so no single red test is named; log: /w/app/log. A phase's full test run red like this cannot be green either: read the log, then give the tests what they need on this machine (lanes.preflight, lanes.env, lanes.copy) or set a test.full that can be green (${p.config})`);
-  assert.deepEqual([out.fullTest.result, out.fullTest.whole, out.fullTest.tests], ['whole', 'the run ended with exit code 2', undefined]);
+  assert.equal(out.ok, true);
+  assert.deepEqual(out.lines, [{ name: 'full-test', ok: true, warn: true, detail: `red on this commit (abc1234) only in tests that pass when run again alone: 2 red together, green alone (test/e.test.js > flips; test/f.test.js > flops); a build counts such a red as a flake, not as red (build.flake_rerun); log: ${LOG}; the run alone: /w/app/alone.log` }]);
+  assert.deepEqual([out.fullTest.result, out.fullTest.ran, out.fullTest.ok, out.fullTest.flaky], ['flaky', true, true, ['test/e.test.js > flips', 'test/f.test.js > flops']]);
 });
 
-test('timed out: the limit and its key, the test running then, never red tests or the red-test words', async () => {
+test('red as a whole: why (wholeRed), no test named, the consequence said conditionally, its line in the JSON facts', async () => {
+  const p = project();
+  const out = await fullTestCheck({ root: p.root, deps: rig({ code: 2, log: LOG, whole: 'the run ended with exit code 2', line: 'Error: boom' }).deps });
+  assert.equal(out.ok, false);
+  assert.equal(out.lines[0].detail, `red as a whole on this commit (abc1234): the run ended with exit code 2; no single red test is named; log: ${LOG}. If the phase's full test run at its end is red the same way, the phase stops at its tests step: read the log, then ${WAYS(p.config)}`);
+  assert.deepEqual([out.fullTest.result, out.fullTest.ran, out.fullTest.whole, out.fullTest.line, out.fullTest.tests], ['whole', true, 'the run ended with exit code 2', 'Error: boom', undefined]);
+});
+
+test('timed out: the build path\'s limit and its key, the test running then, and the tests red until then when the log named some', async () => {
   const p = project({ test: { full: 'pytest -v' }, build: { timeout_min: 45 } });
-  const r = rig({ code: 124, log: '/w/app/log', whole: 'the run ended with exit code 124', tests: ['tests/test_a.py::test_a'], timedOut: { started: 'tests/test_slow.py::test_wait', min: 45 } });
-  const out = await fullTestCheck({ root: p.root, deps: r.deps });
+  const out = await fullTestCheck({ root: p.root, deps: rig({ code: 124, log: LOG, whole: 'the run ended with exit code 124', timedOut: { started: 'tests/test_slow.py::test_wait', min: 45 } }).deps });
   assert.equal(out.ok, false);
-  assert.equal(out.lines[0].detail, `ran out of time at abc1234: the run was ended at its limit of 45 min (build.timeout_min), the limit a phase's full run has; it names no red test; the test running then: tests/test_slow.py::test_wait; log: /w/app/log. Make the run shorter or raise build.timeout_min (${p.config})`);
-  assert.deepEqual([out.fullTest.result, out.fullTest.started, out.fullTest.timeoutMin], ['timeout', 'tests/test_slow.py::test_wait', 45]);
-  const none = await fullTestCheck({ root: p.root, deps: rig({ code: 124, log: '/w/app/log', whole: 'x', timedOut: { started: null, min: 45 } }).deps });
-  assert.match(none.lines[0].detail, /^ran out of time at abc1234: the run was ended at its limit of 45 min \(build\.timeout_min\), the limit a phase's full run has; it names no red test; log: /);
+  assert.equal(out.lines[0].detail, `ran out of time on this commit (abc1234): the run was ended at the limit of the build path's test runs, 45 min (build.timeout_min); it names no red test; the test running then: tests/test_slow.py::test_wait; log: ${LOG}. Make the run shorter or raise build.timeout_min (${p.config})`);
+  assert.deepEqual([out.fullTest.result, out.fullTest.ran, out.fullTest.started, out.fullTest.timeoutMin], ['timeout', true, 'tests/test_slow.py::test_wait', 45]);
+  const some = await fullTestCheck({ root: p.root, deps: rig({ code: 124, log: LOG, whole: 'x', tests: ['tests/test_a.py::test_a', 'tests/test_b.py::test_b'], timedOut: { started: null, min: 45 } }).deps });
+  assert.match(some.lines[0].detail, /45 min \(build\.timeout_min\); 2 tests were red until then \(tests\/test_a\.py::test_a; tests\/test_b\.py::test_b\); log: /);
+  assert.deepEqual([some.fullTest.count, some.fullTest.tests], [2, ['tests/test_a.py::test_a', 'tests/test_b.py::test_b']]);
 });
 
-test('could not start (exit 127): its line, and nothing said of the tests (an entry before it may have run); not counted as red tests', async () => {
-  const p = project({ test: { full: 'vitest run' } });
-  const r = rig({ code: 127, log: '/w/app/log', whole: 'the run ended with exit code 127', line: 'bash: line 1: vitest: command not found' });
-  const out = await fullTestCheck({ root: p.root, deps: r.deps });
+test('exit 127: a command of the run was not found, the log shows which; no line of the output taken for the cause, nothing said of the tests, ran false', async () => {
+  const p = project({ test: { full: ['npm test', { dir: 'web', command: 'vitest run' }] } });
+  fs.mkdirSync(path.join(p.root, 'web'));
+  const out = await fullTestCheck({ root: p.root, deps: rig({ code: 127, log: LOG, whole: 'the run ended with exit code 127', line: 'not ok 1 - another entry' }).deps });
   assert.equal(out.ok, false);
-  assert.equal(out.lines[0].detail, 'a command of the run could not start at abc1234 (exit 127: not found; bash: line 1: vitest: command not found); log: /w/app/log. Check that each test.full command runs on this machine as written (through bash -c, with this PATH)');
-  assert.equal(out.fullTest.result, 'cannot-start');
-  // the run itself could not be spawned: nothing written
-  const bare = await fullTestCheck({ root: p.root, deps: rig({ code: 127, log: '/w/app/log', whole: 'x', line: '' }).deps });
-  assert.match(bare.lines[0].detail, /^a command of the run could not start at abc1234 \(exit 127: not found\); log: /);
+  assert.equal(out.lines[0].detail, `exit 127 on this commit (abc1234): a command of the run was not found, and the log shows which: ${LOG}; nothing is said about the tests. Check that each test.full command runs on this machine as written (through bash -c, with this PATH)`);
+  assert.deepEqual([out.fullTest.result, out.fullTest.ran], ['cannot-start', false]);
 });
 
-test('a run lanes.preflight stopped names the machine, not tests: its words from the log', async () => {
+test('a run lanes.preflight stopped names the machine, not tests (its words from the log), ran false; exit 75 without its line is red as a whole', async () => {
   const p = project();
   const log = path.join(tmpDir('doctor-full-log'), 'tests-base-abc1234.log');
   fs.writeFileSync(log, '[turbo-test] full: TURBO_FULL\n[turbo-test] preflight failed: this machine is not ready for tests: the services they need are not running (the readiness check ended with exit code 1). No test ran.\n');
   const out = await fullTestCheck({ root: p.root, deps: rig({ code: 75, log, whole: 'the run ended with exit code 75' }).deps });
   assert.equal(out.ok, false);
-  assert.equal(out.lines[0].detail, `stopped by lanes.preflight at abc1234: this machine is not ready for tests: the services they need are not running (the readiness check ended with exit code 1). No test ran.; no test result; log: ${log}`);
-  assert.equal(out.fullTest.result, 'preflight');
-  // exit 75 without the line is no stop of the preflight: red as a whole
+  assert.equal(out.lines[0].detail, `stopped by lanes.preflight on this commit (abc1234): this machine is not ready for tests: the services they need are not running (the readiness check ended with exit code 1). No test ran.; no test result; log: ${log}`);
+  assert.deepEqual([out.fullTest.result, out.fullTest.ran], ['preflight', false]);
   fs.writeFileSync(log, 'something else\n');
   assert.equal((await fullTestCheck({ root: p.root, deps: rig({ code: 75, log, whole: 'the run ended with exit code 75' }).deps })).fullTest.result, 'whole');
 });
 
-test('nothing to run: no project, no turbo config, no test.full or an empty one: one warn line saying what to set, ok; nothing asked or run', async () => {
+test('nothing to run: mode unsupported, no project, no turbo config, no test.full or an empty one: one warn line, ok; nothing asked, taken or run', async () => {
   const cases = [
-    [null, /^not run: no project \(\.planning directory\) found; run it inside a project whose turbo config sets test\.full$/],
-    [project(null).root, /^not run: no turbo config \(.*config\.json\); turbo-run init writes one: set test\.full there to the command that runs every test, then run doctor --full-test again$/],
-    [project({ lanes: { mode: 'checkout' } }).root, /^not run: .*config\.json sets no test\.full \(a phase's full run would be the default npm test\); set test\.full to the command that runs every test, then run doctor --full-test again$/],
-    [project({ test: { full: null } }).root, /sets no test\.full/],
-    [project({ test: { full: '  ' } }).root, /^not run: .*config\.json sets an empty test\.full \(a phase's full run cannot run with it\); set test\.full/],
+    [project().root, 'unsupported', /^not run: mode unsupported$/],
+    [null, 'full', /^not run: no project \(\.planning directory\) found; run it inside a project whose turbo config sets test\.full$/],
+    [project(null).root, 'full', /^not run: no turbo config \(.*config\.json\); turbo-run init writes one: set test\.full there to the command that runs every test, then run doctor --full-test again$/],
+    [project({ lanes: { mode: 'checkout' } }).root, 'safe', /^not run: .*config\.json sets no test\.full \(a phase's full run would be the default npm test\); set test\.full to the command that runs every test, then run doctor --full-test again$/],
+    [project({ test: { full: null } }).root, 'full', /sets no test\.full/],
+    [project({ test: { full: '  ' } }).root, 'full', /^not run: .*config\.json sets an empty test\.full \(a phase's full run cannot run with it\); set test\.full/],
   ];
-  for (const [root, re] of cases) {
-    // a supervisor that runs changes nothing here: there is nothing to run anyway
-    const r = rig(new Error('no run expected'), { alive: true });
-    const out = await fullTestCheck({ root, deps: { ...r.deps, head: () => { throw new Error('no HEAD expected'); } } });
+  for (const [root, mode, re] of cases) {
+    // a supervisor or a build that runs changes nothing here: there is nothing to run anyway
+    const r = rig(new Error('no run expected'), { alive: true, builds: [{ phase: '5', pid: 1 }], head: new Error('no HEAD expected') });
+    const out = await fullTestCheck({ root, mode, deps: r.deps });
     assert.equal(out.ok, true, String(root));
-    assert.equal(out.lines.length, 1);
-    assert.deepEqual([out.lines[0].ok, out.lines[0].warn], [true, true]);
+    assert.deepEqual(out.lines.map((l) => [l.ok, l.warn]), [[true, true]]);
     assert.match(out.lines[0].detail, re);
     assert.deepEqual([out.fullTest.ran, out.fullTest.result, out.fullTest.ok], [false, 'skipped', true]);
-    assert.deepEqual([r.calls, r.said], [[], []]);
+    assert.deepEqual([r.calls, r.said, r.released], [[], [], 0]);
   }
 });
 
-test('a live supervisor of this project: not run, one FAIL line that says why; HEAD not even read', async () => {
+test('refused: a live supervisor, a build runner of the project (named by phase), another doctor --full-test holding the record; HEAD not even read', async () => {
   const p = project();
-  const r = rig({ green: true, code: 0 }, { alive: true });
-  const out = await fullTestCheck({ root: p.root, deps: { ...r.deps, head: () => { throw new Error('no HEAD expected'); } } });
-  assert.equal(out.ok, false);
-  assert.deepEqual(out.lines, [{ name: 'full-test', ok: false, detail: "not run: this project's supervisor is running, and its lanes run their tests now, so a run here would tell nothing; run it again after turbo-run stop, or once the run is over" }]);
-  assert.deepEqual([out.fullTest.ran, out.fullTest.result], [false, 'refused']);
-  assert.deepEqual(r.calls, []);
+  const refusals = [
+    [{ alive: true }, "not run: this project's supervisor is running, and its lanes run their tests now, so a run here would tell nothing; run it again after turbo-run stop, or once the run is over"],
+    [{ builds: [{ phase: '5', pid: 4100 }] }, 'not run: the build of phase 5 runs now (pid 4100) and runs its tests, so a run here would tell nothing; run it again once it is over'],
+    [{ builds: [{ phase: '5', pid: 4100 }, { phase: '6.1', pid: 4104 }] }, 'not run: the builds of phases 5, 6.1 run now (pid 4100, 4104) and run their tests, so a run here would tell nothing; run it again once they are over'],
+    [{ busy: { pid: 4200, startedAt: '2026-12-20T10:00:00.000Z' } }, 'not run: another doctor --full-test of this project runs (pid 4200, since 2026-12-20T10:00:00.000Z); two would share one worktree and one log; run it again once it is over'],
+  ];
+  for (const [opts, detail] of refusals) {
+    const r = rig({ green: true, code: 0 }, { ...opts, head: new Error('no HEAD expected') });
+    const out = await fullTestCheck({ root: p.root, deps: r.deps });
+    assert.equal(out.ok, false);
+    assert.deepEqual(out.lines, [{ name: 'full-test', ok: false, detail }]);
+    assert.deepEqual([out.fullTest.ran, out.fullTest.result], [false, 'refused']);
+    assert.deepEqual([r.calls, r.released], [[], 0]);
+  }
 });
 
-test('a run that cannot be made: a config error, no commit, a worktree left from before; a leftover after the run is a warn line of its own', async () => {
+test('the record is lib/build-lane.mjs claimRunner\'s rule on locks/doctor-full-test.json: a live holder refuses, a dead one is taken over, and the run frees it', async () => {
+  const p = project();
+  const file = doctorLockFile(p.root);
+  assert.equal(file, path.join(locksDir(p.root), 'doctor-full-test.json'));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const { claim, ...deps } = rig({ green: true, code: 0, log: LOG }).deps;
+  assert.equal(typeof claim, 'function');
+  // this process holds it, with a fresh beat
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, token: 'x', startedAt: '2026-12-20T10:00:00.000Z', beat: new Date().toISOString() }));
+  const held = await fullTestCheck({ root: p.root, deps });
+  assert.deepEqual([held.fullTest.result, held.fullTest.busy.pid], ['refused', process.pid]);
+  assert.ok(fs.existsSync(file), 'another holder\'s record stays');
+  // a holder whose process is gone does not block
+  fs.writeFileSync(file, JSON.stringify({ pid: DEAD, token: 'x', startedAt: '2026-12-20T10:00:00.000Z', beat: new Date().toISOString() }));
+  const over = await fullTestCheck({ root: p.root, deps });
+  assert.equal(over.fullTest.result, 'green');
+  assert.equal(fs.existsSync(file), false, 'freed after the run');
+});
+
+test('errors are answers, never throws: the alive checks, the record, HEAD (a git failure in its own words; no commit in the words for it), the run, the config', async () => {
+  const p = project();
+  const cases = [
+    [{ alive: new Error('no control root for this slot\nstack') }, "could not run: whether this project's supervisor runs cannot be told: no control root for this slot"],
+    [{ builds: new Error('EACCES: locks') }, 'could not run: whether a build of this project runs cannot be told: EACCES: locks'],
+    [{ claimThrows: new Error('the runner record doctor-full-test.json stayed locked') }, `could not run: its record ${doctorLockFile(p.root)} cannot be taken: the runner record doctor-full-test.json stayed locked`],
+    [{ head: new Error('git rev-parse in /w/app failed: fatal: not a git repository') }, 'could not run: HEAD cannot be read: git rev-parse in /w/app failed: fatal: not a git repository'],
+    [{ head: null }, 'could not run: HEAD names no commit, so there is nothing to check out'],
+  ];
+  for (const [opts, detail] of cases) {
+    const r = rig({ green: true, code: 0 }, opts);
+    const out = await fullTestCheck({ root: p.root, deps: r.deps });
+    assert.deepEqual([out.ok, out.lines[0].detail, out.fullTest.result, out.fullTest.ran], [false, detail, 'error', false]);
+    assert.deepEqual(r.calls, []);
+  }
+  const left = rig(new Error('the base worktree /w/app.turbo/b/base-doctor is left from before and cannot be removed: EBUSY'));
+  const thrown = await fullTestCheck({ root: p.root, deps: left.deps });
+  assert.deepEqual([thrown.fullTest.result, thrown.lines[0].detail, left.released], ['error', 'could not run at abc1234: the base worktree /w/app.turbo/b/base-doctor is left from before and cannot be removed: EBUSY', 1]);
   const bad = project({ test: { full: [] } });
   const e = await fullTestCheck({ root: bad.root, deps: rig({ green: true }).deps });
-  assert.equal(e.ok, false);
   assert.match(e.lines[0].detail, /^could not run: invalid turbo config .*test\.full is an empty list$/);
   assert.equal(e.fullTest.result, 'error');
+});
+
+test('a leftover worktree after the run is a warn line of its own; the result stands', async () => {
   const p = project();
-  const none = await fullTestCheck({ root: p.root, deps: rig({ green: true }, { head: '' }).deps });
-  assert.deepEqual([none.ok, none.lines[0].detail], [false, 'could not run: HEAD names no commit, so there is nothing to check out']);
-  const left = await fullTestCheck({ root: p.root, deps: rig(new Error('the base worktree /w/app.turbo/b/base-doctor is left from before and cannot be removed: a link in it cannot be removed: EBUSY')).deps });
-  assert.deepEqual([left.ok, left.fullTest.result, left.fullTest.ran], [false, 'error', false]);
-  assert.equal(left.lines[0].detail, 'could not run at abc1234: the base worktree /w/app.turbo/b/base-doctor is left from before and cannot be removed: a link in it cannot be removed: EBUSY');
-  const after = await fullTestCheck({ root: p.root, deps: rig({ green: true, code: 0, log: '/w/app/log', leftover: '/w/app.turbo/b/base-doctor' }).deps });
-  assert.equal(after.ok, true, 'the result stands');
+  const after = await fullTestCheck({ root: p.root, deps: rig({ green: true, code: 0, log: LOG, leftover: '/w/app.turbo/b/base-doctor' }).deps });
+  assert.equal(after.ok, true);
   assert.deepEqual(after.lines.map((l) => [l.ok, l.warn ?? false]), [[true, false], [true, true]]);
   assert.equal(after.lines[1].detail, 'its worktree /w/app.turbo/b/base-doctor could not be removed yet; the next doctor --full-test removes it first');
   assert.equal(after.fullTest.leftover, '/w/app.turbo/b/base-doctor');
 });
 
-// Hard rule of #42: doctor() runs inside turbo-run start and stays fast. The run lives in its own file, which neither
-// lib/doctor.mjs nor any static import of the bin loads; the bin imports it in its doctor command alone.
-test('start never loads the full run: lib/doctor.mjs does not import it, the bin imports it only inside its doctor command', () => {
-  const doctorSrc = fs.readFileSync(path.resolve('lib/doctor.mjs'), 'utf8');
-  assert.ok(!doctorSrc.includes('doctor-full-test'), 'lib/doctor.mjs never names it');
-  const bin = fs.readFileSync(path.resolve('bin/turbo-run.mjs'), 'utf8');
-  assert.ok(!/^import .*doctor-full-test/m.test(bin), 'no static import');
-  const uses = [...bin.matchAll(/import\('\.\.\/lib\/doctor-full-test\.mjs'\)/g)].map((m) => m.index);
-  assert.equal(uses.length, 1, 'one dynamic import');
-  const caseAt = bin.indexOf("case 'doctor': {");
-  const nextCase = bin.indexOf("case '", caseAt + 1);
-  assert.ok(caseAt > 0 && uses[0] > caseAt && uses[0] < nextCase, 'inside case doctor');
+test('Ctrl+C or SIGTERM during the run: the live test process tree ended, the worktree removed, the record freed, onInterrupt with 130 (143)', async () => {
+  const p = project();
+  const fire = (signal) => (opts, r) => {
+    opts.onChild({ pid: 4242, exitCode: null, signalCode: null });
+    opts.onChild({ pid: 4243, exitCode: 0, signalCode: null }); // the run before it, ended: never killed (pids are reused)
+    r.handlers.get(signal)();
+  };
+  const r = rig({ green: true, code: 0, log: LOG }, { during: fire('SIGINT') });
+  const out = await fullTestCheck({ root: p.root, deps: r.deps });
+  assert.deepEqual(r.killed, [4242]);
+  assert.deepEqual([r.removed, r.released], [1, 1]);
+  assert.deepEqual(r.interrupts, [['interrupted', 130]]);
+  assert.deepEqual([out.ok, out.fullTest.result, out.fullTest.ran], [false, 'interrupted', false]);
+  assert.equal(out.lines[0].detail, 'interrupted at abc1234 (SIGINT): the test run was ended and its worktree removed');
+  assert.equal(r.handlers.size, 0);
+  // the worktree cannot go: its path, and that the next run removes it
+  const t = rig({ green: true, code: 0 }, { during: fire('SIGTERM'), rm: { removed: false, leftover: '/w/app.turbo/b/base-doctor', why: 'EBUSY, 7 tries over 16 s: a process still holds a file in it' } });
+  const term = await fullTestCheck({ root: p.root, deps: t.deps });
+  assert.deepEqual(t.interrupts, [['interrupted', 143]]);
+  assert.equal(term.lines[0].detail, 'interrupted at abc1234 (SIGTERM): the test run was ended; its worktree /w/app.turbo/b/base-doctor could not be removed (EBUSY, 7 tries over 16 s: a process still holds a file in it): the next doctor --full-test removes it first');
+  assert.equal(term.fullTest.leftover, '/w/app.turbo/b/base-doctor');
+});
+
+// Hard rule of #42: doctor() runs inside turbo-run start and stays fast. Across bin/ and lib/ the module's name appears in
+// code (comments aside) only once: in the dynamic import inside the bin's doctor command, whatever its quotes or line
+// breaks. The module itself is left out of the scan. Comments: // to the end of a line, and /* … */ within one line (bin
+// and lib have no other kind; a glob like 'src/*' in a string must not open one that eats the code after it).
+const stripComments = (src) => src.replace(/\/\*[^\n]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');
+test('start never loads the full run: the module is named in code only by the one dynamic import inside the bin\'s doctor command', () => {
+  const files = ['bin', 'lib'].flatMap((d) => fs.readdirSync(path.resolve(d)).filter((f) => f.endsWith('.mjs')).map((f) => path.join(d, f))).filter((f) => !f.endsWith('doctor-full-test.mjs'));
+  const hits = [];
+  for (const f of files) {
+    const code = stripComments(fs.readFileSync(path.resolve(f), 'utf8'));
+    for (const m of code.matchAll(/doctor-full-test/g)) hits.push({ f: f.split(path.sep).join('/'), at: m.index, code });
+  }
+  assert.deepEqual(hits.map((h) => h.f), ['bin/turbo-run.mjs'], 'one place in code');
+  const { code, at } = hits[0];
+  const imp = /import\s*\(\s*(['"`])\.\.\/lib\/doctor-full-test\.mjs\1\s*\)/.exec(code);
+  assert.ok(imp && at > imp.index && at < imp.index + imp[0].length, 'that place is a dynamic import');
+  assert.ok(!/^\s*import\s[^(]/m.test(code.slice(Math.max(0, code.lastIndexOf('\n', imp.index)), imp.index)), 'not a static import');
+  const caseAt = code.search(/case\s+(['"])doctor\1\s*:/);
+  const nextCase = code.slice(caseAt + 1).search(/\n\s*case\s+['"]/) + caseAt + 1;
+  assert.ok(caseAt > 0 && imp.index > caseAt && imp.index < nextCase, 'inside the doctor case');
 });

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpDir } from './helpers/tmp.mjs';
 
@@ -57,6 +57,30 @@ test('the time limit ends the tree with a taskkill that has a time limit of its 
   assert.equal(r.status, 124, r.stderr);
   const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.cmd === 'taskkill');
   assert.deepEqual(calls, [{ cmd: 'taskkill', timeout: 15000 }]);
+});
+
+// #42: elsewhere than Windows the command leads its own process group, which a terminal's Ctrl+C, a hang-up or a
+// SIGTERM to the wrapper's group never reaches; a wrapper ended by one left the command's tree running (doctor
+// --full-test's tests went on in a removed worktree). A catchable signal ends the tree as the time limit does.
+test('SIGTERM, SIGINT or SIGHUP to the wrapper ends the whole tree, exits 128 + the signal\'s number, and never writes the time limit\'s line', { skip: process.platform === 'win32' && 'node on Windows ends a process it signals without running its handlers' }, async () => {
+  const grand = 'setTimeout(() => {}, 60000);';
+  const child = `const g = require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grand)}], { stdio: 'ignore' }); process.stdout.write(g.pid + '\\n'); setTimeout(() => {}, 60000);`;
+  for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]]) {
+    const w = spawn(process.execPath, [TREE, '60000', process.execPath, '-e', child], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    w.stdout.on('data', (d) => { out += d; });
+    w.stderr.on('data', (d) => { err += d; });
+    const ended = new Promise((resolve) => w.on('close', (c, s) => resolve([c, s])));
+    for (let i = 0; i < 200 && !out.includes('\n'); i++) await delay(50);
+    const pid = Number(out.trim());
+    assert.ok(pid > 0 && alive(pid), `${signal}: no grandchild (${JSON.stringify(out)}, ${err})`);
+    w.kill(signal);
+    assert.deepEqual(await ended, [code, null], `${signal}: ${err}`);
+    for (let i = 0; i < 50 && alive(pid); i++) await delay(100);
+    assert.equal(alive(pid), false, `${signal}: grandchild ${pid} survived`);
+    assert.doesNotMatch(err, /turbo: timed out/, signal);
+  }
 });
 
 test('within the time limit the command\'s status, stdout and stderr pass through', () => {

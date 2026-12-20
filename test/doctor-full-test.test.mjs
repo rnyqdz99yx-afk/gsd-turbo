@@ -132,7 +132,7 @@ test('exit 127: a command of the run was not found, the log shows which; no line
   const out = await fullTestCheck({ root: p.root, deps: rig({ code: 127, log: LOG, whole: 'the run ended with exit code 127', line: 'not ok 1 - another entry' }).deps });
   assert.equal(out.ok, false);
   assert.equal(out.lines[0].detail, `exit 127 on this commit (abc1234): a command of the run was not found, and the log shows which: ${LOG}; nothing is said about the tests. Check that each test.full command runs on this machine as written (through bash -c, with this PATH)`);
-  assert.deepEqual([out.fullTest.result, out.fullTest.ran], ['cannot-start', false]);
+  assert.deepEqual([out.fullTest.result, out.fullTest.ran, out.fullTest.line], ['cannot-start', false, undefined]);
 });
 
 test('a run lanes.preflight stopped names the machine, not tests (its words from the log), ran false; exit 75 without its line is red as a whole', async () => {

@@ -1204,6 +1204,14 @@ test('doctor --json --full-test runs the phase-base run at HEAD for real: red as
   assert.equal(fs.existsSync(path.join(p.root, '.planning', 'turbo', 'run')), false, 'no run/ folder');
   assert.equal(fs.existsSync(path.join(p.root, '.planning', 'turbo', 'locks', 'doctor-full-test.json')), false, 'the record is freed');
   assert.equal(git('status', '--porcelain', '--untracked-files=all'), '');
+  // the config is taken from this checkout as it is now, an uncommitted edit included, and timedOut reaches the answer:
+  // a stand-in that prints the time limit's line last and exits 124, as lib/tree-timeout.mjs ends a run
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), test: { full: `node -e "process.stdout.write('tests/test_slow.py::test_wait\\nturbo: timed out, process tree ended\\n'); process.exit(124)"` } }));
+  const late = await runAsync(['doctor', '--json', '--full-test'], p.root, p.env);
+  assert.equal(late.code, 1, `${late.stdout}${late.stderr}`);
+  const t = JSON.parse(late.stdout).fullTest;
+  assert.deepEqual([t.result, t.ran, t.code, t.timeoutMin, t.sha], ['timeout', true, 124, 120, sha]);
+  assert.match(t.detail, /^ran out of time on this commit \([0-9a-f]{7}\): the run was ended at the limit of the build path's test runs, 120 min \(build\.timeout_min\); it names no red test; log: /);
 });
 
 test('init aborts before config-set when config-get fails, and on a corrupt turbo config', () => {

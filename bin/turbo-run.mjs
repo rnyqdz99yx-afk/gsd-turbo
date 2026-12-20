@@ -84,7 +84,7 @@ const LOCK_USAGE = 'usage: turbo-run lock <gate> <phase> [--wait-seconds <s>] | 
 const CONTEXT_USAGE = 'usage: turbo-run context [<phase>] [--json]';
 const TEST_ONLY_USAGE = 'test-changed [--only <test file>]...';
 const TEST_MERGE_USAGE = 'test-changed [--merge <sha>]';
-// #42: --full-test runs test.full once, as a phase's full run gets it (lib/doctor-full-test.mjs); start never does
+// #42: --full-test runs test.full once, as the build path's phase-base run (lib/doctor-full-test.mjs); start never does
 const DOCTOR_USAGE = 'doctor [--json] [--full-test]';
 // What --help and -h print (main): the command's usage line; a command with none (status, view, stop, daemon, notify,
 // away, back, brief) gets USAGE. build's is BUILD_USAGE of lib/build.mjs, loaded only for build.

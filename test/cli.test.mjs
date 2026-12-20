@@ -1144,6 +1144,33 @@ test('doctor warns when GSD\'s effective context_window differs from turbo\'s; t
   assert.match(stdout, /^ok {3}context-window 1000000$/m);
 });
 
+// #42 (point 3): doctor --full-test's line comes after the mode; nothing to run is exit 0, a refusal exit 1, --json one
+// document with fullTest; without the flag nothing of it. No test runs in any of these.
+test('doctor --full-test: its line after the checks, exit 0 with nothing to run, exit 1 while the supervisor runs, fullTest in --json', async () => {
+  const p = fakeProject();
+  const plain = await runAsync(['doctor'], p.root, p.env);
+  assert.equal(plain.code, 0, plain.stderr);
+  assert.doesNotMatch(plain.stdout, /full-test/);
+  // the fake project's config sets no test.full
+  const none = await runAsync(['doctor', '--full-test'], p.root, p.env);
+  assert.equal(none.code, 0, none.stderr);
+  assert.match(none.stdout, /^mode: full\r?\nwarn full-test not run: .*config\.json sets no test\.full \(a phase's full run would be the default npm test\); set test\.full to the command that runs every test, then run doctor --full-test again\r?\n$/m);
+  const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), test: { full: 'npm test' } }));
+  writeSup(p.root, { pid: process.pid, updatedAt: ago(0) });
+  const busy = await runAsync(['doctor', '--full-test'], p.root, p.env);
+  assert.equal(busy.code, 1, busy.stdout);
+  assert.match(busy.stdout, /^mode: full\r?\nFAIL full-test not run: this project's supervisor is running, and its lanes run their tests now, so a run here would tell nothing; run it again after turbo-run stop, or once the run is over\r?\n$/m);
+  const json = await runAsync(['doctor', '--json', '--full-test'], p.root, p.env);
+  assert.equal(json.code, 1);
+  const doc = JSON.parse(json.stdout);
+  assert.deepEqual([doc.mode, doc.fullTest.result, doc.fullTest.ran, doc.fullTest.ok], ['full', 'refused', false, false]);
+  assert.equal(JSON.parse((await runAsync(['doctor', '--json'], p.root, p.env)).stdout).fullTest, undefined);
+  // mode unsupported still exits 2
+  p.setClaude({ version: '2.1.100' });
+  assert.equal((await runAsync(['doctor', '--full-test'], p.root, p.env)).code, 2);
+});
+
 test('init aborts before config-set when config-get fails, and on a corrupt turbo config', () => {
   const p = fakeProject({ config: null, configGet: { out: '', exit: 1 } });
   assert.throws(() => run(['init'], p.root, p.env), (err) => {

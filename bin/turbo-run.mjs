@@ -84,9 +84,12 @@ const LOCK_USAGE = 'usage: turbo-run lock <gate> <phase> [--wait-seconds <s>] | 
 const CONTEXT_USAGE = 'usage: turbo-run context [<phase>] [--json]';
 const TEST_ONLY_USAGE = 'test-changed [--only <test file>]...';
 const TEST_MERGE_USAGE = 'test-changed [--merge <sha>]';
-// What --help and -h print (main): the command's usage line; a command with none (doctor, status, view, stop, daemon,
-// notify, away, back, brief) gets USAGE. build's is BUILD_USAGE of lib/build.mjs, loaded only for build.
+// #42: --full-test runs test.full once, as a phase's full run gets it (lib/doctor-full-test.mjs); start never does
+const DOCTOR_USAGE = 'doctor [--json] [--full-test]';
+// What --help and -h print (main): the command's usage line; a command with none (status, view, stop, daemon, notify,
+// away, back, brief) gets USAGE. build's is BUILD_USAGE of lib/build.mjs, loaded only for build.
 const COMMAND_USAGE = {
+  doctor: DOCTOR_USAGE,
   init: INIT_USAGE,
   start: START_USAGE,
   'lane-status': `${LANE_STATUS_USAGE} | ${JOB_USAGE}`,
@@ -1390,14 +1393,25 @@ async function main() {
   }
   switch (cmd) {
     case 'doctor': {
+      const json = args.includes('--json');
       const r = doctor({ root });
-      if (args.includes('--json')) out(JSON.stringify(r, null, 2));
-      else {
-        for (const c of r.checks) out(`${!c.ok ? 'FAIL' : c.warn ? 'warn' : 'ok  '} ${c.name} ${c.detail}`);
+      const line = (c) => `${!c.ok ? 'FAIL' : c.warn ? 'warn' : 'ok  '} ${c.name} ${c.detail}`;
+      if (!json) {
+        for (const c of r.checks) out(line(c));
         for (const w of r.warnings ?? []) out(`warn ${w}`);
         out(`mode: ${r.mode}`);
       }
-      return r.mode === 'unsupported' ? 2 : 0;
+      // #42: test.full once, after the checks, only when asked: loaded here alone, so start never runs it. Exit 1 when it
+      // was asked for and is not green (red, timed out, could not start, refused while a supervisor runs); 2 still wins
+      let full = null;
+      if (args.includes('--full-test')) {
+        const { fullTestCheck } = await import('../lib/doctor-full-test.mjs');
+        const say = json ? (l) => process.stderr.write(`${l}\n`) : out;
+        full = await fullTestCheck({ root, deps: { say, supervisorAlive: () => supAlive(readJson(supPath(root), null), pollOf(root)) } });
+        if (!json) for (const c of full.lines) out(line(c));
+      }
+      if (json) out(JSON.stringify(full ? { ...r, fullTest: full.fullTest } : r, null, 2));
+      return r.mode === 'unsupported' ? 2 : full && !full.ok ? 1 : 0;
     }
     case 'init': {
       if (!root) die('no .planning directory found');

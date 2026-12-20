@@ -59,7 +59,7 @@ import { recoverSupervisor } from '../lib/sup-recover.mjs';
 import { WHATIF_USAGE, WHATIF_VALUE_FLAGS, runExecWhatif } from '../lib/exec-whatif.mjs';
 import { gitRunner } from '../lib/staleness.mjs';
 import { COST_USAGE, runCostCommand, spawnCostLog } from '../lib/cost.mjs';
-import { buildLaneDeps, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
+import { buildLaneDeps, doctorRunAlive, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
 import { loadBuildState } from '../lib/build-queue.mjs';
 import { buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
 import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
@@ -1695,7 +1695,10 @@ async function main() {
         if (!root) return null;
         if (supAlive(readJson(supPath(root), null), pollOf(root))) return 'the supervisor of this project is running';
         const builds = runningBuilds(root);
-        return builds.length ? `the build of phase ${builds.map((b) => b.phase).join(', ')} is running` : null;
+        if (builds.length) return `the build of phase ${builds.map((b) => b.phase).join(', ')} is running`;
+        // #42: a doctor --full-test runs its tests from this install too
+        const doc = doctorRunAlive(root);
+        return doc ? `a doctor --full-test of this project is running (pid ${doc.pid})` : null;
       };
       return runUpdateCommand(args, { root, out, deps: { busy } });
     }

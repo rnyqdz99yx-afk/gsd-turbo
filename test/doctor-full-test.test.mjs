@@ -93,16 +93,16 @@ test('timed out: the limit and its key, the test running then, never red tests o
   assert.match(none.lines[0].detail, /^ran out of time at abc1234: the run was ended at its limit of 45 min \(build\.timeout_min\), the limit a phase's full run has; it names no red test; log: /);
 });
 
-test('could not start (exit 127): its line, no test ran; not counted as red tests', async () => {
+test('could not start (exit 127): its line, and nothing said of the tests (an entry before it may have run); not counted as red tests', async () => {
   const p = project({ test: { full: 'vitest run' } });
   const r = rig({ code: 127, log: '/w/app/log', whole: 'the run ended with exit code 127', line: 'bash: line 1: vitest: command not found' });
   const out = await fullTestCheck({ root: p.root, deps: r.deps });
   assert.equal(out.ok, false);
-  assert.equal(out.lines[0].detail, 'could not start at abc1234 (exit 127: a command was not found; bash: line 1: vitest: command not found): no test ran; log: /w/app/log. Check that each test.full command runs on this machine as written (through bash -c, with this PATH)');
+  assert.equal(out.lines[0].detail, 'a command of the run could not start at abc1234 (exit 127: not found; bash: line 1: vitest: command not found); log: /w/app/log. Check that each test.full command runs on this machine as written (through bash -c, with this PATH)');
   assert.equal(out.fullTest.result, 'cannot-start');
   // the run itself could not be spawned: nothing written
   const bare = await fullTestCheck({ root: p.root, deps: rig({ code: 127, log: '/w/app/log', whole: 'x', line: '' }).deps });
-  assert.match(bare.lines[0].detail, /^could not start at abc1234 \(exit 127: a command was not found\): no test ran;/);
+  assert.match(bare.lines[0].detail, /^a command of the run could not start at abc1234 \(exit 127: not found\); log: /);
 });
 
 test('a run lanes.preflight stopped names the machine, not tests: its words from the log', async () => {

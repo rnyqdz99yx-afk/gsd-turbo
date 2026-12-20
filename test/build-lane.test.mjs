@@ -146,6 +146,23 @@ test('claimRunner: one holder per phase; a dead or silent holder is replaced', a
   assert.equal(fs.existsSync(file), false);
 });
 
+// #42: doctor --full-test holds its run by the same rule in a record of its own, which runningBuilds never lists
+test('claimRunner with file: another record by the same rule, read and written there; runningBuilds does not list it', () => {
+  const p = buildProject();
+  const file = path.join(path.dirname(runnerFile(p.root, '5')), 'other-run.json');
+  const first = claimRunner(p.root, 'other', { file });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).pid, process.pid);
+  assert.equal(fs.existsSync(runnerFile(p.root, 'other')), false);
+  assert.deepEqual(runningBuilds(p.root), []);
+  assert.equal(claimRunner(p.root, 'other', { file }).busy.pid, process.pid, 'its holder is read from that file');
+  first.release();
+  assert.equal(fs.existsSync(file), false);
+  fs.writeFileSync(file, JSON.stringify({ pid: DEAD, token: 'x', startedAt: ago(0), beat: ago(0) }));
+  const over = claimRunner(p.root, 'other', { file });
+  assert.equal(over.record.pid, process.pid, 'a dead holder is replaced');
+  over.release();
+});
+
 test('runnerAlive and the supervisor\'s alive', () => {
   const p = buildProject();
   assert.equal(runnerAlive({ pid: process.pid, beat: ago(0) }), true);

@@ -23,7 +23,7 @@ function project(config = { test: { full: 'npm test' } }) {
 
 // result: what runBaseTests answers (or an Error it throws); during(opts, rig): what happens while it runs (a child
 // spawned, a signal). alive, builds: a value (an Error is thrown), or a function of the rig, asked at each check.
-// platform: linux unless a test says otherwise (Windows adds SIGBREAK)
+// platform: linux unless a test says otherwise (SIGQUIT there, SIGBREAK on Windows)
 function rig(result, { alive = false, builds = [], busy = null, head = SHA, during = null, claimThrows = null, rm = { removed: true, leftover: null, why: null }, platform = 'linux', claimed = null } = {}) {
   const r = { calls: [], said: [], killed: [], removed: 0, released: 0, interrupts: [], handlers: new Map(), registered: [] };
   const value = (v) => {
@@ -73,7 +73,7 @@ test('green: runBaseTests as the build calls it for its phase base (alone by bui
   assert.deepEqual(out.lines, [{ name: 'full-test', ok: true, detail: 'green at abc1234: 1 test.full entry ran full in 3 min 12 s' }]);
   assert.deepEqual(out.fullTest, { ran: true, result: 'green', ok: true, detail: out.lines[0].detail, sha: SHA, entries: 1, timeoutMin: 120, seconds: 192, log: LOG, code: 0 });
   assert.deepEqual(r.said, ["full-test: every test.full entry (1) runs full at abc1234, the commit HEAD names, in a fresh worktree made as the build path makes its phase-base worktree (node_modules linked, lanes.copy copied, the turbo config taken from this checkout as it is now); uncommitted code is not in it; each run may take up to 120 min (build.timeout_min), and red test files run again alone (build.flake_rerun)"]);
-  assert.deepEqual(r.registered, [['SIGHUP', 'SIGINT', 'SIGTERM']], 'handlers while the run goes');
+  assert.deepEqual(r.registered, [['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM']], 'handlers while the run goes');
   assert.equal(r.handlers.size, 0, 'and none after it');
   assert.equal(r.released, 1);
   // the project's build.timeout_min and build.flake_rerun; each entry of a list counted

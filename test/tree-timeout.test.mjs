@@ -62,10 +62,10 @@ test('the time limit ends the tree with a taskkill that has a time limit of its 
 // #42: elsewhere than Windows the command leads its own process group, which a terminal's Ctrl+C, a hang-up or a
 // SIGTERM to the wrapper's group never reaches; a wrapper ended by one left the command's tree running (doctor
 // --full-test's tests went on in a removed worktree). A catchable signal ends the tree as the time limit does.
-test('SIGTERM, SIGINT or SIGHUP to the wrapper ends the whole tree, exits 128 + the signal\'s number, and never writes the time limit\'s line', { skip: process.platform === 'win32' && 'node on Windows ends a process it signals without running its handlers' }, async () => {
+test('SIGTERM, SIGINT, SIGHUP or SIGQUIT to the wrapper ends the whole tree, exits 128 + the signal\'s number, and never writes the time limit\'s line', { skip: process.platform === 'win32' && 'node on Windows ends a process it signals without running its handlers' }, async () => {
   const grand = 'setTimeout(() => {}, 60000);';
   const child = `const g = require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grand)}], { stdio: 'ignore' }); process.stdout.write(g.pid + '\\n'); setTimeout(() => {}, 60000);`;
-  for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]]) {
+  for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129], ['SIGQUIT', 131]]) {
     const w = spawn(process.execPath, [TREE, '60000', process.execPath, '-e', child], { stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let err = '';

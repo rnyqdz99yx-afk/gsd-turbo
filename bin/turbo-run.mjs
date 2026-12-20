@@ -164,9 +164,10 @@ function helpAsked(cmd, args) {
 // and only these flags; anything else is refused with the usage before the command does anything (start's lane check,
 // stop's owner-stop mark). daemon, which start spawns, keeps its own reading (rangeFlags).
 const STOP_USAGE = 'usage: turbo-run stop [--project <root>]';
-// #35: limit-reset too (no phase: the limit is the account's)
-const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--project'], 'limit-reset': ['--project'] };
-const OWN_USAGE = { start: START_USAGE, stop: STOP_USAGE, 'limit-reset': LIMIT_RESET_USAGE };
+// #35: limit-reset too (no phase: the limit is the account's). #42: doctor too, since a mistyped --full-test ran plain
+// doctor and exited 0, which read as green (every caller in turbo runs it bare)
+const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--project'], 'limit-reset': ['--project'], doctor: ['--json', '--full-test', '--project'] };
+const OWN_USAGE = { start: START_USAGE, stop: STOP_USAGE, 'limit-reset': LIMIT_RESET_USAGE, doctor: usageLine(DOCTOR_USAGE) };
 function refuseStrays(cmd, args) {
   const own = OWN_FLAGS[cmd];
   for (let i = 0; i < args.length; i++) {

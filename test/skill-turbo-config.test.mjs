@@ -32,6 +32,12 @@ test('the first run asks for the way of working right after init, before the cle
   inOrder(read('turbo-adopt'), ['1. **Check.** First note whether `.planning/turbo/config.json` exists', '6. **Apply.**', '7. **Way of working** (only when the project had no', 'skills/turbo-config/SKILL.md']);
 });
 
+test("turbo-controller: the orchestrator's habits that are no settings: tests, CI, the hourly look, the handover", () => {
+  const s = read('turbo-controller');
+  const part = s.slice(s.indexOf('## 7. Habits that are not settings'), s.indexOf('## 8. Your own context'));
+  for (const n of ['/turbo-config', '**Tests.**', '**CI.**', 'never once per fix commit', '**While the user is away.**', 'once an hour', '**The handover.**']) assert.ok(part.includes(n), n);
+});
+
 test('install ships skills/turbo-config and its libraries; uninstall removes them', () => {
   const home = tmpDir('home');
   const m = install({ repoDir: path.resolve('.'), claudeHome: home });

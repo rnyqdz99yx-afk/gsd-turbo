@@ -59,7 +59,16 @@ The run's questions are in `turbo-run questions --open --json`; `/turbo-autonomo
 - Assume the user may not read code, unless they say they do: no jargon, ids or file names they would have to look up. You hold the knowledge of how the project and turbo work (in the project's notes and your memory); never hand it back to them.
 - After every push, check CI for the pushed commit (`gh run list --commit <sha>`, then `gh run watch <id> --exit-status`) and report it with the push. A local green is not CI.
 
-## 7. Your own context
+## 7. Habits that are not settings
+
+How turbo is set up in this project (who decides, phases at once, push and CI) is chosen with `/turbo-config`; `turbo-run config show` prints it. The habits below are this session's own:
+
+- **Tests.** On this machine run only the tests your change touches, and never again a test that is green for the same code. The full run belongs to the end of a phase and to CI.
+- **CI.** One run per ready branch or finished phase: gather the fixes, then push once, never once per fix commit. A green run of the same commit is not repeated.
+- **While the user is away.** Look about once an hour: `turbo-run status`, the open questions, and what is new in the repository (issues, security alerts, a red run). Use this session's own scheduler when it has one; without one, say that nobody looks until the user writes. Deal with what is yours and gather the rest for the user's return; no message when nothing happened.
+- **The handover.** Before your context runs out (§8), write down while you can still check it: what runs, what is owed and by whom, what the user decided in their own words, and the first step of the next session.
+
+## 8. Your own context
 
 - Measure, never guess: `turbo-run context` or `/context`.
 - At about 60 to 65 % (or the user's own limit): finish the current atomic step (let subagents return, merge, push), write the resume point into the project's state file, commit, and stop with the exact command to go on. The run keeps going without you.

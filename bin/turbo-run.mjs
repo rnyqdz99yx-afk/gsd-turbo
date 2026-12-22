@@ -67,7 +67,7 @@ import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from
 import { CONFIG_USAGE, runConfigCommand } from '../lib/cli-config.mjs';
 import { leavePlan } from '../lib/claude-settings.mjs';
 import { NEW_WAY } from '../lib/lead-offer.mjs';
-import { deploysItself, journalText, leads, leadsAt, slotsFolderOf, toldOfFull, untoldOfFull, withoutCommands } from '../lib/lead.mjs';
+import { asksHere, deploysItself, journalText, leads, leadsAt, slotsFolderOf, toldOfFull, untoldOfFull, withoutCommands } from '../lib/lead.mjs';
 import { statusWords } from '../lib/status-words.mjs';
 import { chosenWay } from '../lib/workflow-config.mjs';
 import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
@@ -735,6 +735,8 @@ function logTail(root, lines = 10) {
 // requested: rangeFlags' result (undefined keeps the range of a run that has not finished).
 async function start(root, requested = undefined, { planOnly = false, logon = false } = {}) {
   const config = runtimeConfig(loadConfig(root)); // a corrupt config fails here, not inside the detached daemon
+  // v0.13.0: a clone, another person's computer: the yes to what turbo does here is asked of the person here
+  if (asksHere(root)) die('nothing was started: this project is set up for Claude to lead it, and nobody has agreed to that on this computer yet. Show the user the screen first (the turbo-config skill, turbo-run config offer), then start');
   // reconcile R10: /turbo-plan-milestone runs start --plan-only: prep and lane markup jobs in slots, no phase
   if (planOnly && lanesSettings(config.lanes).mode !== 'slots') die(`start --plan-only needs lanes.mode slots (this project runs lanes.mode ${lanesSettings(config.lanes).mode}); nothing was started`);
   fullEntries(config.test?.full, root); // an invalid test.full list too, not at every test gate of the lanes
@@ -1400,7 +1402,7 @@ function briefAtStart(root) {
   if (!fs.existsSync(path.join(root, '.planning', 'turbo'))) return false;
   let ran = false;
   try {
-    ran = fs.readdirSync(runDir(root)).length > 0;
+    ran = fs.readdirSync(runDir(root)).some((n) => !['lead.json', 'full-told.json'].includes(n));
   } catch { /* no run directory: turbo never ran here */ }
   const config = loadConfig(root);
   // v0.13.0: a led project gets it from its first session on: that session leads it
@@ -1768,7 +1770,10 @@ async function main() {
     }
     case 'config': {
       // v0.12.0 (lib/cli-config.mjs, /turbo-config): the ways of working; a lane may look, never write
-      if (['apply', 'keep'].includes(pos[0])) refuseInLane(`config ${pos[0]}`);
+      if (['apply', 'keep', 'folder', 'told'].includes(pos[0])) {
+        refuseInLane(`config ${pos[0]}`);
+        if (process.env.TURBO_BUILD_LANE) die(`refused: config ${pos[0]} is the owner's: a build role never runs it`);
+      }
       return runConfigCommand(args, { root, out, deps: { busy: () => runsHere(root), validate: runtimeConfig } });
     }
     case 'wait': {

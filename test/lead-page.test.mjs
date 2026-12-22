@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { LEAD_PAGE_MAX, PAGE_BREAK, SESSION_START_HEAD, leadHead, leadPages } from '../lib/brief.mjs';
-import { initConfig } from '../lib/config.mjs';
+import { agreeHere, initConfig } from '../lib/config.mjs';
 import { NEW_WAY } from '../lib/lead-offer.mjs';
 import { journalText, untoldOfFull } from '../lib/lead.mjs';
 import { slotRecordFile } from '../lib/paths.mjs';
@@ -21,6 +21,7 @@ const start = (cwd, env = {}, args = []) => {
 function led(over = { lead: true }) {
   const root = controlProject();
   initConfig(root, over);
+  if (over.lead) agreeHere(root, { deploy: over.way_deploy === true });
   gitIn(root, 'add', '-A');
   gitIn(root, 'commit', '-qm', 'config');
   return root;

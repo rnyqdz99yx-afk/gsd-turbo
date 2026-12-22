@@ -543,7 +543,8 @@ function printParked(root, config, sup) {
 function printOwnerNeeded(root, config) {
   for (const p of ownerNeededPreps(root)) {
     if (mergeState(root, p.phase)?.completed) continue;
-    out(knownLine({ ...p, kind: 'prep' }, config.lang));
+    const line = knownLine({ ...p, kind: 'prep' }, config.lang);
+    out(leads(config) ? withoutCommands(line) : line);
   }
 }
 

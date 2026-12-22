@@ -43,6 +43,7 @@ test('config apply full: the preview says what is agreed to, the folder and the 
   const yes = p.run(['apply', 'full', '--yes']);
   assert.equal(yes.code, 0, yes.err);
   assert.deepEqual(p.settings(), { permissions: { additionalDirectories: [p.dir] } });
+  assert.ok(fs.statSync(p.dir).isDirectory(), 'the folder it names is there');
   assert.deepEqual([p.config().lead, p.config().way], [true, 'full']);
   assert.match(yes.out, /written: .*settings\.local\.json \(.*\)\. To take it back: remove that folder from permissions\.additionalDirectories in the file/);
   // a file git does not ignore would hold up the next start

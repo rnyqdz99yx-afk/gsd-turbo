@@ -16,7 +16,7 @@ import { leadOffer } from '../lib/lead-offer.mjs';
 import { withoutCommands } from '../lib/lead.mjs';
 import { MESSAGE_KEYS, msg } from '../lib/messages.mjs';
 import { raisePushCard } from '../lib/push.mjs';
-import { buildQuestion, readQuestions, refreshQuestions, stopQuestion, writeQuestions } from '../lib/questions.mjs';
+import { buildQuestion, laneQuestion, readQuestions, refreshQuestions, stopQuestion, writeQuestions } from '../lib/questions.mjs';
 import { reportsLine, recordFailure } from '../lib/report.mjs';
 import { statusWords } from '../lib/status-words.mjs';
 import { LEAD_TEXTS, TEXTS } from '../lib/telegram.mjs';
@@ -162,6 +162,7 @@ test('the build\'s and the push card, the acceptance request, the way back from 
   for (const lang of LANGS) {
     for (const kind of ['red', 'verify', 'slice', 'review', 'integrate', 'session']) {
       const q = haltQuestion(kind, { phase: '93', lang, lead: true });
+      assert.doesNotThrow(() => laneQuestion({ ...q, phase: '93', id: 'ask-1', lang, planIds: [] }), `${kind}: a card turbo itself would refuse`);
       for (const t of [q.question, q.context ?? '', ...q.options.flatMap((o) => [o.label, o.description])]) clean(t, `halt ${kind}`);
     }
     assert.match(haltQuestion('red', { phase: '93', lang }).options.at(-1).description, /turbo-run resume 93/);

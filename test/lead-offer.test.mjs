@@ -10,7 +10,7 @@ import { WAYS, WAY_NAMES, applyChanges, notesFor, planChanges } from '../lib/wor
 const LANGS = ['ru', 'en'];
 const cfg = (over = {}) => deepMerge(structuredClone(DEFAULTS), over);
 const journal = { file: '.planning/CONTROLLER-JOURNAL.md', inGit: true, outside: false };
-const folder = (lang) => leaveWords({ state: 'add', dir: 'C:\\Users\\me\\Projects\\shop.turbo' }, lang);
+const folder = (lang) => leaveWords({ state: 'add', dir: 'D:\\Projects\\shop.turbo' }, lang);
 const full = (lang, over = {}) => leadOffer(lang, { branch: 'main', github: 'on', seen: 'PRIVATE', journal, folder: folder(lang), auto: 10, ...over });
 const one = (o, re) => {
   const hit = o.say.filter((l) => re.test(l));

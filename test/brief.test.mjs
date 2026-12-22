@@ -298,4 +298,7 @@ test('v0.12.0: the brief names /turbo-config in one line while the config has no
   fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(before), way: 'standard' }));
   assert.deepEqual(named(run()), []);
   assert.deepEqual(named(run('--session-start')), []);
+  // not set up yet: the first run asks, so the page says nothing
+  fs.renameSync(cfg, `${cfg}.aside`);
+  assert.deepEqual(named(run()), []);
 });

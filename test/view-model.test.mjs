@@ -1198,14 +1198,20 @@ test('the summary line of a run with lanes: lanes, questions, the next phase and
 const CARD = (where) => ['│ you can answer ahead — the phase is not waiting', `│ Deploy after green CI? (${where})`, '│   [1. Yes, by the gate]  [2. Stop]', '│   [Your own answer…]'];
 const LANE32 = ['  Now: writing code for 2 plans at once', '  last activity 10s ago', '  Executor · plan 32-07, task 2 · editing lib/x.mjs · 6m', '  Executor · plan 32-08 · running tests · 2m', '  ⚠️ Verifier silent for 16m', '  1 more helper finished'];
 
-test('two lanes: the verdict, the summary line, a block per lane, the questions with their lane, the owner\'s needs; no phase steps', () => {
+// two or more phase lanes: each lane's steps on one line under its own
+const AT_EXECUTE = '  ✓ freshness check  ✓ discussion  ✓ planning prep  ✓ planning  ▶ running plans  · quality checks  · fixes  · final check  · acceptance  · wrap-up';
+const AT_FANOUT = '  ✓ freshness check  ✓ discussion  ✓ planning prep  ✓ planning  ✓ running plans  ▶ quality checks  · fixes  · final check  · acceptance  · wrap-up';
+
+test('two lanes: the verdict, the summary line, a block per lane with its steps on one line, the questions with their lane, the owner\'s needs; no list of steps', () => {
   const two = { ...lanes3(), lanes: lanes3().lanes.slice(0, 2) };
   assert.deepEqual(lines(two), [
     'Run — needs your answer (1)',
     '2 lanes · 1 question · next: phase 34 waits for phase 32 — they change the same files',
     'Phase 32 · lane 1 — running plans · 5 of 9 plans done · 1h 12m',
+    AT_EXECUTE,
     ...LANE32,
     'Phase 33 · lane 2 — quality checks · 2 of 4 plans done · 25m',
+    AT_FANOUT,
     '  Now: reviewing the code',
     '  last activity 10s ago',
     '  Reviewer · searching the code · 3m',
@@ -1222,13 +1228,15 @@ test('two lanes: the verdict, the summary line, a block per lane, the questions 
   ]);
 });
 
-test('more than two lanes: calm lanes are one line, the lane with the question is open; in Russian too (Review Focus 5)', () => {
+test('more than two lanes: a calm lane is its line and its steps, a calm prep its line, the lane with the question is open; in Russian too (Review Focus 5)', () => {
   assert.deepEqual(lines(lanes3()), [
     'Run — needs your answer (1)',
     '3 lanes · 1 question · next: phase 34 waits for phase 32 — they change the same files',
     'Phase 32 · lane 1 — running plans · 5 of 9 plans done · 1h 12m',
+    AT_EXECUTE,
     ...LANE32,
     'Phase 33 · lane 2 — quality checks · 2 of 4 plans done · 25m',
+    AT_FANOUT,
     'Phase 35 · lane 3 — getting ready ahead: discussion · 4m',
     '',
     'Needs your answer (1):',
@@ -1245,6 +1253,7 @@ test('more than two lanes: calm lanes are one line, the lane with the question i
     'Прогон — нужен ваш ответ (1)',
     '3 полосы · 1 вопрос · следующая: фаза 34 ждёт фазу 32 — они меняют одни и те же файлы',
     'Фаза 32 · полоса 1 — выполняются планы · 5 из 9 планов готово · 1 ч 12 мин',
+    '  ✓ проверка актуальности  ✓ обсуждение  ✓ подготовка к планированию  ✓ планирование  ▶ выполняются планы  · проверки качества  · исправления  · финальная проверка  · приёмка  · завершение',
     '  Сейчас: пишет код по 2 планам сразу',
     '  последнее действие 10 с назад',
     '  Исполнитель · план 32-07, задача 2 · правит lib/x.mjs · 6 мин',
@@ -1252,6 +1261,7 @@ test('more than two lanes: calm lanes are one line, the lane with the question i
     '  ⚠️ Проверяющий молчит 16 мин',
     '  ещё 1 помощник закончил',
     'Фаза 33 · полоса 2 — проверки качества · 2 из 4 планов готово · 25 мин',
+    '  ✓ проверка актуальности  ✓ обсуждение  ✓ подготовка к планированию  ✓ планирование  ✓ выполняются планы  ▶ проверки качества  · исправления  · финальная проверка  · приёмка  · завершение',
     'Фаза 35 · полоса 3 — готовится заранее: обсуждение · 4 мин',
     '',
     'Нужен ваш ответ (1):',
@@ -1272,7 +1282,9 @@ test('more than two lanes: calm lanes are one line, the lane with the question i
     'Run — all fine',
     '3 lanes · next: phase 34 waits for phase 32 — they change the same files',
     'Phase 32 · lane 1 — running plans · 5 of 9 plans done · 1h 12m',
+    AT_EXECUTE,
     'Phase 33 · lane 2 — quality checks · 2 of 4 plans done · 25m',
+    AT_FANOUT,
     'Phase 35 · lane 3 — getting ready ahead: discussion · 4m',
     '',
     'What comes next:',
@@ -1284,16 +1296,16 @@ test('more than two lanes: calm lanes are one line, the lane with the question i
   ]);
 });
 
-test('a lane opens where a warning is: red CI, a stop, a silent lane while the supervisor runs; a done lane and a held one stay one line', () => {
+test('a lane opens where a warning is: red CI, a stop, a silent lane while the supervisor runs; a done lane stays one line, a held one its line and its steps, ■ where it waits', () => {
   const after = (v, head, n) => { const l = lines(v); const i = l.indexOf(head); assert.ok(i >= 0, `${head}\n${l.join('\n')}`); return l.slice(i + 1, i + 1 + n); };
   const red = lanes3({ questions: [] }, { agents: [agent()] }, { push: { outcome: 'pushed', sha: 'b2c3d4e', ci: 'red' }, ci: { fixes: 1, rounds: 2 } });
-  assert.deepEqual(after(red, 'Phase 33 · lane 2 — quality checks · 2 of 4 plans done · 25m', 3), ['  Now: fixing the red CI — attempt 1 of 2', '  last activity 10s ago', '  Reviewer · searching the code · 3m']);
+  assert.deepEqual(after(red, 'Phase 33 · lane 2 — quality checks · 2 of 4 plans done · 25m', 4), [AT_FANOUT, '  Now: fixing the red CI — attempt 1 of 2', '  last activity 10s ago', '  Reviewer · searching the code · 3m']);
   const stopped = lanes3({ questions: [] }, { agents: [agent()] }, { status: 'needs-owner', reason: 'tests fail after 3 fix rounds' });
-  assert.deepEqual(after(stopped, 'Phase 33 · lane 2 stopped — waits for your decision · step: quality checks · 2 of 4 plans done · 24m', 3), ['  last activity 10s ago', '  Reason: tests fail after 3 fix rounds', '  Reviewer · searching the code · 3m']);
+  assert.deepEqual(after(stopped, 'Phase 33 · lane 2 stopped — waits for your decision · step: quality checks · 2 of 4 plans done · 24m', 4), [AT_FANOUT.replace('▶', '■'), '  last activity 10s ago', '  Reason: tests fail after 3 fix rounds', '  Reviewer · searching the code · 3m']);
   const quiet = lanes3({ questions: [] }, { agents: [agent()] }, { quiet: true });
-  assert.deepEqual(after(quiet, 'Phase 33 · lane 2 — quality checks · 2 of 4 plans done · 25m', 1), ['  Now: reviewing the code']);
+  assert.deepEqual(after(quiet, 'Phase 33 · lane 2 — quality checks · 2 of 4 plans done · 25m', 2), [AT_FANOUT, '  Now: reviewing the code']);
   const held = lanes3({ questions: [], supervisor: STOPPED_SUP }, { agents: [agent()] }, { quiet: true });
-  assert.deepEqual(lines(held).slice(0, 5), ['Run — supervisor not running', '3 lanes · next: phase 34 waits for phase 32 — they change the same files', 'Phase 32 · lane 1 stopped at step: plan execution · 5 of 9 plans done · 1h 11m', 'Phase 33 · lane 2 stopped at step: quality checks · 2 of 4 plans done · 24m', 'Phase 35 · lane 3 stopped at step: discussion · 3m']);
+  assert.deepEqual(lines(held).slice(0, 7), ['Run — supervisor not running', '3 lanes · next: phase 34 waits for phase 32 — they change the same files', 'Phase 32 · lane 1 stopped at step: plan execution · 5 of 9 plans done · 1h 11m', AT_EXECUTE.replace('▶', '■'), 'Phase 33 · lane 2 stopped at step: quality checks · 2 of 4 plans done · 24m', AT_FANOUT.replace('▶', '■'), 'Phase 35 · lane 3 stopped at step: discussion · 3m']);
   const done = lanes3({ questions: [] }, { agents: [agent()], status: 'done', step: null });
   assert.equal(lines(done)[2], 'Phase 32 · lane 1 done · 5 of 9 plans done · took 1h 11m');
   assert.equal(lines(done)[3], 'Phase 33 · lane 2 — quality checks · 2 of 4 plans done · 25m', 'a done lane is one line');
@@ -1301,9 +1313,9 @@ test('a lane opens where a warning is: red CI, a stop, a silent lane while the s
 
 test('an annotate lane has a lane head, no phase, no steps; a single lane in a slot names its lane; a v0.3 lane draws as before', () => {
   const ann = lanes3({ questions: [] }, { agents: [agent()] }, {}, { key: 'annotate', job: 'annotate', phase: null, step: null });
-  assert.equal(lines(ann)[4], 'Lane 3 — working out which phases can run together · 4m');
+  assert.equal(lines(ann)[6], 'Lane 3 — working out which phases can run together · 4m');
   assert.ok(!lines(ann).join('\n').includes('null'));
-  assert.equal(lines(lanes3(RU, {}, {}, { key: 'annotate', job: 'annotate', phase: null, step: null }))[10], 'Полоса 3 — разбирает, какие фазы могут идти вместе · 4 мин');
+  assert.equal(lines(lanes3(RU, {}, {}, { key: 'annotate', job: 'annotate', phase: null, step: null }))[12], 'Полоса 3 — разбирает, какие фазы могут идти вместе · 4 мин');
   assert.equal(currentAction(ann, ann.lanes[2]), null, 'an annotate lane says what it does in its line');
   assert.deepEqual(phaseSteps(ann.lanes[2]), []);
   assert.equal(whatNext(ann, ann.lanes[2]), null);
@@ -1391,12 +1403,13 @@ test('review I2: a lane the supervisor stopped alone says so, opens, sets the ve
   assert.equal(bandLine({ ...v, lanes: v.lanes.slice(0, 2) }), 'turbo · phase 32: running plans 5/9 · phase 33 stopped — the other lanes go on · CI ✓');
 });
 
-test('review I3: a lane that finished and is being merged is calm: its own words, one line, never silent', () => {
+test('review I3: a lane that finished and is being merged is calm: its own words, its line and its steps, never silent', () => {
   const v = lanes3({ questions: [] }, { agents: [agent()] }, { status: 'ready', step: null, quiet: true, agents: [] });
   const l = lines(v);
   assert.equal(l[0], 'Run — all fine');
   const i = l.indexOf('Phase 33 · lane 2 done — being merged into the main branch · 2 of 4 plans done · 24m');
-  assert.ok(i > 0 && !l[i + 1].startsWith('  '), l.join('\n'));
+  assert.ok(i > 0, l.join('\n'));
+  assert.deepEqual(l.slice(i + 1, i + 3), [AT_FANOUT.replace(/[▶·]/g, '✓'), 'Phase 35 · lane 3 — getting ready ahead: discussion · 4m']);
   assert.ok(lines({ ...v, ...RU }).includes('Фаза 33 · полоса 2 готова — вливается в основную ветку · 2 из 4 планов готово · 24 мин'));
   const prepped = lanes3({ questions: [] }, { agents: [agent()] }, {}, { status: 'prepped', step: null });
   assert.ok(lines(prepped).includes('Phase 35 · lane 3 done — being merged into the main branch · 3m'), lines(prepped).join('\n'));

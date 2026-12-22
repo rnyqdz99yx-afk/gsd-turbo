@@ -159,6 +159,8 @@ const VIEW_WORDS = {
     // an attended phase's questions, left out of the view: where they are and how to go on (a sitting paused or cut off)
     sittingAsks: (n, p) => `${n} ${n === 1 ? 'question' : 'questions'} of the phase in your session · go on: /turbo-autonomous attend ${p} · give the phase back: turbo-run attend ${p} --done`,
     stepsHead: 'Phase steps:',
+    // the same list while another lane prepares or marks up: another phase is on the screen too
+    stepsOf: (p) => `Steps of phase ${p}:`,
     stepNow: (s) => `${s} — now`,
     stepStopped: (s) => `${s} — stopped here`,
     nextHead: 'What comes next:',
@@ -273,6 +275,7 @@ const VIEW_WORDS = {
     inSession: 'идёт у вас в этой сессии',
     sittingAsks: (n, p) => `${n} ${ruPlural(n, 'вопрос', 'вопроса', 'вопросов')} фазы — в вашей сессии · продолжить: /turbo-autonomous attend ${p} · вернуть фазу: turbo-run attend ${p} --done`,
     stepsHead: 'Шаги фазы:',
+    stepsOf: (p) => `Шаги фазы ${p}:`,
     stepNow: (s) => `${s} — сейчас`,
     stepStopped: (s) => `${s} — остановилась здесь`,
     nextHead: 'Что дальше:',
@@ -693,7 +696,7 @@ function laneLine(t, view, lane, v, asked, look = false) {
   // an attended lane's time is the stopped session's, not the owner's sitting
   const dur = attendedLane(view, lane) ? null : laneTime(t, lane, form);
   const head = laneHeadText(t, lane);
-  // #01122 look: one build lane alone names its rounds with its step, and no plans count (its parts row has it)
+  // #01122 look: an open build lane names its rounds with its step, and no plans count (its parts row has it)
   const plans = look ? null : plansWords(t, lane);
   const rounds = look ? buildRounds(t, lane.build).map((r) => ` · ${r}`).join('') : '';
   const state = form === 'state' ? laneState(t, view, lane, asked) : null;
@@ -753,7 +756,9 @@ function lastSign(lane) {
 // The verdict line, then, indented: the sign of life (amber once the phase reads as silent; a long command in flight
 // instead, dim), the reason it stopped,
 // the helpers at work, and the finished ones as one dim count. Several lanes (Stage 4 D7): the verdict and the run's
-// summary line first, then a block per lane without the verdict; past two lanes a calm lane is its line alone.
+// summary line first, then a block per lane without the verdict: the run's one phase lane (mainLane) as it is drawn
+// alone; of two or more, each with its steps on one line (stepsLine); past two lanes a calm lane is its line and its
+// steps.
 // Stage 6 B4 (spec §6.7): the rows under a build phase's lane line: its slices counted, then each slice at work, waiting
 // for the owner, failed or blocked, with its last action and time (lane.build, lib/view.mjs buildOf). [] without one.
 const SLICE_ROWS = new Set(['dispatched', 'running', 'owner', 'failed', 'blocked']);
@@ -806,7 +811,7 @@ function sliceRows(t, build, over) {
   return rows;
 }
 
-// #01122 look: the rows under the line of a build lane shown alone whose build runs, in place of buildRows. The line
+// #01122 look: the rows under the line of an open build lane whose build runs, in place of buildRows. The line
 // names the step and its rounds (buildRounds) and no plans count (the build path's plans are its parts), so the step
 // and the count are said once. Rows { label, body, tone }: the parts as a bar (filled: merged) with the count, then
 // today's words for what they do (building, waiting, yours, red), dim once the build is past its build step with
@@ -864,16 +869,21 @@ function runSection(t, view, v, columns) {
   const multi = lanes.length > 1;
   const live = Boolean(view.supervisor?.running);
   const asked = shownQuestions(view).length;
+  const main = mainLane(view);
   const rows = lanes.length && !multi ? [] : [text({ wrap: 'wrap' }, text({ bold: true }, t.run), ' — ', text(toned(v.tone, { bold: true }), v.text))];
   if (multi) rows.push(text({ wrap: 'wrap' }, summaryLine(t, view)));
   lanes.forEach((lane, i) => {
     const first = !multi && i === 0;
-    // #01122 look: a build lane alone whose build runs (several lanes, prep, attended, the older path: as before)
-    const look = first && buildLook(lane) && !attendedLane(view, lane);
+    // drawn as a lane alone is: the only lane, or the run's one phase lane; past two lanes any other one opens on an alert
+    const full = first || lane === main;
+    const open = full || lanes.length <= 2 || laneAlert(view, lane);
+    // #01122 look: an open build lane whose build runs (attended, over, the older path: as before)
+    const look = open && buildLook(lane) && !attendedLane(view, lane);
     rows.push(laneLine(t, view, lane, first ? v : null, asked, look));
+    if (!full) rows.push(stepsLine(t, view, lane));
     // #8: a lane session that waits for the account's usage limit to reset, with its time (calm lanes too)
     if (typeof lane.limitAt === 'string' && lane.limitAt) rows.push(box({ paddingLeft: 2 }, [text(toned('warn', { wrap: 'wrap' }), t.slicesLimit(lane.limitAt))]));
-    if (lanes.length > 2 && !laneAlert(view, lane)) return;
+    if (!open) return;
     // an attended lane: the owner's session is the phase (spec §8). What it does now, its sign of life and its helpers
     // at work come from that session (sittingRows), calm; the stopped lane's reason and silence are never shown; a red
     // CI stays
@@ -898,7 +908,9 @@ function runSection(t, view, v, columns) {
     // a red CI the phase fixes itself is said by Now (nowRow); one that needs the owner, here unless the verdict says it.
     // A build lane has no Now (nowOf): the fix it makes itself is said here too, amber
     const fixing = selfFixing(view, lane);
-    const red = lane.push?.ci === 'red' && (!fixing || isBuild(lane)) && !(first && (v.kind === 'ciRed' || v.kind === 'ciFixing'));
+    const red = lane.push?.ci === 'red' && (!fixing || isBuild(lane)) && !(full && (v.kind === 'ciRed' || v.kind === 'ciFixing'));
+    // of two or more phase lanes: the parts bar while the parts are at work, never once it is dim (past its build step)
+    const parts = look ? buildBlock(lane.build, view.ui?.lang, { columns }).filter((r) => full || r.tone !== 'dim') : [];
     const under = [
       nowRow(t, view, lane),
       // a long command in flight takes the place of the last activity, calm: the lane is busy, not silent
@@ -907,7 +919,7 @@ function runSection(t, view, v, columns) {
       why ? text(toned(STOPPED.has(lane.status) ? 'bad' : 'dim', { wrap: 'wrap' }), `${t.reason}: ${cut(why, 200)}`) : null,
       ...working.map((a) => agentRow(t, a, view.at, live, columns)),
       finished ? text(TONES.dim, t.helpersDone(finished, working.length > 0)) : null,
-      ...(look ? buildBlock(lane.build, view.ui?.lang, { columns }).map((r) => text(toned(r.tone, { wrap: 'wrap' }), r.label ? text({ bold: true }, r.label) : null, r.body)) : buildRows(lane.build, view.ui?.lang).map((r) => text({ wrap: 'wrap' }, r))),
+      ...(look ? parts.map((r) => text(toned(r.tone, { wrap: 'wrap' }), r.label ? text({ bold: true }, r.label) : null, r.body)) : buildRows(lane.build, view.ui?.lang).map((r) => text({ wrap: 'wrap' }, r))),
     ].filter(Boolean);
     if (under.length) rows.push(box({ flexDirection: 'column', paddingLeft: 2 }, under));
   });
@@ -1068,8 +1080,9 @@ function lastPhase(view, lane) {
   return Array.isArray(view?.remaining) && view.remaining.length > 0 && view.remaining.every((p) => String(p) === id);
 }
 
-// Several lanes (Stage 4 D7): when the owner is needed, across every lane; each lane's line names its step, and the
-// summary line the next phase, so no chain of steps.
+// Several lanes (Stage 4 D7): when the owner is needed, across every lane. No chain of steps of its own: the run's one
+// phase lane brings its (nextSection); of two or more each shows its steps under its line, and the summary line names
+// the next phase.
 function nextOfRun(t, view) {
   const lanes = list(view?.lanes).filter((l) => !attendedLane(view, l));
   const questions = shownQuestions(view);
@@ -1091,8 +1104,10 @@ function nextOfRun(t, view) {
   return { chain: null, needs };
 }
 
-function nextSection(t, view, lane) {
-  const n = list(view.lanes).length > 1 || lane?.job === 'prep' ? nextOfRun(t, view) : nextOf(t, view, lane);
+function nextSection(t, view) {
+  const [lane = null, ...others] = list(view.lanes);
+  // the run's one phase lane beside a prep or the markup: its chain, as alone; the needs are the run's
+  const n = others.length ? { ...nextOfRun(t, view), chain: nextOf(t, view, mainLane(view))?.chain ?? null } : lane?.job === 'prep' ? nextOfRun(t, view) : nextOf(t, view, lane);
   if (!n) return null;
   return box({ flexDirection: 'column', marginTop: 1 }, text({ bold: true }, t.nextHead),
     box({ flexDirection: 'column', paddingLeft: 2 }, n.chain ? text({ wrap: 'wrap' }, n.chain) : null, n.needs.map((x) => text(toned(x.tone, { wrap: 'wrap' }), x.text))));
@@ -1111,21 +1126,42 @@ function stepHalt(view, lane) {
   return STOPPED.has(lane.status) || lane.held === 'fullMode' || lane.halted ? 'bad' : 'warn';
 }
 
-// The phase's steps (D5): done ✓ dim, now ▶ bold (where a stopped phase stopped: ■, red; paused or held: amber), ahead
-// · dim.
-function stepsSection(t, view, lane) {
-  // several lanes: each lane line says its step (Stage 4 D7)
-  // an attended lane's step is the stopped lane's: no steps (its sitting says what it does)
-  const steps = list(view.lanes).length > 1 || lane?.job === 'prep' || attendedLane(view, lane) ? [] : phaseSteps(lane);
+// The run's one phase lane: the only lane of a phase, any other lane a prep or the markup; null with none, or with two
+// or more.
+function mainLane(view) {
+  const own = list(view?.lanes).filter((l) => (l.job ?? 'phase') === 'phase');
+  return own.length === 1 ? own[0] : null;
+}
+
+// The steps a lane shows: none for a prep or the markup, nor for an attended lane (its step is the stopped lane's; its
+// sitting says what it does).
+const shownSteps = (view, lane) => ((lane?.job ?? 'phase') !== 'phase' || attendedLane(view, lane) ? [] : phaseSteps(lane));
+
+// A step: done ✓ dim, now ▶ bold (where a stopped phase stopped: ■, red; paused or held: amber), ahead · dim. brief: the
+// mark alone says now or stopped.
+function stepMark(t, lane, s, halt, brief = false) {
+  const word = stepsWord(t, lane, s.step);
+  if (s.state === 'done') return text({}, text(TONES.ok, '✓'), text(TONES.dim, ` ${word}`));
+  if (s.state === 'ahead') return text(TONES.dim, `· ${word}`);
+  return halt ? text(toned(halt, { bold: true }), `■ ${brief ? word : t.stepStopped(word)}`) : text({ bold: true }, `▶ ${brief ? word : t.stepNow(word)}`);
+}
+
+// The phase's steps (D5), one a row: of the only lane, or of the run's one phase lane, then with the phase in the heading.
+function stepsSection(t, view) {
+  const lane = mainLane(view);
+  const steps = shownSteps(view, lane);
   if (!steps.length) return null;
   const halt = stepHalt(view, lane);
-  const row = (s) => {
-    const word = stepsWord(t, lane, s.step);
-    if (s.state === 'done') return text({}, text(TONES.ok, '✓'), text(TONES.dim, ` ${word}`));
-    if (s.state === 'ahead') return text(TONES.dim, `· ${word}`);
-    return halt ? text(toned(halt, { bold: true }), `■ ${t.stepStopped(word)}`) : text({ bold: true }, `▶ ${t.stepNow(word)}`);
-  };
-  return box({ flexDirection: 'column', marginTop: 1 }, text({ bold: true }, t.stepsHead), box({ flexDirection: 'column', paddingLeft: 2 }, steps.map(row)));
+  const head = list(view.lanes).length > 1 ? t.stepsOf(cut(lane.phase, 20)) : t.stepsHead;
+  return box({ flexDirection: 'column', marginTop: 1 }, text({ bold: true }, head), box({ flexDirection: 'column', paddingLeft: 2 }, steps.map((s) => stepMark(t, lane, s, halt))));
+}
+
+// Two or more phase lanes: the same steps on one line under the lane's; a narrow pane wraps it between two steps. null
+// where the list has none.
+function stepsLine(t, view, lane) {
+  const steps = shownSteps(view, lane);
+  const halt = stepHalt(view, lane);
+  return steps.length ? box({ flexDirection: 'row', columnGap: 2, flexWrap: 'wrap', paddingLeft: 2 }, steps.map((s) => stepMark(t, lane, s, halt, true))) : null;
 }
 
 // The latest commits by kind (D3): a subject is the project's own text and jargon, so the pane counts them by their
@@ -1182,8 +1218,7 @@ export function render(view, { error = null, field = NO_FIELD, columns = null } 
   const questions = [...shownQuestions(view)].sort((a, b) => waitsFor(view, b) - waitsFor(view, a));
   if (questions.length) parts.push(box({ flexDirection: 'column', marginTop: 1 }, text(toned('warn', { bold: true }), t.askHead(questions.length)), questions.map((q) => questionCard(t, view, q, field))));
   parts.push(awaySection(t, view));
-  const lane = list(view.lanes)[0] ?? null;
-  parts.push(nextSection(t, view, lane), stepsSection(t, view, lane), changesSection(t, view));
+  parts.push(nextSection(t, view), stepsSection(t, view), changesSection(t, view));
   if (view.supervisor) {
     const range = view.range ? t.phases(cut(view.range.from ?? '…', 20), cut(view.range.to ?? '…', 20)) : null;
     parts.push(box({ marginTop: 1 }, text(toned('dim', { wrap: 'truncate-end' }), [supWord(t, view), range].filter(Boolean).join(' · '))));

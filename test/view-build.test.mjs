@@ -255,9 +255,9 @@ test('#01122: a build phase lists its own steps (✓ done, ▶ now, · ahead, a 
   const oldView = viewOf(old);
   assert.deepEqual(oldView.lanes[0].build.skipped, []);
   assert.ok(formatView(oldView).split('\n').includes('  ✓ research'), formatView(oldView));
-  // several lanes: no steps and no chain, as on the older path
+  // two phase lanes: no list of steps and no chain, as on the older path (each lane's steps are on one line under its own)
   const two = { ...v, lanes: [v.lanes[0], { ...v.lanes[0], key: '6', phase: '6' }] };
-  assert.ok(!formatView(two).includes('Phase steps:') && !formatView(two).includes('→'), formatView(two));
+  assert.ok(!/steps|→/i.test(formatView(two)), formatView(two));
   for (const x of [v, ru, gap, on, oldView, two, { ...two, ui: ru.ui }]) assert.equal(formatView(x), pane.paneLines(pane.render(x)).join('\n'), x.ui.lang);
 });
 
@@ -366,13 +366,189 @@ test('#01122 look: one build lane — the step once, the parts as a bar (dim onc
   for (const x of [v, ru, early, stopped, { ...stopped, ui: ru.ui }]) assert.equal(formatView(x), pane.paneLines(pane.render(x)).join('\n'), x.ui.lang);
 });
 
-test('#01122 look: several lanes and a build that is over keep the build line as before', () => {
-  const v = viewOf(buildLaneProject());
-  const two = { ...v, lanes: [v.lanes[0], { ...v.lanes[0], key: '6', phase: '6' }] };
-  assert.ok(formatView(two).split('\n').includes('  Build: building slices · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you'), formatView(two));
+test('#01122 look: a build that is over keeps the build line as before', () => {
   const p = buildLaneProject({ step: 'close' });
   writeLaneStatus(p.root, '5', 'ready', { reason: 'x' });
   assert.ok(formatView(viewOf(p)).split('\n').includes('  Build finished: the phase is built and waits for its merge and close · slices 1 of 4 merged · 1 building · 1 waiting · 1 waits for you'), formatView(viewOf(p)));
+});
+
+// A lane that prepares or marks up beside the phase lane, and a second phase lane: the owner asked why the bar, the chain
+// and the steps went away the moment a prep started
+const PREP = { key: 'prep-6', job: 'prep', slot: 2, phase: '6', step: 'discuss', done: [], notes: {}, status: 'running', reason: '', sessionId: 's6', launchedAt: ago(4), elapsedMs: 240000, lastAt: ago(1), quiet: false, busy: null, wake: null, agents: [], push: null, plans: null, ci: { fixes: 0, rounds: 2 }, held: null, closeOwed: false, halted: null, limitAt: null, sitting: null, build: null };
+const MARKUP = { ...PREP, key: 'annotate', job: 'annotate', slot: 3, phase: null, step: null, sessionId: 's7' };
+const beside = (v, ...lanes) => ({ ...v, lanes: [{ ...v.lanes[0], slot: 1 }, ...lanes] });
+const inLang = (v, lang) => ({ ...v, ui: { ...v.ui, lang } });
+const HEAD = { en: { next: 'What comes next:', steps: 'Steps of phase 5:' }, ru: { next: 'Что дальше:', steps: 'Шаги фазы 5:' } };
+const paneText = (pane, v, opts) => pane.paneLines(pane.render(v, opts));
+
+test('one phase lane beside a prep keeps the look it has alone: the parts bar, the chain ahead, the steps under a heading that names the phase', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const alone = viewOf(buildLaneProject({ steps: { ...DONE_BEFORE, build: { state: 'running' } } }));
+  const v = beside(alone, PREP);
+  assert.deepEqual(formatView(v).split('\n'), [
+    'Run — all fine',
+    '2 lanes',
+    'Phase 5 · lane 1 — building slices · 10m',
+    '  Slices   ██░░░░░░░░  1 of 4 · 1 building · 1 waiting · 1 waits for you',
+    '    05-02 · building · editing src/b.js · 6m',
+    '    05-03 · waits for you',
+    'Phase 6 · lane 2 — getting ready ahead: discussion · 4m',
+    '  Now: thinking the phase through',
+    '  last activity 1m ago',
+    '',
+    'What comes next:',
+    '  code review → goal check → security check → acceptance → all tests → merge and close → end of the run',
+    '  Nothing needed from you now',
+    '',
+    'Steps of phase 5:',
+    '  ✓ start', '  ✓ discussion', '  ✓ work plan', '  ▶ building slices — now', '  · code review', '  · goal check', '  · security check', '  · acceptance', '  · all tests', '  · merge and close',
+    '',
+    'Supervisor running · phases 5–5',
+  ]);
+  assert.deepEqual(formatView(inLang(v, 'ru')).split('\n'), [
+    'Прогон — всё в порядке',
+    '2 полосы',
+    'Фаза 5 · полоса 1 — собираю куски · 10 мин',
+    '  Части    ██░░░░░░░░  1 из 4 · собираются 1 · в очереди 1 · ждут вас 1',
+    '    05-02 · собирается · правит src/b.js · 6 мин',
+    '    05-03 · ждёт вас',
+    'Фаза 6 · полоса 2 — готовится заранее: обсуждение · 4 мин',
+    '  Сейчас: обдумывает фазу',
+    '  последнее действие 1 мин назад',
+    '',
+    'Что дальше:',
+    '  ревью кода → сверка с целями → проверка защиты → приёмка → все тесты → слияние и закрытие → конец прогона',
+    '  От вас сейчас ничего не нужно',
+    '',
+    'Шаги фазы 5:',
+    '  ✓ начало', '  ✓ обсуждение', '  ✓ план работ', '  ▶ сборка кусков — сейчас', '  · ревью кода', '  · сверка с целями', '  · проверка защиты', '  · приёмка', '  · все тесты', '  · слияние и закрытие',
+    '',
+    'Супервизор работает · фазы 5–5',
+  ]);
+  // past two lanes as well: the phase lane stays open, calm as it is; the calm prep and the markup are one line each
+  const three = beside(alone, PREP, MARKUP);
+  assert.deepEqual(formatView(three).split('\n').slice(1, 8), ['3 lanes', ...formatView(v).split('\n').slice(2, 7), 'Lane 3 — working out which phases can run together · 4m']);
+  for (const x of [v, three, beside(alone, MARKUP)]) for (const lang of ['en', 'ru']) {
+    const y = inLang(x, lang);
+    const lines = formatView(y).split('\n');
+    const tail = (list) => list.slice(list.indexOf(HEAD[lang].next)).filter((l) => !/^(Phase steps|Шаги фазы|Steps of phase)/.test(l));
+    assert.deepEqual(tail(lines), tail(formatView(inLang(alone, lang)).split('\n')), 'the chain, the needs and the steps are those of the lane alone');
+    assert.ok(lines.includes(HEAD[lang].steps), lines.join('\n'));
+    assert.equal(formatView(y), paneText(pane, y).join('\n'), lang);
+  }
+});
+
+test('one phase lane of the older path beside a prep: its chain and its steps too; a red CI, a stop and the needs of the other lanes are said once', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const older = (over = {}) => { const v = viewOf(buildLaneProject({ path: null, state: false })); return { ...v, range: { from: '5', to: '6' }, lanes: [{ ...v.lanes[0], step: 'fanout', ...over }] }; };
+  const v = beside(older(), PREP);
+  const lines = formatView(v).split('\n');
+  assert.deepEqual(lines.slice(lines.indexOf('What comes next:')), [
+    'What comes next:', '  fixes → final check → acceptance → wrap-up → next phase', '  Nothing needed from you now', '',
+    'Steps of phase 5:', '  ✓ freshness check', '  ✓ discussion', '  ✓ planning prep', '  ✓ planning', '  ✓ running plans', '  ▶ quality checks — now', '  · fixes', '  · final check', '  · acceptance', '  · wrap-up', '',
+    'Supervisor running · phases 5–6',
+  ]);
+  const red = beside(older({ push: { outcome: 'pushed', sha: 'a1b2c3d', at: null, ci: 'red' }, ci: { fixes: 0, rounds: 0 } }), PREP);
+  assert.deepEqual(formatView(red).split('\n').filter((l) => /CI red/.test(l)), ['Run — CI red — needs your decision'], 'the verdict says it, as for a lane alone');
+  // the prep stopped: the needs are the run's, beside the chain of the phase lane
+  const asks = formatView(beside(older(), { ...PREP, status: 'needs-owner', reason: 'which export format' })).split('\n');
+  assert.deepEqual(asks.slice(asks.indexOf('What comes next:') + 1).slice(0, 2), ['  fixes → final check → acceptance → wrap-up → next phase', '  Needed from you: the phase waits for your decision — the reason is above']);
+  // the phase stopped: ■ in the list; done: neither a chain nor steps, the needs stay; attended: its sitting says it
+  const stopped = formatView(beside(older({ status: 'needs-owner', reason: 'x' }), PREP)).split('\n');
+  assert.ok(stopped.includes('  ■ quality checks — stopped here') && !stopped.some((l) => l.includes('▶')), stopped.join('\n'));
+  for (const x of [beside(older({ status: 'done', step: null }), PREP), { ...beside(older({ status: 'needs-owner' }), PREP), attended: ['5'] }]) {
+    const l = formatView(x).split('\n');
+    assert.deepEqual([l.some((y) => /→|[✓▶■]|Steps of phase/.test(y)), l[l.indexOf('What comes next:') + 1]], [false, '  Nothing needed from you now'], l.join('\n'));
+  }
+  // two preps, and a prep alone: no phase lane, so no chain and no steps
+  for (const lanes of [[PREP, { ...PREP, key: 'prep-7', phase: '7', slot: 3 }], [PREP]]) assert.doesNotMatch(formatView({ ...v, lanes }), /→|Steps|steps/);
+  for (const x of [v, red]) for (const lang of ['en', 'ru']) assert.equal(formatView(inLang(x, lang)), paneText(pane, inLang(x, lang)).join('\n'), lang);
+});
+
+test('two phase lanes: each has its steps on one line under its own, the parts bar only while its build step runs; no list, no chain', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const building = viewOf(buildLaneProject({ steps: { ...DONE_BEFORE, build: { state: 'running' } } }));
+  const fixing = viewOf(allMerged(buildLaneProject({ step: 'review', steps: DONE_BEFORE, role: 'fixer', review: { phase: 'fix', rounds: 0 } })));
+  const second = { ...fixing.lanes[0], key: '6', phase: '6', slot: 2, plans: { done: 4, total: 4 } };
+  const v = { ...beside(building, second), range: { from: '5', to: '7' } };
+  assert.deepEqual(formatView(v).split('\n'), [
+    'Run — all fine',
+    '2 lanes',
+    'Phase 5 · lane 1 — building slices · 10m',
+    '  ✓ start  ✓ discussion  ✓ work plan  ▶ building slices  · code review  · goal check  · security check  · acceptance  · all tests  · merge and close',
+    '  Slices   ██░░░░░░░░  1 of 4 · 1 building · 1 waiting · 1 waits for you',
+    '    05-02 · building · editing src/b.js · 6m',
+    '    05-03 · waits for you',
+    'Phase 6 · lane 2 — reviewing the code · fix round 1 · 10m',
+    '  ✓ start  ✓ discussion  ✓ work plan  ✓ building slices  ▶ code review  · goal check  · security check  · acceptance  · all tests  · merge and close',
+    '  Now      fixing what the review found · reading src/a.js · session running 3m',
+    '',
+    'What comes next:',
+    '  Nothing needed from you now',
+    '',
+    'Supervisor running · phases 5–7',
+  ]);
+  const ru = formatView(inLang(v, 'ru')).split('\n');
+  assert.deepEqual([ru[3], ru[4], ru[8]], [
+    '  ✓ начало  ✓ обсуждение  ✓ план работ  ▶ сборка кусков  · ревью кода  · сверка с целями  · проверка защиты  · приёмка  · все тесты  · слияние и закрытие',
+    '  Части    ██░░░░░░░░  1 из 4 · собираются 1 · в очереди 1 · ждут вас 1',
+    '  ✓ начало  ✓ обсуждение  ✓ план работ  ✓ сборка кусков  ▶ ревью кода  · сверка с целями  · проверка защиты  · приёмка  · все тесты  · слияние и закрытие',
+  ]);
+  // past two lanes a calm lane is the line it was and its steps, nothing more: no bar, the parts counted by its plans
+  const calm = { ...v, lanes: [{ ...v.lanes[0], plans: { done: 1, total: 4 } }, second, { ...PREP, key: 'prep-7', phase: '7', slot: 3 }] };
+  assert.deepEqual(formatView(calm).split('\n').slice(1, 8), ['3 lanes', 'Phase 5 · lane 1 — building slices · 1 of 4 plans done · 10m', formatView(v).split('\n')[3], 'Phase 6 · lane 2 — reviewing the code · 4 of 4 plans done · 10m', formatView(v).split('\n')[8], 'Phase 7 · lane 3 — getting ready ahead: discussion · 4m', '']);
+  for (const x of [v, calm]) for (const lang of ['en', 'ru']) assert.equal(formatView(inLang(x, lang)), paneText(pane, inLang(x, lang)).join('\n'), lang);
+});
+
+test('two phase lanes: the marks of a lane\'s one line are those of its list alone, whatever its state; none for an attended lane and one that is done', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const E = '\x1b';
+  const other = { ...viewOf(buildLaneProject()).lanes[0], key: '6', phase: '6', slot: 2 };
+  const recorded = (status, over = {}) => { const p = buildLaneProject({ step: 'review', steps: DONE_BEFORE, ...over }); writeLaneStatus(p.root, '5', status, { reason: 'x' }); return viewOf(p); };
+  const dead = viewOf(buildLaneProject({ step: 'review', steps: DONE_BEFORE }));
+  const older = (over) => { const v = viewOf(buildLaneProject({ path: null, state: false })); return { ...v, lanes: [{ ...v.lanes[0], ...over }] }; };
+  const states = {
+    running: [viewOf(buildLaneProject({ step: 'review', steps: DONE_BEFORE })), '▶ code review', null],
+    'waits for the card of its step': [viewOf(buildLaneProject({ step: 'review', steps: DONE_BEFORE, review: { state: 'owner', question: 'ask-2', halt: 'review' } })), '■ code review', '31'],
+    'its runner is gone': [{ ...dead, lanes: [{ ...dead.lanes[0], build: { ...dead.lanes[0].build, over: 'dead' } }] }, '■ code review', '33'],
+    failed: [recorded('failed'), '■ code review', '31'],
+    stopped: [older({ step: 'uat', status: 'needs-owner' }), '■ acceptance', '31'],
+    halted: [older({ step: 'uat', halted: { at: ago(1) } }), '■ acceptance', '31'],
+    paused: [older({ step: 'uat', status: 'paused-context' }), '■ acceptance', '33'],
+    'its merge goes on': [older({ step: 'integrate', status: 'ready' }), '▶ merge into main', null],
+    'built, its merge goes on': [recorded('ready', { step: 'close' }), '▶ merge and close', null],
+    'its close is owed': [older({ step: 'integrate', status: 'ready', closeOwed: true }), '■ merge into main', '33'],
+    done: [older({ step: null, status: 'done' }), null, null],
+    attended: [{ ...older({ step: 'uat', status: 'needs-owner' }), attended: ['5'] }, null, null],
+  };
+  for (const [name, [alone, now, code]] of Object.entries(states)) for (const lang of ['en', 'ru']) {
+    const x = inLang({ ...alone, lanes: [{ ...alone.lanes[0], slot: 1 }, other] }, lang);
+    const all = formatView(x).split('\n');
+    const one = formatView(inLang(alone, lang)).split('\n').filter((l) => /^ {2}[✓▶■·] /.test(l)).map((l) => l.trim().replace(/ — (now|stopped here|сейчас|остановилась здесь)$/, ''));
+    const row = all.slice(0, all.findIndex((l) => / 6 · /.test(l))).filter((l) => /^ {2}[✓▶■·] /.test(l));
+    assert.deepEqual(row, one.length ? [`  ${one.join('  ')}`] : [], `${name} ${lang}\n${all.join('\n')}`);
+    if (lang === 'en') assert.equal(row.length ? /[▶■] [^✓·]+?(?= {2}|$)/.exec(row[0])?.[0] ?? null : null, now, name);
+    if (row.length) assert.ok(formatView(x, { color: true }).split('\n').includes(code ? `${E}[${code}m${row[0]}${E}[0m` : row[0]), `${name}: its colour`);
+    assert.equal(formatView(x), paneText(pane, x).join('\n'), `${name} ${lang}`);
+  }
+});
+
+test('a narrow pane: the steps on one line wrap between two steps, each in its colour; the bar gives way to the count', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const alone = viewOf(buildLaneProject({ steps: { ...DONE_BEFORE, build: { state: 'running' } } }));
+  const two = beside(alone, { ...alone.lanes[0], key: '6', phase: '6', slot: 2, status: 'failed' });
+  const boxes = (n) => (typeof n === 'string' ? [] : [n, ...(n.children ?? []).flatMap(boxes)]);
+  const [run, failed] = boxes(pane.render(two, { columns: 28 })).filter((n) => n.type === 'Box' && n.props.flexWrap === 'wrap');
+  assert.deepEqual([run.props.flexDirection, run.props.columnGap, run.props.paddingLeft], ['row', 2, 2]);
+  assert.deepEqual(run.children.map(pane.spanText), ['✓ start', '✓ discussion', '✓ work plan', '▶ building slices', '· code review', '· goal check', '· security check', '· acceptance', '· all tests', '· merge and close'], 'a step is one piece: a line never ends inside it');
+  assert.ok(boxes(run).every((n) => n.props.wrap === undefined), 'nothing cut');
+  assert.deepEqual([run.children[0].children[0].props.color, run.children[3].props, run.children[4].props], ['success', { bold: true }, { dimColor: true }]);
+  assert.deepEqual([pane.spanText(failed.children[3]), failed.children[3].props], ['■ building slices', { color: 'error', bold: true }]);
+  for (const x of [two, beside(alone, PREP)]) for (const [lang, bar, count] of [['en', '  Slices   ██░░░░░░░░  1 of 4 · ', '  Slices   1 of 4 · '], ['ru', '  Части    ██░░░░░░░░  1 из 4 · ', '  Части    1 из 4 · ']]) {
+    assert.ok(paneText(pane, inLang(x, lang), { columns: 100 }).some((l) => l.startsWith(bar)), lang);
+    const narrow = paneText(pane, inLang(x, lang), { columns: 28 });
+    assert.ok(narrow.some((l) => l.startsWith(count)) && !narrow.some((l) => l.includes('█')), narrow.join('\n'));
+  }
 });
 
 test('#01122 look: the chain of a build phase ends with the next phase the supervisor named, in the text view and the pane alike', async () => {

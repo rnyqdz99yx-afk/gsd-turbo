@@ -1655,6 +1655,8 @@ async function main() {
         at: new Date().toISOString(),
         turbo: readJson(path.join(path.dirname(SELF), '..', 'package.json'), null)?.version ?? '?',
         gsd: `${version ?? 'not found'}${version ? ` (${cls === 'tested' ? 'tested' : cls === 'newer' ? 'newer than the tested range: turbo-run doctor checks it' : 'outside the tested range'})` : ''}`,
+        // v0.12.0: no way of working chosen yet (lib/brief.mjs NO_WAY_LINE)
+        noWay: config.way === undefined,
         supervisor: { running: supAlive(sup, config.poll_seconds), damaged: Boolean(damaged) },
         milestone,
         phases,

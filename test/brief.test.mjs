@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { briefText, capPage, nextSteps, spans } from '../lib/brief.mjs';
+import { NO_WAY_LINE, briefText, capPage, nextSteps, spans } from '../lib/brief.mjs';
 import { buildProject } from './helpers/build-fake.mjs';
 import { setManager } from './helpers/fake-gsd.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
@@ -276,4 +276,26 @@ test('turbo-run brief prints the page of a project from its own records, and --j
   assert.match(r.stdout, /## Next\n\n- nothing runs: \/turbo-autonomous starts the next phase \(5 Demo Feature\)\n$/, 'a lane record without a lane is not a lane');
   const j = JSON.parse(run('--json').stdout);
   assert.deepEqual([j.milestone, j.phases.length, j.notes.length, j.supervisor.running], ['v1.0', 2, 1, false]);
+});
+
+test('v0.12.0: the brief names /turbo-config in one line while the config has no way of working, and not once it has one', () => {
+  const p = buildProject();
+  const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
+  const run = (...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home') } });
+  const named = (r) => {
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /# turbo brief: /);
+    return r.stdout.split('\n').filter((l) => l.includes('/turbo-config'));
+  };
+  const before = fs.readFileSync(cfg, 'utf8');
+  assert.equal(JSON.parse(before).way, undefined);
+  assert.deepEqual(named(run()), [NO_WAY_LINE]);
+  // the session start's page is built from the same brief; it needs a run directory that is not empty
+  fs.mkdirSync(path.join(p.root, '.planning', 'turbo', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(p.root, '.planning', 'turbo', 'run', 'x.json'), '{}');
+  assert.deepEqual(named(run('--session-start')), [NO_WAY_LINE]);
+  assert.equal(fs.readFileSync(cfg, 'utf8'), before, 'the brief changes no setting');
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(before), way: 'standard' }));
+  assert.deepEqual(named(run()), []);
+  assert.deepEqual(named(run('--session-start')), []);
 });

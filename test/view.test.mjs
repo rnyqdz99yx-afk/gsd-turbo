@@ -434,6 +434,9 @@ test('turbo-run view and status --watch speak the pane\'s words: every phrase eq
     // #8: a lane that waits for the account's usage limit to reset, alone and as a calm lane past two
     textView({ questions: [] }, { limitAt: '12:30', quiet: true, lastAt: at('10:40'), agents: [] }),
     textView({ questions: [], lanes: [textView().lanes[0], { ...textView().lanes[0], phase: '34' }, { ...textView().lanes[0], phase: '35', limitAt: '12:30' }] }),
+    // prep.slice_ahead: the next phase's work plan being made, and waiting for an answer
+    textView({ questions: [], ahead: { phase: '33', asked: false } }),
+    textView({ questions: [], ahead: { phase: '33', asked: true } }),
   ];
   for (const lang of ['en', 'ru']) {
     for (const v of views) {

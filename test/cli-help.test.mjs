@@ -115,7 +115,7 @@ function gitProject() {
 const COMMANDS = () => {
   const general = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8', windowsHide: true, timeout: 30000 }).stdout;
   const listed = /<([a-z|-]+)>/.exec(general)[1].split('|');
-  return [...new Set([...listed, ...PHASE_COMMANDS, 'daemon', 'build', 'install-host'])].sort();
+  return [...new Set([...listed, ...PHASE_COMMANDS, 'daemon', 'build', 'install-host', 'slice-ahead'])].sort();
 };
 
 test('every command answers --help with a usage line and changes nothing in a git project: stop and start included', () => {

@@ -13,6 +13,9 @@ import { pidAlive } from '../lib/merge-lock.mjs';
 import { BUILD_STEPS } from '../lib/build.mjs';
 import { runDir, locksDir } from '../lib/paths.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
+import { writeJsonAtomic } from '../lib/fsx.mjs';
+import { askOwner, readQuestions } from '../lib/questions.mjs';
+import { aheadFile, aheadRunner, readAhead } from '../lib/slice-ahead.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/turbo-run.mjs', import.meta.url));
 const HOME = tmpDir('cli-build-home');
@@ -120,6 +123,46 @@ test('status shows a build lane\'s step and slices', () => {
   assert.ok(lines.includes(`lane: phase 5 · build pid 4242 · restarts 0 · since ${at}`), r.out);
   // v0.6.1: the build step line (step, slices merged / building / waiting)
   assert.ok(lines.includes('  Build: building slices · slices 1 of 4 merged · 1 building · 2 waiting'), r.out);
+});
+
+// A node process that stands for one that writes the plans of phase 5 ahead (prep.slice_ahead), its record beside it.
+function slicingAhead(t, root, fields = {}) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });
+  t.after(() => { try { process.kill(child.pid, 'SIGKILL'); } catch { /* gone */ } });
+  const now = new Date().toISOString();
+  writeJsonAtomic(aheadRunner(root, '5'), { pid: child.pid, token: 'x', startedAt: now, beat: now });
+  writeJsonAtomic(aheadFile(root, '5'), { v: 1, phase: '5', from: { phase: '4', sha: 'a'.repeat(40), root }, state: 'running', pid: child.pid, startedAt: now, at: now, asked: [], spent: [], ...fields });
+  return child;
+}
+
+test('a work plan made ahead: status says so, in the owner\'s language, and that it waits for them; the first stop ends it at once, its card withdrawn', async (t) => {
+  const p = buildProject();
+  const env = noSessionsClaude();
+  const child = slicingAhead(t, p.root);
+  assert.ok(run(p.root, ['status'], env).out.split(/\r?\n/).includes('Phase 5: its work plan is already being made'));
+  assert.match(run(p.root, ['config', 'show'], env).out, /^now: the work plan of phase 5 is being made ahead$/m, 'turbo is at work here');
+  const stopped = run(p.root, ['stop'], env);
+  assert.match(stopped.out, /^phase 5: its slicing ahead is thrown away \(the run was stopped\); its work plan is made when it starts$/m, stopped.err);
+  for (let i = 0; i < 50 && pidAlive(child.pid); i++) await sleep(100);
+  assert.deepEqual([pidAlive(child.pid), readAhead(p.root, '5')], [false, null], 'the next start may begin it anew');
+  assert.ok(!run(p.root, ['status'], env).out.includes('work plan'));
+
+  const ru = buildProject({ config: { lang: 'ru' } });
+  const { question } = askOwner(ru.root, '5', { question: 'Какое приветствие?', options: [{ label: 'Первое' }, { label: 'Второе' }], recommended: 1 }, { lang: 'ru', keepRunning: true });
+  slicingAhead(t, ru.root, { state: 'asked', question: question.id, asked: [{ id: question.id, question: question.question }] });
+  assert.ok(run(ru.root, ['status'], env).out.split(/\r?\n/).includes('Фаза 5: план работ уже составляется заранее — ждёт вашего ответа'));
+  run(ru.root, ['stop'], env);
+  assert.deepEqual([readQuestions(ru.root, '5'), readAhead(ru.root, '5').state, readAhead(ru.root, '5').asked.length], [[], 'failed', 1]);
+});
+
+test('slice-ahead is the supervisor\'s: a usage line, never in a lane, and nothing without its record', () => {
+  const p = buildProject();
+  const bare = run(p.root, ['slice-ahead']);
+  assert.deepEqual([bare.code, bare.err.trim()], [2, 'usage: turbo-run slice-ahead <phase>']);
+  assert.match(run(p.root, ['slice-ahead', '5'], { TURBO_LANE: '1' }).err, /refused: slice-ahead is the supervisor's: a lane never runs it/);
+  const r = run(p.root, ['slice-ahead', '5']);
+  assert.deepEqual([r.code, r.out.trim()], [1, 'phase 5: slicing ahead: none: no record of the supervisor asks for it']);
+  assert.equal(fs.existsSync(aheadFile(p.root, '5')), false);
 });
 
 test('build --resume --json prints the outcome', () => {

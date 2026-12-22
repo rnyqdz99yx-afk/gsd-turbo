@@ -334,7 +334,7 @@ test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strin
   assert.deepEqual(BUILD_ROLES, ['slicer', 'builder', 'fixer', 'researcher', 'reviewer', 'verifier']);
   const build = { enabled: true, maxBuilders: 4, maxSessions: 6, effort: { slicer: 'high', builder: 'high', fixer: 'high', researcher: 'medium', reviewer: 'high', verifier: 'medium' }, stallMin: 15, timeoutMin: 120, adoptPlans: false, flakeRerun: true };
   assert.deepEqual(leanSettings(DEFAULTS), { enabled: true, stateBudgetKb: 16, keep: [] });
-  assert.deepEqual(prepSettings(DEFAULTS), { lookahead: 1 });
+  assert.deepEqual(prepSettings(DEFAULTS), { lookahead: 1, sliceAhead: false });
   assert.equal(laneEffort(DEFAULTS), 'high');
   assert.deepEqual(buildSettings(DEFAULTS), build);
   assert.equal(DEFAULTS.plan_drafts.enabled, false);
@@ -345,12 +345,13 @@ test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strin
   // a hand-edited file reaches them through loadConfig; partial objects keep the other defaults
   const root = tmpDir('s6-keys');
   fs.mkdirSync(path.join(root, '.planning', 'turbo'), { recursive: true });
-  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), JSON.stringify({ lean: { state_budget_kb: '32' }, prep: { lookahead: 3 }, lanes: { effort: 'medium' }, build: { effort: { builder: 'xhigh' } } }));
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), JSON.stringify({ lean: { state_budget_kb: '32' }, prep: { lookahead: 3, slice_ahead: true }, lanes: { effort: 'medium' }, build: { effort: { builder: 'xhigh' } } }));
   const c = loadConfig(root);
   assert.deepEqual(leanSettings(c), { enabled: true, stateBudgetKb: 32, keep: [] });
   // lean.keep: lean keys only, each once
   assert.deepEqual(leanSettings({ lean: { keep: ['context_window', 'workflow.pattern_mapper', 'context_window'] } }).keep, ['context_window', 'workflow.pattern_mapper']);
-  assert.deepEqual(prepSettings(c), { lookahead: 3 });
+  assert.deepEqual(prepSettings(c), { lookahead: 3, sliceAhead: true });
+  assert.equal(prepSettings({ prep: { lookahead: 2 } }).sliceAhead, false);
   assert.equal(laneEffort(c), 'medium');
   assert.deepEqual(buildSettings(c).effort, { ...build.effort, builder: 'xhigh' });
   // direct partial objects too
@@ -365,6 +366,7 @@ test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strin
     [{ prep: { lookahead: 11 } }, 'prep.lookahead', /from 1 to 10/],
     [{ prep: { lookahead: 'x' } }, 'prep.lookahead', /from 1 to 10/],
     [{ prep: 2 }, 'prep', /must be an object/],
+    [{ prep: { slice_ahead: 'yes' } }, 'prep.slice_ahead', /must be true or false/],
     [{ lanes: { effort: 'turbo' } }, 'lanes.effort', /must be one of low, medium, high, xhigh, max$/],
     [{ build: { enabled: 1 } }, 'build.enabled', /must be true or false/],
     [{ build: { max_builders: 0 } }, 'build.max_builders', /must be a whole number from 1 to 12/],

@@ -190,6 +190,11 @@ test('describeConfig: the topics in plain words, for the defaults and a project 
   for (const test of [null, 'npm test', { full: '' }, { full: null }]) assert.match(topic(cfg({ test }), 'tests'), /^the full test command is not set; /, JSON.stringify(test));
   assert.match(describeConfig(DEFAULTS, { noFull: 'no package.json' }).find((t) => t.id === 'tests').text, /^no full test command is known here \(no package\.json\): .*stays on this machine/);
   assert.throws(() => describeConfig(cfg({ push: { mode: 'on' } })), /^Error: invalid turbo config push\.mode/);
+  // the plans of the next phase written ahead: listed always, in words only where it can happen
+  assert.equal(describeConfig(DEFAULTS).find((t) => t.id === 'prep').settings['prep.slice_ahead'], false);
+  assert.equal(topic(DEFAULTS, 'prep'), 'the next phase');
+  assert.equal(topic(cfg({ prep: { slice_ahead: true } }), 'prep'), 'the next phase; while a phase is being checked, the work plan of the one after it is written already');
+  assert.equal(topic(cfg({ prep: { slice_ahead: true }, build: { enabled: false } }), 'prep'), 'the next phase');
 });
 
 test('prepared ahead is promised only where it happens: not in a checkout, not with max_prep 0, with one lane only while no phase runs', () => {

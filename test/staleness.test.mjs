@@ -71,6 +71,24 @@ test('stalenessReport: commit base, recorded base, executed plans skipped', () =
   assert.equal(done.skipped, 'every plan has a summary');
 });
 
+test('stalenessReport: a given base stands for every plan\'s own: plans written at that commit and not committed yet', () => {
+  const r = repo();
+  for (const f of ['a', 'b', 'c']) r.write(`src/${f}.ts`, '1\n');
+  r.commit('code');
+  const base = String(r.g('rev-parse', 'HEAD')).trim();
+  r.write('src/a.ts', '2\n');
+  r.g('rm', '-q', 'src/b.ts');
+  r.commit('later');
+  const dir = '.planning/phases/03-alpha';
+  const plans = [['03-01', 'a'], ['03-02', 'b'], ['03-03', 'c']].map(([id, f]) => {
+    r.write(`${dir}/${id}-PLAN.md`, `Change src/${f}.ts\n`);
+    return { id, files_modified: [] };
+  });
+  const actions = (o) => stalenessReport({ root: r.root, phaseDir: path.join(r.root, dir), plans, ...o }).artifacts.map((x) => x.action);
+  assert.deepEqual(actions(), ['fresh', 'fresh', 'fresh']);
+  assert.deepEqual(actions({ base }), ['reground', 'rebuild', 'fresh']);
+});
+
 test('an artifact that was never committed (git-ignored .planning) is fresh, never an error', () => {
   const r = repo();
   r.write('.gitignore', '.planning/\n');

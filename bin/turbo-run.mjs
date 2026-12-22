@@ -61,7 +61,7 @@ import { gitRunner } from '../lib/staleness.mjs';
 import { COST_USAGE, runCostCommand, spawnCostLog } from '../lib/cost.mjs';
 import { buildLaneDeps, doctorRunAlive, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
 import { loadBuildState } from '../lib/build-queue.mjs';
-import { buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
+import { aheadWords, buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
 import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
 import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from '../lib/update.mjs';
 import { CONFIG_USAGE, runConfigCommand } from '../lib/cli-config.mjs';
@@ -73,6 +73,7 @@ import { chosenWay } from '../lib/workflow-config.mjs';
 import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
 import { JOURNAL_USAGE, runJournalCommand } from '../lib/journal.mjs';
 import { WAIT_USAGE, quietMinutes, runWait } from '../lib/wait.mjs';
+import { aheadNow, aheadRecords, aheadWorking, dropAhead, launchAhead } from '../lib/slice-ahead.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config|wait|journal> [args]';
@@ -88,6 +89,7 @@ const LANE_STATUS_USAGE = `lane-status <phase> <${LANE_STATUSES.join('|')}> [--r
 const RESUME_USAGE = 'resume <phase> [--start]';
 const ATTEND_USAGE = 'attend <phase> [--done]';
 const INSTALL_HOST_USAGE = 'install-host <k> --project <root>';
+const SLICE_AHEAD_USAGE = 'slice-ahead <phase> --project <root>';
 const LOCK_USAGE = 'usage: turbo-run lock <gate> <phase> [--wait-seconds <s>] | turbo-run unlock <gate> <phase>';
 const CONTEXT_USAGE = 'usage: turbo-run context [<phase>] [--json]';
 const TEST_ONLY_USAGE = 'test-changed [--only <test file>]...';
@@ -119,6 +121,7 @@ const COMMAND_USAGE = {
   update: UPDATE_USAGE,
   config: CONFIG_USAGE,
   'install-host': INSTALL_HOST_USAGE,
+  'slice-ahead': SLICE_AHEAD_USAGE,
   'limit-reset': LIMIT_RESET_USAGE,
   wait: WAIT_USAGE,
   journal: JOURNAL_USAGE,
@@ -241,7 +244,7 @@ function runtimeConfig(config) {
   };
   laneGates(c);
   maxPrep(c, maxLanes(c));
-  // Stage 6 §6.10: lean.*, prep.lookahead, lanes.effort and build.* the same way
+  // Stage 6 §6.10: lean.*, prep.*, lanes.effort and build.* the same way
   leanSettings(c);
   prepSettings(c);
   laneEffort(c);
@@ -339,7 +342,9 @@ function clearDaemonPid(root, state) {
 function runsHere(root) {
   if (supAlive(readJson(supPath(root), null), pollOf(root))) return 'the supervisor of this project is running';
   const builds = runningBuilds(root);
-  return builds.length ? `the build of phase ${builds.map((b) => b.phase).join(', ')} is running` : null;
+  if (builds.length) return `the build of phase ${builds.map((b) => b.phase).join(', ')} is running`;
+  const ahead = aheadNow(root);
+  return ahead ? `the work plan of phase ${ahead.phase} is being made ahead` : null;
 }
 
 // The watchdog's look (lib/watchdog.mjs): a supervisor that died without a word is told to the owner once. root: the
@@ -623,6 +628,8 @@ async function makeCtx(root, mode = 'safe') {
       leanBoundary: (phase) => leanBoundary({ root, phase, core, log: (l) => ctx.deps.log(l), effort: () => effortApply({ root, env: process.env }) }),
       // Stage 6 B4 (spec §6.1): eligible phases run turbo-run build N as a detached lane (lib/build-lane.mjs)
       build: buildLaneDeps(root, config),
+      // prep.slice_ahead: the next phase's plans are written in a detached process (lib/slice-ahead.mjs)
+      ahead: { launch: launchAhead },
       // v0.8 (lib/report.mjs): a check that fails with a programming error, or keeps failing, is recorded as a failure
       // report (nothing is sent); the log names a new one once
       report: (input) => {
@@ -1076,6 +1083,9 @@ function stopLanes(root, before, { prevStop = null } = {}) {
       buildCode = 1;
     }
   }
+  // a slicing ahead has nothing to finish: it ends at once; the next start may begin it anew, unless the owner answered
+  // a question of it: then that answer waits for the phase's own slicer
+  for (const rec of aheadRecords(root)) if (aheadWorking(rec)) dropAhead(root, rec.phase, 'the run was stopped', { keep: rec.asked.length > 0, log: out });
   const claude = ownerClaude(root);
   const list = () => { try { return claude.list(); } catch (e) { return e; } };
   let ok = true;
@@ -1510,6 +1520,8 @@ async function main() {
       else if (damaged) out(w.damaged(damaged));
       else if (!sup) out(`supervisor: not running (never started)${closed ? `\n${closed}` : ''}`);
       else printStatus(sup, running, { ...statusOpts(root, config), attended, closed });
+      const ahead = aheadWords(aheadNow(root), config.lang);
+      if (ahead) out(ahead);
       for (const f of ownerRequests) out(`owner request: ${f}`);
       // the rulings on the read of #43: a refused push stands until it is pushed, its card answered or not
       for (const r of standingRefusals(root)) out(refusalLine(r, config.lang, { lead }));
@@ -1900,6 +1912,13 @@ async function main() {
       if (!root || !/^[1-9]\d*$/.test(k ?? '')) die(INSTALL_HOST_USAGE);
       if (process.env.TURBO_LANE) die("refused: install-host is the supervisor's: a lane never runs it");
       return runInstallHost(root, Number(k));
+    }
+    case 'slice-ahead': {
+      // the supervisor's detached child that writes the next phase's plans (lib/build.mjs runSliceAhead)
+      if (!root) die('no .planning directory found');
+      if (process.env.TURBO_LANE) die("refused: slice-ahead is the supervisor's: a lane never runs it");
+      const { runAheadCommand } = await import('../lib/build.mjs');
+      return runAheadCommand(args, { root, out, err: (l) => process.stderr.write(`${l}\n`) });
     }
     case 'lock':
     case 'unlock': {

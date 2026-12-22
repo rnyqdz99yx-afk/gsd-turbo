@@ -119,6 +119,8 @@ const VIEW_WORDS = {
     slicesRedOff: (n) => `${n} test${n === 1 ? '' : 's'} red on purpose until a later part updates ${n === 1 ? 'it' : 'them'}`,
     // #35: and the owner's command for a limit renewed before that time
     slicesLimit: (at) => `waits for the account's usage limit to reset (about ${at}; renewed sooner: turbo-run limit-reset)`,
+    // prep.slice_ahead: the plans of the next phase written while this one is checked (view.ahead)
+    planAhead: (p, asked) => `Phase ${p}: its work plan is already being made${asked ? ' — it waits for your answer' : ''}`,
     gapRound: (k) => `gap round ${k}`,
     fixRound: (k) => `fix round ${k}`,
     // #01122: a build step's session (buildRows' Now row): its age, never read as the time of the action beside it
@@ -245,6 +247,7 @@ const VIEW_WORDS = {
     slicesRed: 'тесты красные, чиню',
     slicesRedOff: (n) => `красных по плану тестов: ${n} (их обновит одна из следующих частей)`,
     slicesLimit: (at) => `ждёт сброса лимита подписки (около ${at}; если его обновили раньше: turbo-run limit-reset)`,
+    planAhead: (p, asked) => `Фаза ${p}: план работ уже составляется заранее${asked ? ' — ждёт вашего ответа' : ''}`,
     gapRound: (k) => `круг доработки ${k}`,
     fixRound: (k) => `круг исправлений ${k}`,
     sessionRuns: (d) => `сессия идёт ${d}`,
@@ -973,6 +976,8 @@ function runSection(t, view, v, columns) {
     ].filter(Boolean);
     if (under.length) rows.push(box({ flexDirection: 'column', paddingLeft: 2 }, under));
   });
+  // the plans of the next phase, made while this one is checked
+  if (view.ahead?.phase != null) rows.push(text(toned(view.ahead.asked === true ? 'warn' : 'dim', { wrap: 'wrap' }), t.planAhead(cut(view.ahead.phase, 20), view.ahead.asked === true)));
   return box({ flexDirection: 'column' }, rows);
 }
 

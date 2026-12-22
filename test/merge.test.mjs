@@ -17,6 +17,7 @@ import { PHASE_DIR, fakeDigest, fakeGsd } from './helpers/lane-merge.mjs';
 import { quietCommits, restampDigest, verificationFingerprint, mergeFile } from '../lib/merge.mjs';
 import { readJson, writeJsonAtomic } from '../lib/fsx.mjs';
 import { requestFile } from '../lib/push.mjs';
+import { JOURNAL_PLACES } from '../lib/paths.mjs';
 
 const mergeOf = (p) => p.inMain('rev-list', '--merges', '-n', '1', 'HEAD');
 // the supervisor's messages to the lane; the lane's own integrate can leave turbo notes in the same inbox (#50: what
@@ -93,6 +94,43 @@ test('HEAD != base only by other phases\' planning files (prep merges): merged a
   own.writeMain(`${PHASE_DIR}/03-NOTE.md`, '# a note on phase 3\n');
   own.writeMain('.planning/phases/04-next/04-CONTEXT.md', '# Phase 4 context\n');
   own.commitMain('docs(03): a note in the phase\'s own directory');
+  assert.equal((await mergeReady(mergeCtx(own).ctx, laneOf(own))).outcome, 'reintegrate');
+});
+
+// the leading session commits its journal the hour something is decided, also while a phase waits for its merge
+test('HEAD != base only by the journal and its archive: merged at once, no round, and the merge holds main\'s journal as it was; beside a code file, or changed by the lane too, it still reintegrates', async () => {
+  const files = Object.values(JOURNAL_PLACES).flatMap((x) => [x.journal, x.archive]);
+  assert.deepEqual(files, ['.planning/CONTROLLER-JOURNAL.md', '.planning/milestones/controller-journal-archive.md', '.claude/CONTROLLER-JOURNAL.md', '.claude/controller-journal-archive.md']);
+  const p = laneProject({ files: { [files[0]]: '- NOW (t1): one\n' } });
+  finishPhase(p);
+  const rec = reportReady(p) && readLaneStatus(p.root, '3');
+  for (const f of files) p.writeMain(f, `- NOW (t2): the words of main in ${f}\n`);
+  const moved = p.commitMain('docs: the journal');
+  const m = mergeCtx(p);
+  const r = await mergeReady(m.ctx, laneOf(p));
+  assert.equal(r.outcome, 'merged', r.reason);
+  const merge = mergeOf(p);
+  assert.deepEqual([p.inMain('rev-parse', `${merge}^1`), p.inMain('rev-parse', `${merge}^2`)], [moved, rec.head]);
+  for (const f of files) for (const at of [merge, 'HEAD']) assert.equal(p.inMain('show', `${at}:${f}`), `- NOW (t2): the words of main in ${f}`);
+  assert.equal(p.inMain('show', 'HEAD:src/feature.js'), 'export const feature = 1;');
+  assert.equal(supervisorMessages(p).length, 0, 'no reintegrate message');
+  assert.equal(mergeState(p.root, '3').rounds, 0);
+  assert.ok(m.logs.some((l) => / only in the journal \(4 files\): merged without another round$/.test(l)), m.logs.join('\n'));
+
+  const code = laneProject();
+  finishPhase(code);
+  reportReady(code);
+  code.writeMain(files[0], '- NOW (t2): two\n');
+  code.writeMain('src/other.js', 'export const other = 2;\n');
+  code.commitMain('feat: a small fix, with the journal');
+  assert.equal((await mergeReady(mergeCtx(code).ctx, laneOf(code))).outcome, 'reintegrate');
+
+  // the lane changed it too: the merge could conflict
+  const own = laneProject({ files: { [files[2]]: '- NOW (t1): one\n' } });
+  finishPhase(own, { code: { 'src/feature.js': 'export const feature = 1;\n', [files[2]]: '- NOW (lane): mine\n' } });
+  reportReady(own);
+  own.writeMain(files[2], '- NOW (t2): two\n');
+  own.commitMain('docs: the journal');
   assert.equal((await mergeReady(mergeCtx(own).ctx, laneOf(own))).outcome, 'reintegrate');
 });
 

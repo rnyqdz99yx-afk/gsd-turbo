@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -320,4 +321,93 @@ test('v0.12.0: the brief names /turbo-config in one line while the config has no
   // not set up yet: the first run asks, so the page says nothing
   fs.renameSync(cfg, `${cfg}.aside`);
   assert.deepEqual(named(run()), []);
+});
+
+// A home whose turbo is 0.9.0 and whose last look, a moment ago, found 0.10.0. A look that came due all the same would
+// ask a folder that is not there, never the network.
+function updateHome({ installed = '0.9.0', check = { checkedAt: new Date().toISOString(), latest: '0.10.0' } } = {}) {
+  const home = tmpDir('home');
+  const file = path.join(home, 'turbo', 'update-check.json');
+  fs.mkdirSync(path.dirname(file));
+  if (installed) fs.writeFileSync(path.join(home, 'turbo', 'install-manifest.json'), JSON.stringify({ version: installed, files: [] }));
+  if (check) fs.writeFileSync(file, typeof check === 'string' ? check : JSON.stringify(check));
+  // NODE_TEST_CONTEXT: the notice is silent under the test runner; these runs stand in for the owner's session
+  const env = { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', NODE_TEST_CONTEXT: '', TURBO_UPDATE_CHECK: '', CLAUDE_CONFIG_DIR: home, TURBO_UPDATE_REPO: path.join(home, 'no-such-repo') };
+  return { file, env };
+}
+// a project a session start prints the page for: its run directory is not empty
+function ranProject() {
+  const p = buildProject();
+  setManager(gsdCoreDir(p.root), { milestone_version: 'v1.0', phases: [{ number: '5', name: 'Demo Feature', dep_phases: [], deps_display: '', phase_complete: false, disk_status: 'planned', verification_status: 'missing', is_active: true }] });
+  writeLaneStatus(p.root, '5', 'needs-owner', { reason: 'x' });
+  return p;
+}
+const UPDATE = 'turbo 0.10.0 is out (installed: 0.9.0): /turbo-update installs it. This session tells the user so once, in the user\'s language, and updates only when asked.';
+const updateLines = (r) => {
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /# turbo brief: /);
+  return r.stdout.split('\n').filter((l) => /turbo-update|0\.10\.0/.test(l));
+};
+
+test('the brief names a newer turbo once, above the milestone, in the page and at a session start; status keeps its own line', () => {
+  const p = ranProject();
+  const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
+  const { file, env } = updateHome();
+  const known = fs.readFileSync(file, 'utf8');
+  const run = (...args) => spawnSync(process.execPath, [BIN, ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env });
+  for (const args of [['brief'], ['brief', '--session-start']]) {
+    const r = run(...args);
+    assert.deepEqual(updateLines(r), [UPDATE], args.join(' '));
+    assert.ok(r.stdout.indexOf(UPDATE) < r.stdout.indexOf('## Milestone'), 'near the top');
+  }
+  // the page is English whatever the project's language; status says it in that language, never on the page too
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), lang: 'ru' }));
+  assert.deepEqual(updateLines(run('brief', '--session-start')), [UPDATE]);
+  assert.match(run('status').stdout, /^вышел turbo 0\.10\.0 \(у вас 0\.9\.0\): обновить — \/turbo-update$/m);
+  assert.equal(JSON.parse(run('brief', '--json').stdout).update, 'turbo 0.10.0 is out (installed: 0.9.0): /turbo-update installs it');
+  assert.equal(fs.readFileSync(file, 'utf8'), known, 'looked a moment ago: no look');
+});
+
+test('the brief says nothing of an update when none is known, when turbo is up to date, in a lane, switched off, or when a record cannot be read', () => {
+  const p = ranProject();
+  const run = (env, ...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env });
+  const now = new Date().toISOString();
+  // the pair the other cases take one thing away from
+  assert.deepEqual(updateLines(run(updateHome().env)), [UPDATE]);
+  for (const [why, over] of Object.entries({
+    'no look yet': { check: null },
+    'a look that found nothing': { check: { checkedAt: now } },
+    'the newest is installed': { installed: '0.10.0' },
+    'a later one is installed': { installed: '0.11.0' },
+    'a file that is no JSON': { check: '{ "latest": "0.10.0"' },
+    'a file that is no object': { check: '"0.10.0"' },
+    'a latest that is no X.Y.Z': { check: { checkedAt: now, latest: '0.10' } },
+    'an installed version that is no X.Y.Z': { installed: 'unknown' },
+  })) assert.deepEqual(updateLines(run(updateHome(over).env, '--session-start')), [], why);
+  // a look is due in each: none is made
+  for (const off of [{ TURBO_LANE: '1' }, { TURBO_BUILD_LANE: '1' }, { TURBO_UPDATE_CHECK: 'off' }, { NODE_TEST_CONTEXT: 'child-v8' }]) {
+    const { file, env } = updateHome({ check: { checkedAt: '2026-01-01T00:00:00.000Z', latest: '0.10.0' } });
+    const before = fs.readFileSync(file, 'utf8');
+    assert.deepEqual(updateLines(run({ ...env, ...off })), [], JSON.stringify(off));
+    assert.equal(fs.readFileSync(file, 'utf8'), before, JSON.stringify(off));
+  }
+});
+
+test('a session start makes the daily look once, detached: the page is there while the look still waits for its answer', async (t) => {
+  const p = ranProject();
+  const asked = [];
+  const server = net.createServer((s) => { asked.push(s); s.on('error', () => {}); });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => { for (const s of asked) s.destroy(); server.close(); });
+  const { file, env } = updateHome({ check: null });
+  env.TURBO_UPDATE_REPO = `git://127.0.0.1:${server.address().port}/turbo`;
+  // this process answers nobody while spawnSync blocks it: a page that waited for the look would never come
+  const start = () => spawnSync(process.execPath, [BIN, 'brief', '--session-start'], { cwd: p.root, encoding: 'utf8', windowsHide: true, env, timeout: 60000 });
+  assert.deepEqual(updateLines(start()), []);
+  const looked = fs.readFileSync(file, 'utf8');
+  assert.ok(Date.parse(JSON.parse(looked).checkedAt), looked);
+  for (let i = 0; i < 200 && !asked.length; i++) await new Promise((resolve) => { setTimeout(resolve, 100); });
+  assert.equal(asked.length, 1, 'the look asks the repository after the page is out');
+  start();
+  assert.equal(fs.readFileSync(file, 'utf8'), looked, 'the second session of the day makes none');
 });

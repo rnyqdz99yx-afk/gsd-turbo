@@ -1636,7 +1636,8 @@ async function main() {
         }
       }
       // the status lines as status prints them (its own process: it writes to stdout as it goes)
-      const st = spawnSync(process.execPath, [SELF, 'status'], { cwd: root, encoding: 'utf8', windowsHide: true });
+      // a newer turbo is named once, by the page itself (update, below), so this status neither says it nor looks for it
+      const st = spawnSync(process.execPath, [SELF, 'status'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, TURBO_UPDATE_CHECK: 'off' } });
       const lanePhases = [...new Set((sup ? supervisorLanes(sup) : []).filter((l) => l.phase != null).map((l) => String(l.phase)))];
       const lanes = lanePhases.map((phase) => {
         const r = readLaneStatus(root, phase);
@@ -1656,6 +1657,8 @@ async function main() {
         at: new Date().toISOString(),
         turbo: readJson(path.join(path.dirname(SELF), '..', 'package.json'), null)?.version ?? '?',
         gsd: `${version ?? 'not found'}${version ? ` (${cls === 'tested' ? 'tested' : cls === 'newer' ? 'newer than the tested range: turbo-run doctor checks it' : 'outside the tested range'})` : ''}`,
+        // a newer turbo and the daily look for it (lib/update.mjs), in the brief's words (English)
+        update: updateNotice('en', { script: SELF }),
         // v0.12.0: no way of working chosen yet (lib/brief.mjs NO_WAY_LINE); the choice is the owner's: a lane or a build
         // session that asks for the page reads nothing about it
         noWay: chosenWay(config) === null && !process.env.TURBO_LANE && !process.env.TURBO_BUILD_LANE && !isSlot(root) && fs.existsSync(path.join(root, '.planning', 'turbo', 'config.json')),

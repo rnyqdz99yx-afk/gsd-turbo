@@ -260,6 +260,7 @@ It ends at:
 
 - a question card; a stop for the owner (a lane or a merge that waits for somebody, a session that ended its turn without a result or stays silent after turbo woke it);
 - a phase halted, merged into the main branch or done, and the end of its discussion (with the path of its `CONTEXT.md`); a merge with no push to wait for is told together with its end, a minute later at most;
+- a finished phase or prep that cannot be merged, because the main folder has uncommitted changes, a merge in progress or another branch out, with the files' names; and no slot turbo can use while no phase runs, with the reason (each once, after it has stood three minutes);
 - a prep that failed, merged or stopped for the owner;
 - a push refused, diverged or failed for good (one the supervisor tries again by itself is none);
 - the end of the run, a run that halted, was stopped or can start no phase, checks of the supervisor that keep failing, and a supervisor that crashed or is gone (told after half a minute to two minutes, so a restart is no alarm);
@@ -268,7 +269,7 @@ It ends at:
 It does not end at a heartbeat, a finished step, the merge of a slice, red tests or a red CI a lane repairs, a flaky test, or a wait for the usage limit.
 
 - **Nothing missed, nothing told twice.** What was told, and how far the supervisor log was read, is kept in `.planning/turbo/run/wait.json`: the next wait tells what happened since the last one. The first wait of a project tells what stands open now, not what happened before it. A wait whose session is no longer open (when `claude agents` had listed it at the start) marks nothing as told, and neither does one whose reader is gone.
-- **One per project.** A newer wait takes over; the older one ends by itself, saying so. Nothing is killed.
+- **One per project.** A newer wait takes over; the older one ends by itself and says that another session or a newer wait watches now: it is not started again there, or two sessions would end each other's for good. Nothing is killed.
 - **With no run on** it says so and goes on with the look alone; a run that starts meanwhile is watched.
 - `--once` makes one look now, prints what is new with the look, marks it as told and ends; a wait that runs goes on.
 - Exit 0 for every end above; 1 when it is refused (no `.planning/`, turbo not set up here, an unknown flag, or a lane or build role calls it: the wait is not theirs) and when turbo's records could not be read for five minutes.
@@ -285,11 +286,13 @@ The resume point of the session that leads a project: a markdown file with stand
 - `journal rotate [--dry-run]`: every entry but the top two moves word for word into `controller-journal-archive.md`, newest first. Exit 3 when the journal is still over its 48000 bytes: shorten the NOW entry.
 - `journal rule <text>`: one more standing rule with today's date, `- [ ] (2026-01-05) …`, at most 2000 bytes. A rule that no longer holds is marked `- [x] SUPERSEDED <date>` by hand.
 
-Each takes `--project <dir>` (default: the current folder; in a lane's slot, its main checkout). Exit 0, 1 when it is refused (nothing written), 2 for a wrong call. A turbo worker (a lane or a build role) may read; every writing form refuses it.
+Each takes `--project <dir>` (default: the current folder; in a lane's slot, its main checkout). Exit 0, 1 when it is refused (nothing written), 2 for a wrong call. A turbo worker (a lane or a build role) may read; every writing form refuses it. Two writes at the same moment go one after the other (a lock file in turbo's own directory), and a line nobody changed keeps its line end.
 
 **Where it lies.** The first journal that exists: `.planning/CONTROLLER-JOURNAL.md` at the top of the repository, `.claude/CONTROLLER-JOURNAL.md`, or `journals/<path of the repository>/CONTROLLER-JOURNAL.md` in your Claude Code config directory. A new one goes to `.planning/` when there is one, else to `.claude/`, and is yours to commit: turbo merges no phase while the main checkout has uncommitted changes. A commit of the journal or its archive costs a phase that waits for its merge no new round.
 
 **A public repository never gets it.** The journal may hold your words. With a remote that is public, or one whose visibility cannot be read (`gh repo view`: no GitHub CLI, no login, no network, another server), a new journal and its archive go to the config directory, outside the repository. A journal that already lies in a repository that is public now is not written any more: the refusal names where to move it. Offline, a journal the repository already holds is still written, so a pause without a network works: a local write publishes nothing. The warning it prints then means: look who can read the repository before you push.
+
+**One that is made public later.** A push of the supervisor whose commits hold the journal or its archive asks GitHub who can read the repository it goes to, and only then. A public one: the push is refused the way a file named like a secret refuses it ([Push and CI](#push-and-ci-optional)), on the card too. Moving the journal out is not enough, because the commits keep it: make the repository private, or decide to publish it, then push by hand (or `turbo-run push-allow` at a terminal). When GitHub does not say, the push goes on and the supervisor log names it. A push you or your session makes by hand is not checked.
 
 ### The nightly GSD check
 

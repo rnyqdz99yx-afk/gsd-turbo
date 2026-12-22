@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { briefText, capPage, nextSteps, spans } from '../lib/brief.mjs';
+import { NO_WAY_LINE, briefText, capPage, nextSteps, spans } from '../lib/brief.mjs';
 import { buildProject } from './helpers/build-fake.mjs';
 import { setManager } from './helpers/fake-gsd.mjs';
+import { fakeSlot } from './helpers/slots.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { appendInbox } from '../lib/inbox.mjs';
 import { writeLaneStatus } from '../lib/run-status.mjs';
@@ -276,4 +277,47 @@ test('turbo-run brief prints the page of a project from its own records, and --j
   assert.match(r.stdout, /## Next\n\n- nothing runs: \/turbo-autonomous starts the next phase \(5 Demo Feature\)\n$/, 'a lane record without a lane is not a lane');
   const j = JSON.parse(run('--json').stdout);
   assert.deepEqual([j.milestone, j.phases.length, j.notes.length, j.supervisor.running], ['v1.0', 2, 1, false]);
+});
+
+test('v0.12.0: the brief names /turbo-config in one line while the config has no way of working, and not once it has one', () => {
+  const p = buildProject();
+  const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
+  const env = { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home') };
+  const runIn = (cwd, ...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd, encoding: 'utf8', windowsHide: true, env });
+  const run = (...args) => runIn(p.root, ...args);
+  const named = (r) => {
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /# turbo brief: /);
+    return r.stdout.split('\n').filter((l) => l.includes('/turbo-config'));
+  };
+  const before = fs.readFileSync(cfg, 'utf8');
+  assert.equal(JSON.parse(before).way, undefined);
+  assert.deepEqual(named(run()), [NO_WAY_LINE]);
+  // a lane or a build session that prints the page by hand: the choice is the owner's
+  for (const k of ['TURBO_LANE', 'TURBO_BUILD_LANE']) {
+    env[k] = '1';
+    assert.deepEqual(named(run()), [], k);
+    env[k] = '';
+  }
+  // a lane's slot, the environment saying nothing: its config is a copy of the project's
+  const { slot } = fakeSlot();
+  fs.mkdirSync(path.join(slot, '.planning', 'turbo'));
+  fs.writeFileSync(path.join(slot, '.planning', 'turbo', 'config.json'), before);
+  assert.deepEqual(named(runIn(slot)), []);
+  // the session start's page is built from the same brief; it needs a run directory that is not empty
+  fs.mkdirSync(path.join(p.root, '.planning', 'turbo', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(p.root, '.planning', 'turbo', 'run', 'x.json'), '{}');
+  assert.deepEqual(named(run('--session-start')), [NO_WAY_LINE]);
+  assert.equal(fs.readFileSync(cfg, 'utf8'), before, 'the brief changes no setting');
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(before), way: 'standard' }));
+  assert.deepEqual(named(run()), []);
+  assert.deepEqual(named(run('--session-start')), []);
+  // kept settings are a choice; a value that is no known way is none
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(before), way: 'custom' }));
+  assert.deepEqual(named(run()), []);
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(before), way: { a: 1 } }));
+  assert.deepEqual(named(run()), [NO_WAY_LINE]);
+  // not set up yet: the first run asks, so the page says nothing
+  fs.renameSync(cfg, `${cfg}.aside`);
+  assert.deepEqual(named(run()), []);
 });

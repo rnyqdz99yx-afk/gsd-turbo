@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpDir } from './helpers/tmp.mjs';
-import { SESSION_NOTE, install, modNote, modWanted, uninstall } from '../install.mjs';
+import { SESSION_NOTE, WAYS_NOTE, install, modNote, modWanted, uninstall } from '../install.mjs';
 
 const MOD_FILES = ['skills/turbo-view/.claude-plugin/plugin.json', 'skills/turbo-view/hooks/hooks.json', 'skills/turbo-view/hooks/register.mjs', 'skills/turbo-view/hooks/view-model.mjs'];
 const modFiles = (m) => m.files.filter((f) => f.startsWith('skills/turbo-view/')).sort();
@@ -43,11 +43,12 @@ test('installed from a shell where claude cannot be run, the mod goes in, and th
   const home = tmpDir('home');
   const r = spawnSync(process.execPath, [path.resolve('install.mjs')], { env: { ...env, CLAUDE_CONFIG_DIR: home }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(r.stdout.trim().split(/\r?\n/).slice(1), [modNote(null), SESSION_NOTE]);
+  assert.deepEqual(r.stdout.trim().split(/\r?\n/).slice(1), [modNote(null), SESSION_NOTE, WAYS_NOTE]);
+  assert.ok(WAYS_NOTE.includes('/turbo-config'));
   for (const f of MOD_FILES) assert.ok(fs.existsSync(path.join(home, f)), f);
   const dry = spawnSync(process.execPath, [path.resolve('install.mjs'), '--dry-run'], { env: { ...env, CLAUDE_CONFIG_DIR: tmpDir('home') }, encoding: 'utf8' });
   assert.equal(dry.status, 0, dry.stderr);
-  assert.ok(!dry.stdout.includes(SESSION_NOTE), dry.stdout);
+  assert.ok(!dry.stdout.includes(SESSION_NOTE) && !dry.stdout.includes(WAYS_NOTE), dry.stdout);
 });
 
 // A repository whose mod/ holds the runtime files plus what must never be installed.

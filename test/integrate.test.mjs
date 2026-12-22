@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PHASE_DIR, finishPhase, laneProject } from './helpers/lane-merge.mjs';
-import { IntegrateRefused, SHARED_PLANNING, droppedLine, holdFile, hunkEntries, integrateFile, integrateMain, missingHunks, phaseRequirementIds, readyRecord, requirementsLost, roadmapLost } from '../lib/integrate.mjs';
+import { IntegrateRefused, SHARED_PLANNING, codeAhead, droppedLine, holdFile, hunkEntries, integrateFile, integrateMain, missingHunks, phaseRequirementIds, readyRecord, requirementsLost, roadmapLost } from '../lib/integrate.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { readJson } from '../lib/fsx.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
@@ -25,6 +25,28 @@ test('main has not moved: nothing to merge, but STATE.md, ROADMAP.md and REQUIRE
   assert.ok(fs.existsSync(path.join(p.root, '.planning', 'turbo', 'run', 'p3-integrate.json')), 'the record lives in the control root');
   // run again: already up to date, nothing new
   assert.equal(integrateMain(p.slot, '3', { git: p.git }).state, 'up-to-date');
+});
+
+test('codeAhead: the main branch\'s tip while it has code the lane lacks; planning files, a change taken back and a main already taken in are none; outside a slot null', () => {
+  const p = laneProject();
+  finishPhase(p);
+  const ahead = () => codeAhead(p.slot, '3', { git: p.git });
+  assert.equal(ahead(), null, 'the lane\'s own code counts for nothing');
+  p.writeMain('.planning/notes.md', 'a note\n');
+  p.commitMain('docs: a note');
+  assert.equal(ahead(), null, 'planning files alone');
+  p.writeMain('src/other.js', 'export const other = 2;\n');
+  const tip = p.commitMain('feat: phase 2');
+  assert.equal(ahead(), tip);
+  assert.equal(p.inSlot('status', '--porcelain', '--untracked-files=no'), '', 'a look changes nothing in the slot');
+  integrateMain(p.slot, '3', { git: p.git });
+  assert.equal(ahead(), null, 'taken in');
+  p.writeMain('src/other.js', 'export const other = 3;\n');
+  p.commitMain('feat: three');
+  p.inMain('revert', '--no-edit', 'HEAD');
+  assert.equal(ahead(), null, 'a change taken back');
+  assert.equal(codeAhead(p.root, '3', { git: p.git }), null, 'no slot');
+  assert.throws(() => codeAhead(p.slot, '4', { git: p.git }), IntegrateRefused);
 });
 
 test('main moved: merged into the phase branch; a STATE.md both sides changed takes main\'s version without a conflict', () => {

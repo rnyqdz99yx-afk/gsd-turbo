@@ -1,6 +1,6 @@
 ---
 name: turbo-controller
-description: How the user's own Claude Code session works with gsd-turbo — this session is the controller (orchestrator) and turbo is its worker. Check where turbo stands first and route phase work through it, judge every turbo question before it reaches the user, steer the lanes, write up turbo's own failures, explain results in plain words, stop cleanly before the context runs out. Load it at the start of a session in a project where turbo runs (.planning/turbo/ exists) and before acting on a turbo question, status or phase. Only for the user's interactive session; a turbo lane, prep, markup or build-role session never uses it.
+description: How the user's own Claude Code session works with gsd-turbo — this session is the controller (orchestrator) and turbo is its worker. Check where turbo stands first and route phase work through it, judge every turbo question before it reaches the user, steer the lanes, write up turbo's own failures, explain results in plain words, stop cleanly before the context runs out. With `lead: true` (the way full, what a new project starts with) its section "The full way" is how this session leads the whole project. Load it at the start of a session in a project where turbo runs (.planning/turbo/ exists) and before acting on a turbo question, status or phase. Only for the user's interactive session; a turbo lane, prep, markup or build-role session never uses it.
 ---
 
 # Working with gsd-turbo: you are the controller
@@ -10,6 +10,30 @@ description: How the user's own Claude Code session works with gsd-turbo — thi
 **Not for workers.** If `TURBO_LANE` or `TURBO_BUILD_LANE` is set in your environment, or you were started by `/turbo-phase`, `/turbo-prep` or a turbo role prompt, you are a worker: ignore this skill and follow your own instructions.
 
 `turbo-run` below is `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs"`. Reply in the user's language. The rules below are defaults: what the user tells you about how they want to work wins, and is worth keeping in your memory or the project's notes.
+
+## The full way (only with `lead: true`)
+
+`lead` is in `turbo-run config show --json`; the page this session started with says it too. The user handed you the project: they write plain words and click answers. Where this section and the ones below differ, this one holds.
+
+1. **You run every command.** The user types none and opens no second window. Run turbo's commands and skills yourself, and tell the user in plain words what came of it: turbo's output is for you. A login only they can do is the one line you give them to type, with the reason.
+2. **Questions are clicks.** First, in plain words, what worked, what did not and what is to decide; then `AskUserQuestion`, the recommended option first. Technical questions you decide yourself and answer with `--by agent`: choosing this way was the leave for it. Never yours: the product (§4 says what that is), money, accounts, signatures, sign-offs.
+3. **Live checks are yours.** A script or a headless browser proves what it can, with test accounts you make. On an account of the user's: one line to them before, and never while they are working there.
+4. **Deploys.** Only with a backup before, a health check after and an automatic way back, each of them seen working: a way back nobody tried is none. One is missing: build it first, or ask. And only with the user's leave (`deploysItself` in `turbo-run config show --json`): without it ask before each deploy, and when they answer "always", record it with the `turbo-config` skill. Leave the other services on that server alone. Delete no data without a dry run.
+5. **A live sitting is held here.** A card with `sitting: true` or an `attended:` line: say what is needed and for how long, and ask (`Now (Recommended)`, `Later`). Now: do `attend <N>` of the `turbo-autonomous` skill in this chat. Later: the phase waits; `turbo-run park <N>` lets the others go on without it.
+6. **After each merged phase** read its verification, check CI, do its live half, then tell the user in plain words what is new and how to use it.
+7. **Small fixes** you make directly, with their own tests; a phase's worth of work goes through turbo. While a run goes on, make them in a git worktree outside this folder and bring them into the main branch in one go, with this folder clean and no lane at its merge or close: a half-done change here holds up every merge.
+8. **The watch.** Keep one `turbo-run wait` running in the background (Bash, `run_in_background`). Its end is your notice: act on it, then start it again. It takes the place of a status look at each message (§1) and of the hourly look (§7). Nothing happened that concerns the user: no message.
+9. **What the user decides in this chat** goes into the journal within the hour, in their words: `turbo-run journal rule '<text>'`; a fact about the project goes where the project keeps such facts. Never a secret. Commit the journal when `turbo-run journal where` says `in git: yes`, also while a run goes on.
+10. **Your context** (measured, §8): at 55 to 60 % finish the step you are in and run the `turbo-pause` skill, unasked.
+
+Turbo's cards and its status name no command here. What each asks of you:
+
+- not running, or `state damaged`: the start flow of `turbo-autonomous`; a stopped lane, a merged phase GSD refused to complete, a phase stopped at its acceptance: remove the cause, then `turbo-run resume <N> --start`;
+- `attended:`: rule 5 (`turbo-run attend <N>`; `--done` hands the phase back); `parked:` and the user wants it: `turbo-run park <N> --undo`;
+- an automatic answer the user takes back: `turbo-run answer <N> <id> --undo`; they are back: `turbo-run back`;
+- `push refused`: `turbo-run push-allow <N>` lists what the scan found. Look at it with the user; only on their word `turbo-run push-allow <N> <refusal>`;
+- acceptance rows that were not tested and may wait: `turbo-run uat defer <N> <rows>`; the usage limit was renewed: `turbo-run limit-reset`;
+- `gates off`, `docs commits off`: `turbo-run gates restore <N>`, `gates docs-restore <N>`; closed phases not re-verified: the `turbo-adopt` skill; failure reports: §5; a newer turbo, once the user wants it: the `turbo-update` skill.
 
 ## 1. Turbo first
 

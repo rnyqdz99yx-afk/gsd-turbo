@@ -387,7 +387,51 @@ export const TEXT = {
   },
 };
 
-const textOf = (view) => TEXT[view?.ui?.lang === 'ru' ? 'ru' : 'en'];
+// v0.12.3: the words where Claude leads the project (ui.lead: the config key lead), laid over the ones above: no command to
+// type, no window to open. LEAD_WORDS is lib/view.mjs's; LEAD_OWN the mod's own.
+const LEAD_WORDS = {
+  en: {
+    verdict: { damaged: "supervisor state damaged (likely a machine crash) — Claude rebuilds it in the project's chat", fullMode: "waits: its final checks need full mode — Claude deals with it in the project's chat" },
+    slicesLimit: (at) => `waits for the account's usage limit to reset (about ${at}; renewed sooner: tell Claude in the project's chat)`,
+    awayOn: "Away mode — turbo takes the safe questions itself; when you are back, write in the project's chat",
+    undoHow: "say so in the project's chat with Claude",
+    sittingAsks: (n) => `${n} ${n === 1 ? 'question' : 'questions'} of the phase in its sitting · it goes on in the project's chat with Claude`,
+    need: {
+      failed: "The phase stopped by a failure — Claude deals with it in the project's chat", fullMode: "The final checks need full mode — Claude deals with it in the project's chat",
+      halted: "A lane stopped — Claude starts it again from the project's chat", stalled: () => "The phase stays silent after turbo woke it — Claude looks into it in the project's chat",
+    },
+  },
+  ru: {
+    verdict: { damaged: 'состояние супервизора повреждено (вероятно, сбой машины) — Claude восстановит его в чате проекта', fullMode: 'ждёт: для финальных проверок нужен полный режим — этим займётся Claude в чате проекта' },
+    slicesLimit: (at) => `ждёт сброса лимита подписки (около ${at}; если его обновили раньше, скажите Claude в чате проекта)`,
+    awayOn: 'Режим «ушёл» — безопасные вопросы turbo решает сам; когда вернётесь, напишите в чат проекта',
+    undoHow: 'скажите об этом в чате проекта с Claude',
+    sittingAsks: (n) => `${n} ${ruPlural(n, 'вопрос', 'вопроса', 'вопросов')} фазы — в её сеансе · он продолжается в чате проекта с Claude`,
+    need: {
+      failed: 'Фаза остановилась из-за сбоя — этим займётся Claude в чате проекта', fullMode: 'Финальным проверкам нужен полный режим — этим займётся Claude в чате проекта',
+      halted: 'Полоса остановилась — Claude запустит её снова из чата проекта', stalled: () => 'Фаза молчит и после пробуждений — Claude разберётся в чате проекта',
+    },
+  },
+};
+const LEAD_OWN = {
+  en: {
+    refusal: { sitting: () => "this step needs you for a few minutes: write in the project's chat with Claude when you are ready, and it does the step there with you" },
+    usage: 'Answer not sent: turbo did not take it (code 2)',
+    exited: (code) => `Answer not sent: turbo stopped with code ${code}`,
+    paneHint: 'the pane opens with your next message, or in a wider window',
+  },
+  ru: {
+    refusal: { sitting: () => 'этому шагу нужны вы на несколько минут: напишите в чат проекта с Claude, когда будете готовы, и он проведёт шаг там вместе с вами' },
+    usage: 'Ответ не отправлен: turbo его не принял (код 2)',
+    exited: (code) => `Ответ не отправлен: turbo остановился с кодом ${code}`,
+    paneHint: 'панель откроется с вашим следующим сообщением или в более широком окне',
+  },
+};
+const isGroup = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const overlay = (base, over) => Object.fromEntries(Object.entries({ ...base, ...over }).map(([k, v]) => [k, isGroup(v) && isGroup(base[k]) ? { ...base[k], ...v } : v]));
+export const LEAD_TEXT = { en: overlay(TEXT.en, { ...LEAD_WORDS.en, ...LEAD_OWN.en }), ru: overlay(TEXT.ru, { ...LEAD_WORDS.ru, ...LEAD_OWN.ru }) };
+const textFor = (lang, lead = false) => (lead ? LEAD_TEXT : TEXT)[lang === 'ru' ? 'ru' : 'en'];
+const textOf = (view) => textFor(view?.ui?.lang, view?.ui?.lead === true);
 // The words of the view's language (en before the first read), for the toasts the mod raises itself.
 export const wordsFor = textOf;
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -766,9 +810,9 @@ function lastSign(lane) {
 // Stage 6 B4 (spec §6.7): the rows under a build phase's lane line: its slices counted, then each slice at work, waiting
 // for the owner, failed or blocked, with its last action and time (lane.build, lib/view.mjs buildOf). [] without one.
 const SLICE_ROWS = new Set(['dispatched', 'running', 'owner', 'failed', 'blocked']);
-export function buildRows(build, lang) {
+export function buildRows(build, lang, { lead = false } = {}) {
   if (!build || typeof build !== 'object' || Array.isArray(build)) return [];
-  const t = TEXT[lang === 'ru' ? 'ru' : 'en'];
+  const t = textFor(lang, lead);
   const slices = list(build.slices);
   // #34 (v0.11.9): a slice built and waiting for its merge (buildOf) is counted apart: «N building» are sessions at work
   const built = slices.filter((s) => s?.built === true).length;
@@ -832,9 +876,9 @@ function partsBar(merged, total) {
 }
 const buildRounds = (t, build) => [Number.isInteger(build?.round) && build.round > 0 ? t.gapRound(build.round) : null, Number.isInteger(build?.fixRound) && build.fixRound > 0 ? t.fixRound(build.fixRound) : null].filter(Boolean);
 const buildLook = (lane) => isBuild(lane) && !lane.build.over;
-export function buildBlock(build, lang, { columns = null } = {}) {
+export function buildBlock(build, lang, { columns = null, lead = false } = {}) {
   if (!build || typeof build !== 'object' || Array.isArray(build) || build.over) return null;
-  const t = TEXT[lang === 'ru' ? 'ru' : 'en'];
+  const t = textFor(lang, lead);
   const slices = list(build.slices);
   const count = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
   const built = slices.filter((s) => s?.built === true).length;
@@ -916,7 +960,7 @@ function runSection(t, view, v, columns) {
     const fixing = selfFixing(view, lane);
     const red = lane.push?.ci === 'red' && (!fixing || isBuild(lane)) && !(full && (v.kind === 'ciRed' || v.kind === 'ciFixing'));
     // of two or more phase lanes: the parts bar while the parts are at work, never once it is dim (past its build step)
-    const parts = look ? buildBlock(lane.build, view.ui?.lang, { columns }).filter((r) => full || r.tone !== 'dim') : [];
+    const parts = look ? buildBlock(lane.build, view.ui?.lang, { columns, lead: view.ui?.lead === true }).filter((r) => full || r.tone !== 'dim') : [];
     const under = [
       nowRow(t, view, lane),
       // a long command in flight takes the place of the last activity, calm: the lane is busy, not silent
@@ -925,7 +969,7 @@ function runSection(t, view, v, columns) {
       why ? text(toned(STOPPED.has(lane.status) ? 'bad' : 'dim', { wrap: 'wrap' }), `${t.reason}: ${cut(why, 200)}`) : null,
       ...working.map((a) => agentRow(t, a, view.at, live, columns)),
       finished ? text(TONES.dim, t.helpersDone(finished, working.length > 0)) : null,
-      ...(look ? parts.map((r) => text(toned(r.tone, { wrap: 'wrap' }), r.label ? text({ bold: true }, r.label) : null, r.body)) : buildRows(lane.build, view.ui?.lang).map((r) => text({ wrap: 'wrap' }, r))),
+      ...(look ? parts.map((r) => text(toned(r.tone, { wrap: 'wrap' }), r.label ? text({ bold: true }, r.label) : null, r.body)) : buildRows(lane.build, view.ui?.lang, { lead: view.ui?.lead === true }).map((r) => text({ wrap: 'wrap' }, r))),
     ].filter(Boolean);
     if (under.length) rows.push(box({ flexDirection: 'column', paddingLeft: 2 }, under));
   });
@@ -1221,7 +1265,7 @@ function awaySection(t, view) {
     auto.length ? text(toned('warn', { bold: true }), t.autoHead(auto.length)) : null,
     auto.length ? box({ flexDirection: 'column', paddingLeft: 2 }, auto.flatMap((a) => [
       text({ wrap: 'wrap' }, `${cut(a?.question ?? '', QUESTION_MAX)} → ${cut(a?.option ?? '', LABEL_MAX)}`),
-      text(TONES.dim, `  ${t.undo}: ${cut(a?.undo ?? '', 200)}`),
+      text(TONES.dim, `  ${t.undo}: ${cut(t.undoHow ?? a?.undo ?? '', 200)}`),
     ])) : null);
 }
 
@@ -1389,8 +1433,7 @@ function refusalWords(t, why) {
   if (/^no question /.test(why)) return t.refusal.gone;
   if (/has no option/.test(why)) return t.refusal.noOption;
   if (/takes one of its options only/.test(why)) return t.refusal.optionsOnly;
-  const sitting = /is a live sitting\b.*\battend (\S+) in a new\b/.exec(why);
-  if (sitting) return t.refusal.sitting(sitting[1]);
+  if (/is a live sitting\b/.test(why)) return t.refusal.sitting(/\battend (\S+) in a new\b/.exec(why)?.[1] ?? '');
   if (/lane never answers/.test(why)) return t.refusal.lane;
   return why;
 }
@@ -1468,12 +1511,13 @@ export const viewArgv = ({ node, turboRun, root }) => [node, turboRun, 'view', '
 // v0.10.0: the brief a session start hands to the model (turbo-run brief --session-start prints it, or nothing in
 // turbo's own sessions, where turbo does not run, when it is turned off and on any failure)
 export const briefArgv = ({ node, turboRun, root }) => [node, turboRun, 'brief', '--session-start', '--project', root];
-// The classic SessionStart result with the page added after what other hooks gave; nothing printed: as it was.
+// The classic SessionStart result with the page added after what other hooks gave; nothing printed: as it was. A form feed
+// parts it into strings of their own (lib/brief.mjs PAGE_BREAK): Claude Code keeps 10,000 characters of each.
 export function withBrief(result, out) {
-  const page = typeof out === 'string' ? out.trim() : '';
-  if (!page) return result;
+  const pages = (typeof out === 'string' ? out : '').split('\f').map((p) => p.trim()).filter(Boolean);
+  if (!pages.length) return result;
   const r = result && typeof result === 'object' ? result : {};
-  return { ...r, additionalContext: [...(Array.isArray(r.additionalContext) ? r.additionalContext : []), page] };
+  return { ...r, additionalContext: [...(Array.isArray(r.additionalContext) ? r.additionalContext : []), ...pages] };
 }
 
 // The directory turbo-run runs in: its install directory (<dir>/bin/turbo-run.mjs → <dir>), never the project, where

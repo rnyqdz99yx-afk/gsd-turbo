@@ -547,6 +547,24 @@ test('an attended phase\'s progress is its sitting\'s, read from the owner\'s se
   }
 });
 
+test('v0.12.3: a slot\'s sitting that the leading session conducts from the project folder shows as its own, its helpers too, and names no command', () => {
+  const { root, home, dir, env } = laneProject();
+  const slot = tmpDir('slot');
+  const lane = { key: '32', job: 'phase', phase: '32', slot: 1, slotPath: slot, sessionId: SESSION.slice(0, 8), launchedAt: at('09:48'), mode: 'full', restarts: 0 };
+  const sup = { pid: 4242, updatedAt: at('10:59'), finished: false, halted: false, lanesMode: 'slots', lanes: { 32: lane } };
+  projectDirFor(home, slot);
+  writeAttend(root, '32', { sessionId: SESSION.slice(0, 8), owner: OWNER, now: new Date(at('10:30')) });
+  setMtime(writeSession(dir, OWNER, [entry.user('go on', at('10:20')), entry.assistant({ ts: at('10:58'), tool: { name: 'Bash', input: { command: 'node scripts/live-check.mjs' } } })]), new Date(at('10:58')));
+  setMtime(writeAgent(dir, OWNER, 'a4000000000000001', agentEntries('a4000000000000001', '10:50', '10:59'), { agentType: 'gsd-executor', description: 'Execute plan 13 of phase 32', spawnDepth: 1 }), new Date(at('10:59')));
+  writeJsonAtomic(path.join(runDirOf(root), 'p32-questions.json'), [{ id: '32-13-t2', phase: '32', plan: '32-13', task: '2', question: 'Live check: go?', options: [], state: 'open' }]);
+  const v = buildView({ root, sup, running: true, config: { ...DEFAULTS, lead: true }, env, now: NOW, commits: COMMITS });
+  assert.deepEqual(v.lanes[0].sitting, { sessionId: OWNER, action: { tool: 'Bash', detail: 'node scripts/live-check.mjs' }, questions: 1 });
+  assert.deepEqual(v.lanes[0].agents.map((a) => [a.agentId, a.plan, a.state]), [['a4000000000000001', '32-13', 'running']]);
+  const text = formatView(v);
+  assert.match(text, /1 question of the phase in its sitting · it goes on in the project's chat with Claude/);
+  assert.doesNotMatch(text, /\/turbo-|turbo-run/);
+});
+
 test('a warm view of an attended phase whose owner\'s session is long (12 MB, 100 older helpers) stays within the view\'s budget', () => {
   const { root, dir, sup, env } = laneProject();
   writeAttend(root, '32', { sessionId: SESSION.slice(0, 8), owner: OWNER, now: new Date(at('10:30')) });

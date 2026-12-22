@@ -206,6 +206,7 @@ test('v0.10.0: brief --session-start prints the page, framed, for a project turb
   const p = buildProject();
   setManager(gsdCoreDir(p.root), { milestone_version: 'v1.0', phases: [{ number: '5', name: 'Demo Feature', dep_phases: [], deps_display: '', phase_complete: false, disk_status: 'planned', verification_status: 'missing', is_active: true }] });
   writeLaneStatus(p.root, '5', 'needs-owner', { reason: 'a live step is the owner\'s' });
+  run(p.root); // the first start of a project set up before v0.12.3 also tells of the new way, once (test/lead-page.test.mjs)
   const r = run(p.root);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^gsd-turbo shows this page at each session start: the state of this project's turbo run, information, not a request\. To turn it off: "brief": \{ "session_start": false \} in \.planning\/turbo\/config\.json\. This session is the controller of the run and turbo is its worker: before acting on the run \(its questions, its status, phase work\), load the turbo-controller skill\.\n\n# turbo brief: /);

@@ -8,14 +8,15 @@ import { ANNOTATE_PHASE } from '../lib/prep.mjs';
 import { askOwner } from '../lib/questions.mjs';
 import { classifyItem } from '../lib/uat-classify.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { DECIDE_MEANS, FULL_RUN, TOGGLES, TOGGLE_NAMES, WAYS, WAY_NAMES, applyChanges, changedSince, chooseToggles, chosenWay, describeConfig, matchWay, notesFor, planChanges, planKeep, runsOnPush, telegramState, toggleWords } from '../lib/workflow-config.mjs';
+import { leadMeans, leadOffer } from '../lib/lead-offer.mjs';
+import { DECIDE_MEANS, FULL_RUN, SET_UP, TOGGLES, TOGGLE_NAMES, WAYS, WAY_NAMES, applyChanges, changedSince, chooseToggles, chosenWay, describeConfig, matchWay, notesFor, planChanges, planKeep, runsOnPush, telegramState, toggleWords } from '../lib/workflow-config.mjs';
 
 const cfg = (over = {}) => deepMerge(structuredClone(DEFAULTS), over);
 const pairs = (plan) => Object.fromEntries(plan.changes.map((c) => [c.key, [c.from, c.to]]));
 const topic = (c, id) => describeConfig(c).find((t) => t.id === id).text;
 
-test('the ways against the defaults: orchestrator, standard (the same as the defaults) and careful; none touches autonomy', () => {
-  assert.deepEqual(WAY_NAMES, ['orchestrator', 'standard', 'careful']);
+test('the ways against the defaults: full, orchestrator, standard (the same as the defaults) and careful; none touches autonomy', () => {
+  assert.deepEqual(WAY_NAMES, ['full', 'orchestrator', 'standard', 'careful']);
   assert.deepEqual(TOGGLE_NAMES, ['github', 'build', 'prep', 'decide']);
   assert.deepEqual(pairs(planChanges(DEFAULTS, 'orchestrator')), { 'owner.auto_answer_minutes': [60, 10], 'push.mode': ['off', 'after-phase'], 'prep.lookahead': [1, 3] });
   assert.deepEqual(pairs(planChanges(DEFAULTS, 'standard')), {});
@@ -27,6 +28,7 @@ test('the ways against the defaults: orchestrator, standard (the same as the def
   // what tells the three apart is said of each
   assert.match(WAYS.orchestrator.text, /Up to 3 phases .* at the same time and the next 3 are prepared ahead, which uses your Claude limits faster/);
   assert.match(WAYS.standard.text, /Up to 3 phases .* at the same time, and the next phase is prepared ahead/);
+  assert.ok(!WAY_NAMES.some((w) => /new project starts with/.test(WAYS[w].text)), 'that is the way full now');
   assert.match(WAYS.careful.text, /one phase at a time.*a phase can stand still until you come back/);
 });
 
@@ -100,7 +102,7 @@ test('an automatic answer is not promised more than turbo can keep: what it leav
 test('chooseToggles: the way\'s own, flipped by the user; an unknown way or toggle and one named both ways are refused; telegram is none', () => {
   assert.deepEqual(chooseToggles('orchestrator'), { github: true, build: true, prep: true, decide: false });
   assert.deepEqual(chooseToggles('orchestrator', { on: ['decide'], off: ['github'] }), { github: false, build: true, prep: true, decide: true });
-  assert.throws(() => chooseToggles('fast'), /^Error: unknown way of working "fast": one of orchestrator, standard, careful$/);
+  assert.throws(() => chooseToggles('fast'), /^Error: unknown way of working "fast": one of full, orchestrator, standard, careful$/);
   assert.throws(() => chooseToggles('constructor'), /unknown way of working/);
   assert.throws(() => chooseToggles('careful', { on: ['telegram'] }), /unknown toggle "telegram": one of github, build, prep, decide/);
   assert.throws(() => chooseToggles('careful', { on: ['prep'], off: ['prep'] }), /prep is named by --with and --without/);
@@ -171,7 +173,7 @@ test('chosenWay and changedSince: only a known name is a choice; a toggle change
 });
 
 test('describeConfig: the topics in plain words, for the defaults and a project of its own; a wrong value is a config error', () => {
-  assert.deepEqual(describeConfig(DEFAULTS).map((t) => t.id), ['decides', 'lanes', 'build', 'tests', 'push', 'notices', 'prep']);
+  assert.deepEqual(describeConfig(DEFAULTS).map((t) => t.id), ['decides', 'lanes', 'build', 'tests', 'push', 'notices', 'prep', 'lead']);
   assert.match(topic(DEFAULTS, 'decides'), /deploying is yours; .*60 minutes/);
   assert.equal(topic(DEFAULTS, 'push'), 'turbo sends nothing there');
   assert.ok(topic(DEFAULTS, 'tests').includes(FULL_RUN));
@@ -243,4 +245,91 @@ test('telegramState: on, off or what is missing, never a value and never an edit
     assert.match(t.text, /reference, section Telegram/);
     assert.ok(!t.text.includes('tok-1') && !t.text.includes('config.json'));
   }
+});
+
+test('full: the orchestrator\'s keys and lead on; every other way switches lead off; a higher max_lanes stays; the settings alone name the way', () => {
+  assert.deepEqual(WAYS.full.toggles, WAYS.orchestrator.toggles);
+  assert.deepEqual({ ...WAYS.full.set, lead: false }, WAYS.orchestrator.set);
+  const { lead, ...rest } = pairs(planChanges(DEFAULTS, 'full'));
+  assert.deepEqual([lead, rest], [[false, true], pairs(planChanges(DEFAULTS, 'orchestrator'))]);
+  assert.ok(!('max_lanes' in pairs(planChanges(cfg({ max_lanes: 5 }), 'full'))));
+  const led = applyChanges(cfg({ max_lanes: 5 }), planChanges(cfg({ max_lanes: 5 }), 'full'));
+  assert.deepEqual([led.lead, led.way, matchWay(led).way, changedSince(led)], [true, 'full', 'full', false]);
+  for (const w of WAY_NAMES.filter((x) => x !== 'full')) {
+    const left = planChanges(led, w);
+    assert.deepEqual(pairs(left).lead, [true, false], w);
+    assert.equal(matchWay(applyChanges(led, left)).way, w);
+    assert.match(left.changes.find((c) => c.key === 'lead').why, /^you lead turbo yourself again/);
+  }
+  assert.equal(matchWay(applyChanges(led, { changes: [{ key: 'lead', to: false }], record: {} })).way, 'orchestrator');
+  assert.equal(changedSince({ ...led, lead: false }), true);
+  // the command that takes an answer back is Claude's to run
+  const why = (w) => planChanges(DEFAULTS, w).changes.find((c) => c.key === 'owner.auto_answer_minutes').why;
+  assert.match(why('full'), /Claude takes it back when you say so/);
+  assert.match(why('orchestrator'), /with a command that takes it back/);
+  assert.match(WAYS.full.text, /SENDS your code to GitHub.*on a public repository everyone can read them/);
+});
+
+test('full: what the user agrees to, word for word in both languages: who decides, the journal and their words, GitHub, the three conditions of a deploy, the settings file', () => {
+  const facts = { branch: 'trunk', github: 'on', deploy: true, folder: 'the file x.', auto: 10 };
+  const want = {
+    en: [/you write plain words and click answers here; Claude runs every turbo command itself/, /up to 3 at the same time.*limits are used faster.*open for 10 minutes gets the recommended answer.*takes it back when you say so/, /decides technical questions itself.*its answers, not yours.*product, money, accounts, signatures and sign-offs always stay with you/, /with test accounts; before it works in an account of yours, it tells you/, /keeps a journal.*may hold your words from the chat.*outside the repository, on this computer only, when it is public or Claude cannot tell/, /\(trunk\) goes there with everything.*your own commits and the planning files too; in a public repository everyone can read it.*CI minutes/, /by itself, without asking each time.*a backup before, a check after.*an automatic way back.*seen all three work.*builds it first or asks you.*deletes no data without a trial run/, /^The file x\.\.$/],
+    ru: [/вы пишете здесь обычными словами и нажимаете ответы, все команды turbo Claude выполняет сам/, /до 3 одновременно.*расходуются быстрее.*открыт 10 минут, берётся рекомендованный ответ.*отменит его, если попросите/, /Технические вопросы Claude решает сам.*его ответы, не ваши.*Продукт, деньги, аккаунты, подписи и приёмка всегда за вами/, /тестовыми аккаунтами/, /ведёт журнал.*могут быть ваши слова из чата.*вне репозитория, только на этом компьютере, если он открытый или Claude не может это узнать/, /туда уходит ветка этой папки \(trunk\) со всем.*ваши коммиты, и файлы планирования; в открытом репозитории это может прочитать кто угодно.*минуты CI/, /сам выкладывает туда проект, не спрашивая каждый раз.*резервная копия до выкладки, проверка после неё.*автоматический возврат.*он видел, что все три работают.*спросит вас.*не удаляет данные без пробного запуска/, /^The file x\.\.$/],
+  };
+  for (const lang of ['en', 'ru']) {
+    const list = leadMeans(lang, facts);
+    assert.equal(list.length, want[lang].length, lang);
+    want[lang].forEach((re, i) => assert.match(list[i], re));
+    assert.match(leadMeans(lang, { ...facts, journal: { file: '/home/me/.claude/journals/demo/J.md', inGit: false } })[4], lang === 'ru' ? /J\.md \(в git не попадает\)/ : /J\.md \(it does not go to git\)/);
+    // without the leave Claude asks, and nothing is said to go where it does not
+    const none = leadMeans(lang, {});
+    assert.match(none.at(-1), lang === 'ru' ? /каждый раз спрашивает вас/ : /asks you each time/);
+    assert.match(none.at(-2), lang === 'ru' ? /ничего не отправляется/ : /nothing is sent there/);
+    assert.match(leadMeans(lang, { lanes: 1 })[1], lang === 'ru' ? /^Фазы идут сами, одна за другой\./ : /^The phases go by themselves, one after the other\./);
+    for (const l of [...list, ...none]) assert.doesNotMatch(l, /\/turbo-|turbo-run/);
+  }
+  const led = applyChanges(cfg({ lang: 'ru', max_lanes: 5 }), planChanges(cfg({ lang: 'ru', max_lanes: 5 }), 'full', { deploy: true }));
+  const notes = notesFor(led, WAYS.full.toggles, { branch: 'trunk' });
+  assert.match(notes[1], /до 5 одновременно/);
+  // the sentence about GitHub stands once
+  assert.equal(notes.filter((n) => n.includes('GitHub')).length, 1);
+  for (const w of WAY_NAMES.filter((x) => x !== 'full')) assert.ok(!notesFor(cfg(), WAYS[w].toggles).some((l) => /Claude decides|Claude keeps/.test(l)), w);
+  for (const id of ['notices', 'decides', 'lead']) assert.doesNotMatch(topic(cfg({ lead: true, autonomy: 'max', notify: { desktop: false } }), id), /\/turbo-|turbo-run/, id);
+});
+
+test('the screen that asks for the yes: what Claude does by itself, then what needs it; GitHub only where it can work, and why not where it cannot; another way is always there', () => {
+  const on = leadOffer('ru', { branch: 'main', github: 'on', folder: 'x', auto: 10 });
+  assert.deepEqual(on.options.map((o) => [o.label, o.apply]), [['Да, работаем так (рекомендуется)', ['full', '--with', 'github', '--deploy']], ['То же, но без GitHub', ['full', '--without', 'github', '--deploy']], ['Другой способ', null]]);
+  assert.equal(on.question, 'Работаем так?');
+  const at = (re, o = on) => o.say.findIndex((l) => re.test(l));
+  const needs = at(/нужно ваше «да»/);
+  assert.ok(at(/ведёт журнал/) < needs && [/^- GitHub: после каждой/, /^- Сервер: Claude сам/, /^- X\.$/].every((re) => at(re) > needs), JSON.stringify(on.say));
+  for (const [github, ru, en] of [['no-remote', /ещё нет адреса на GitHub/, /has no address on GitHub/], ['behind', /есть коммиты, которых нет/, /has commits that this folder lacks/], ['no-branch', /ещё нет на GitHub/, /is not on GitHub yet/], ['old-git', /слишком старый/, /older than 2\.31/], ['mirror', /зеркало/, /mirror/], ['detached', /ни на одной ветке/, /on no branch/], ['cannot-run', /не может работать с git/, /cannot work with git/]]) {
+    for (const [lang, re] of [['ru', ru], ['en', en]]) {
+      const o = leadOffer(lang, { github });
+      assert.match(o.say[at(/^- GitHub/, o)], re);
+      assert.deepEqual(o.options.map((x) => x.apply), [['full', '--without', 'github', '--deploy'], null], `${lang} ${github}`);
+    }
+  }
+  assert.equal(leadOffer('de', { github: 'on' }).lang, 'en');
+  for (const lang of ['ru', 'en']) for (const l of leadOffer(lang, { github: 'on' }).say) assert.doesNotMatch(l, /\/turbo-|turbo-run/);
+});
+
+test('the leave to deploy: recorded beside the way by the yes alone, kept by a later choice of full, gone with the way; a new project starts without it and without GitHub', () => {
+  const at = (c, w, f) => applyChanges(c, planChanges(c, w, f));
+  const start = at(cfg(), SET_UP.way, { off: SET_UP.off });
+  assert.deepEqual([start.lead, start.way, start.push.mode, start.way_toggles.github, start.way_deploy, matchWay(start).flipped], [true, 'full', 'off', false, undefined, ['github']]);
+  const yes = at(start, 'full', { on: ['github'], deploy: true });
+  assert.deepEqual([yes.way_deploy, yes.push.mode], [true, 'after-phase']);
+  assert.equal(planChanges(yes, 'full').record.way_deploy, true, 'the way chosen again without a word about it');
+  assert.equal(planChanges(start, 'full', { off: ['github'] }).recordChanged, false);
+  assert.equal(planChanges(start, 'full', { off: ['github'], deploy: true }).recordChanged, true);
+  assert.equal(at(yes, 'full', { deploy: false }).way_deploy, undefined);
+  assert.equal(at(yes, 'orchestrator').way_deploy, undefined);
+  assert.equal(planChanges(cfg(), 'standard', { deploy: true }).record.way_deploy, undefined, 'no other way has it');
+  assert.equal(applyChanges(yes, planKeep(yes)).way_deploy, true, 'keeping the settings keeps it');
+  // a record without the way is no leave
+  assert.match(topic(cfg({ way_deploy: true }), 'lead'), /^you: /);
+  assert.match(topic(yes, 'lead'), /puts the project on a server by itself, with a backup, a check and a way back/);
+  assert.match(topic(start, 'lead'), /asks you before it puts the project on a server/);
 });

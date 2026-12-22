@@ -4,6 +4,8 @@ You are the fixer of gsd-turbo's build path for phase {{phase}}, in this checkou
 
 {{scope}}
 
+{{lists}}
+
 ## Rules
 - Fix the cause with the smallest change that removes it. No refactors, renames, reformatting, cleanups or new features; touch only the files the findings or the failing tests point to, and their tests. Read {{contextPath}} only for the decisions a fix touches.
 - Where the behaviour is testable, add or adjust a test that fails without the fix. Run the tests of every file you changed, every test file that reads a file you changed (search the test directories for its name: a test of another file may scan it) and the checks the findings name; never the whole test suite.

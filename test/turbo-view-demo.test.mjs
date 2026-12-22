@@ -196,13 +196,17 @@ test('the argument check: an Other… text of quotes, flags and a backslash reac
   assert.equal(r.out, `ok: the answer arrived as one argument, by pane: ${JSON.stringify(PROBE)}\n`);
 });
 
-test('the three-lane demo (--lanes 3): the verdict, the summary line, the lane with the question open, the calm ones one line; the band counts lanes', () => {
+test('the three-lane demo (--lanes 3): the verdict, the summary line, the lane with the question open, the calm ones closed, the steps of both phase lanes on one line; the band counts lanes', () => {
   const v = demoView({ tick: 1, lang: 'ru', startedAt: 0, now: 0, lanes: 3 });
   assert.deepEqual(v.lanes.map((l) => [l.key, l.job, l.slot]), [['32', 'phase', 1], ['33', 'phase', 2], ['prep-35', 'prep', 3]]);
   const pane = paneLines(render(v));
-  assert.deepEqual(pane.slice(0, 3), ['Прогон — нужен ваш ответ (1)', '3 полосы · 1 вопрос · следующая: фаза 34 ждёт фазу 32 — они меняют одни и те же файлы', 'Фаза 32 · полоса 1 — собираю куски · 6 из 9 планов готово · 1 ч 12 мин']);
-  assert.ok(pane.includes('Фаза 33 · полоса 2 — проверки качества · 2 из 4 планов готово · 25 мин'), pane.join('\n'));
-  assert.ok(pane.includes('Фаза 35 · полоса 3 — готовится заранее: обсуждение · 4 мин'), pane.join('\n'));
+  assert.deepEqual(pane.slice(0, 9), ['Прогон — нужен ваш ответ (1)', '3 полосы · 1 вопрос · следующая: фаза 34 ждёт фазу 32 — они меняют одни и те же файлы', 'Фаза 32 · полоса 1 — собираю куски · 1 ч 12 мин',
+    '  ✓ начало  ✓ обсуждение  ✓ план работ  ▶ сборка кусков  · ревью кода  · сверка с целями  · проверка защиты  · приёмка  · все тесты  · слияние и закрытие',
+    '  Части    ██████░░░░  6 из 9 · собираются 2 · в очереди 1', '    32-07 · собирается · правит lib/export.mjs · 6 мин', '    32-08 · собирается · запустил тесты · 2 мин',
+    'Фаза 33 · полоса 2 — проверки качества · 2 из 4 планов готово · 25 мин',
+    '  ✓ проверка актуальности  ✓ обсуждение  ✓ подготовка к планированию  ✓ планирование  ✓ выполняются планы  ▶ проверки качества  · исправления  · финальная проверка  · приёмка  · завершение']);
+  assert.equal(pane[9], 'Фаза 35 · полоса 3 — готовится заранее: обсуждение · 4 мин', pane.join('\n'));
+  assert.ok(!pane.some((l) => /Шаги фазы|→/.test(l)), pane.join('\n'));
   assert.equal(bandLine(v), 'turbo · 3 полосы · ❓ 1 вопрос ждёт вас · CI ✓');
   assert.equal(bandLine(demoView({ tick: 1, lang: 'en', startedAt: 0, now: 0, lanes: 3 })), 'turbo · 3 lanes · ❓ 1 question waits for you · CI ✓');
   const dir = tmpDir('demo');

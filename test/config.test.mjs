@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { DEFAULTS, GATE_NAMES, LANE_MODES, loadConfig, initConfig, deepMerge, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, planDraftsSettings, pushSettings, allowNames, EFFORTS, BUILD_ROLES, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight } from '../lib/config.mjs';
+import { DEFAULTS, GATE_NAMES, LANE_MODES, loadConfig, initConfig, deepMerge, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, planDraftsSettings, pushSettings, allowNames, EFFORTS, BUILD_ROLES, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight, testLists } from '../lib/config.mjs';
 import { findProjectRoot, turboDir, claudeHome } from '../lib/paths.mjs';
 import { writeJsonAtomic, readJson } from '../lib/fsx.mjs';
 
@@ -432,4 +432,38 @@ test('lanes.preflight and lanes.env (#26, #19): optional, off without them, malf
     const get = key.startsWith('lanes.env') ? laneEnv : lanePreflight;
     assert.throws(() => get(cfg), (e) => e.message.startsWith(`invalid turbo config ${key}: `) && re.test(e.message) && !e.message.includes(secret), `${key} ${JSON.stringify(cfg)}`);
   }
+});
+
+test('test.lists: optional, none without it, exact files of the project only, malformed values refused with the key named', () => {
+  for (const cfg of [{}, DEFAULTS, { test: {} }, { test: { lists: [] } }]) assert.deepEqual(testLists(cfg), []);
+  assert.equal('lists' in DEFAULTS.test, false);
+  assert.deepEqual(testLists({ test: { lists: [
+    { tests: ['server/test/routes.test.js'], files: ['./server/test/fixtures/routes.json', 'docs/routes.md', 'docs/routes.md'], refresh: ' npm run pin:routes ', dir: 'server/' },
+    { tests: ['test/store.test.js'], files: ['test/store.test.js', '.planning/audits/writers.md', 'app/[id]/page.js'], refresh: ' ' },
+  ] } }), [
+    { tests: ['server/test/routes.test.js'], files: ['server/test/fixtures/routes.json', 'docs/routes.md'], refresh: 'npm run pin:routes', dir: 'server' },
+    { tests: ['test/store.test.js'], files: ['test/store.test.js', '.planning/audits/writers.md', 'app/[id]/page.js'], refresh: null, dir: '' },
+  ]);
+  const ok = { tests: ['test/a.test.js'], files: ['test/a.json'] };
+  const bad = [
+    [{ ...ok }, 'test.lists', /must be a list of \{ "tests"/],
+    [['test/a.json'], 'test.lists[0]', /must be \{ "tests"/],
+    [[ok, { ...ok, command: 'x' }], 'test.lists[1].command', /unknown key \(only tests, files, refresh, dir\)/],
+    [[{ files: ok.files }], 'test.lists[0].tests', /at least one/],
+    [[{ ...ok, files: [] }], 'test.lists[0].files', /at least one/],
+    [[{ ...ok, files: ['test/a.json', 7] }], 'test.lists[0].files', /must be a list of files/],
+    [[{ ...ok, files: ['test/*.json'] }], 'test.lists[0].files', /not a pattern or a directory/],
+    [[{ ...ok, files: ['test/fixtures/'] }], 'test.lists[0].files', /not a pattern or a directory/],
+    [[{ ...ok, files: ['test\\a.json'] }], 'test.lists[0].files', /forward slashes/],
+    [[{ ...ok, files: ['../a.json'] }], 'test.lists[0].files', /stay inside the project/],
+    [[{ ...ok, tests: ['C:/a.test.js'] }], 'test.lists[0].tests', /relative to the project root/],
+    [[{ ...ok, files: ['.planning/STATE.md'] }], 'test.lists[0].files', /git's, GSD's or turbo's own file/],
+    [[{ ...ok, files: ['.planning/turbo/config.json'] }], 'test.lists[0].files', /own file/],
+    [[{ ...ok, files: ['.git/config'] }], 'test.lists[0].files', /own file/],
+    [[{ ...ok, refresh: ['npm', 'run'] }], 'test.lists[0].refresh', /must be a command string/],
+    [[{ ...ok, refresh: 'make pins' }, ok, { ...ok, refresh: 'make pins ', dir: './' }], 'test.lists[2].refresh', /is the command of test\.lists\[0\] too/],
+    [[{ ...ok, dir: 1 }], 'test.lists[0].dir', /must be a directory of the project/],
+    [[{ ...ok, dir: '../x' }], 'test.lists[0].dir', /stay inside the project/],
+  ];
+  for (const [lists, key, re] of bad) assert.throws(() => testLists({ test: { lists } }), (e) => e.message.startsWith(`invalid turbo config ${key}: `) && re.test(e.message), `${key} ${JSON.stringify(lists)}`);
 });

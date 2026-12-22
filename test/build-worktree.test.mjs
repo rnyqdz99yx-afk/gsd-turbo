@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { tmpDir } from './helpers/tmp.mjs';
 import { gitIn } from './helpers/slots.mjs';
 import { buildRepo } from './helpers/build.mjs';
-import { buildGit, createSliceWorktree, removeSliceWorktree, sliceWorktreePath } from '../lib/build-queue.mjs';
+import { buildGit, createSliceWorktree, removeSliceWorktree, runBaseTests, sliceWorktreePath } from '../lib/build-queue.mjs';
 
 const LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 const PLANS = [{ id: '33-01', files: ['src/one.js'] }, { id: '33-02', files: ['src/two.js'] }];
@@ -224,4 +224,84 @@ test('removeSliceWorktree names the refusal and the tries when the delete never 
   const r2 = removeSliceWorktree(l.root, { path: wt, branch: null, deleteBranch: false }, { rm: einval, sleep: (ms) => other.push(ms) });
   assert.match(r2.why, /\(EINVAL\)/);
   assert.deepEqual(other, []);
+});
+
+// Seven phases of one project had every base run red on «Cannot find module» of a package's own dependency: the packages
+// were a link, Node resolved each to the lane's folder, and the project's load test keeps its lookups in its checkout.
+function confinedRepo() {
+  const repo = buildRepo({ plans: PLANS });
+  repo.write('test/load.test.js', `import { test } from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import Module, { createRequire } from 'node:module';
+const root = path.resolve(import.meta.dirname, '..');
+const all = Module._nodeModulePaths;
+Module._nodeModulePaths = (from) => all.call(Module, from).filter((p) => p.startsWith(root + path.sep));
+test('dep loads from this checkout alone', () => {
+  if (createRequire(import.meta.url)('dep') !== 2) throw new Error('dep');
+  fs.writeFileSync(path.join(root, 'node_modules', '.written'), 'x');
+});
+`);
+  const base = repo.commit('test: load');
+  repo.write('node_modules/dep/index.js', "module.exports = require('sub') + 1;\n");
+  repo.write('node_modules/sub/index.js', 'module.exports = 1;\n');
+  // a link of the package manager's own inside the packages, and one that leads out of them
+  fs.mkdirSync(path.join(repo.root, 'node_modules', '@s'), { recursive: true });
+  fs.symlinkSync(path.join(repo.root, 'node_modules', 'sub'), path.join(repo.root, 'node_modules', '@s', 'inner'), LINK_TYPE);
+  const out = tmpDir('workspace');
+  fs.writeFileSync(path.join(out, 'keep.txt'), 'keep\n');
+  fs.symlinkSync(out, path.join(repo.root, 'node_modules', '@s', 'outer'), LINK_TYPE);
+  return { ...repo, base, out };
+}
+
+test('the phase base run has its packages as its own: a test that keeps its lookups in the checkout is as green there as in the lane, and the lane\'s packages stay as they are', async () => {
+  const l = confinedRepo();
+  const wt = sliceWorktreePath(l.root, 'base-p33');
+  const seen = [];
+  const look = () => {
+    const at = (...p) => path.join(wt, 'node_modules', ...p);
+    seen.push({
+      real: !fs.lstatSync(at()).isSymbolicLink(),
+      inner: path.relative(fs.realpathSync.native(wt), fs.realpathSync.native(at('@s', 'inner'))),
+      outer: fs.realpathSync.native(at('@s', 'outer')) === fs.realpathSync.native(l.out),
+      status: gitIn(wt, 'status', '--porcelain', '--untracked-files=normal'),
+    });
+  };
+  const r = await runBaseTests(l.root, tmpDir('run'), '33', { sha: l.base, onChild: look });
+  assert.equal(r.green, true, fs.readFileSync(r.log, 'utf8'));
+  assert.deepEqual(r.packages, [{ rel: 'node_modules', why: null }]);
+  assert.deepEqual(seen, [{ real: true, inner: path.join('node_modules', 'sub'), outer: true, status: '' }]);
+  assert.equal(r.leftover, null);
+  assert.equal(exists(wt), false);
+  assert.equal(exists(path.join(l.root, 'node_modules', '.written')), false, 'a file written there is not the lane\'s');
+  assert.equal(fs.readFileSync(path.join(l.root, 'node_modules', 'sub', 'index.js'), 'utf8'), 'module.exports = 1;\n');
+  assert.equal(fs.readFileSync(path.join(l.out, 'keep.txt'), 'utf8'), 'keep\n');
+});
+
+test('a cache file that goes while the packages are mirrored leaves them the base run\'s own', async () => {
+  const l = confinedRepo();
+  const cache = path.join(l.root, 'node_modules', '.cache');
+  l.write('node_modules/.cache/tmp-1', 'x');
+  const link = (a, b) => {
+    if (a.startsWith(cache)) fs.rmSync(a);
+    return fs.promises.link(a, b);
+  };
+  const r = await runBaseTests(l.root, tmpDir('run'), '33', { sha: l.base }, { link });
+  assert.deepEqual(r.packages, [{ rel: 'node_modules', why: null }]);
+  assert.equal(r.green, true, fs.readFileSync(r.log, 'utf8'));
+});
+
+test('the phase base run on a file system without hard links has the packages as a link, as before', async () => {
+  const l = confinedRepo();
+  const link = async () => { throw Object.assign(new Error('cross-device link not permitted'), { code: 'EXDEV' }); };
+  const wt = sliceWorktreePath(l.root, 'base-p33');
+  let linked = null;
+  const r = await runBaseTests(l.root, tmpDir('run'), '33', { sha: l.base, onChild: () => { linked = fs.lstatSync(path.join(wt, 'node_modules')).isSymbolicLink(); } }, { link });
+  assert.equal(linked, true);
+  assert.deepEqual(r.packages, [{ rel: 'node_modules', why: 'EXDEV' }]);
+  assert.equal(r.green, false);
+  assert.match(fs.readFileSync(r.log, 'utf8'), /Cannot find module 'sub'/, 'the fault of the seven phases');
+  assert.equal(exists(wt), false);
+  assert.equal(fs.readFileSync(path.join(l.root, 'node_modules', 'sub', 'index.js'), 'utf8'), 'module.exports = 1;\n');
+  assert.equal(fs.readFileSync(path.join(l.out, 'keep.txt'), 'utf8'), 'keep\n');
 });

@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { ISOLATED } from './helpers/slots.mjs';
 import { PREFLIGHT_FAILED, PREFLIGHT_STOP, checkoutPlace, preflightWords, runPreflight, slotEnv, startPreflight, whyWords } from '../lib/lane-env.mjs';
-import { preflight, runTestChanged } from '../lib/test-changed.mjs';
+import { preflight, runRefresh, runTestChanged } from '../lib/test-changed.mjs';
 import { msg } from '../lib/messages.mjs';
 import { dirKey } from '../lib/paths.mjs';
 import { buildBgArgs, laneSettings } from '../lib/claude.mjs';
@@ -27,12 +27,13 @@ function bare(config) {
 }
 const cli = (root, ...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: root, env: { ...ISOLATED, CLAUDE_CONFIG_DIR: tmpDir('lane-env-home') }, encoding: 'utf8', windowsHide: true });
 
-test('start and status stop with one line on a malformed lanes.env or lanes.preflight; nothing is started', () => {
-  for (const [lanes, line] of [
+test('start and status stop with one line on a malformed lanes.env, lanes.preflight or test.lists; nothing is started', () => {
+  for (const [lanes, line, test] of [
     [{ env: { TURBO_LANE: '0' } }, /^invalid turbo config lanes\.env\.TURBO_LANE: is set by turbo or Claude Code itself/],
     [{ preflight: { command: 'x', timeout: 5 } }, /^invalid turbo config lanes\.preflight\.timeout: unknown key/],
+    [{}, /^invalid turbo config test\.lists\[0\]\.files: "\*" must be one exact file/, { lists: [{ tests: ['a.test.js'], files: ['*'] }] }],
   ]) {
-    const root = bare({ lanes });
+    const root = bare({ lanes, test });
     for (const cmd of ['start', 'status']) {
       const r = cli(root, cmd);
       assert.equal(r.status, 1, `${cmd}: ${r.stdout}`);
@@ -299,6 +300,16 @@ test('a test run in a slot: its lanes.env values reach the preflight and the tes
   fs.writeFileSync(path.join(x.control, '.planning', 'turbo', 'config.json'), JSON.stringify({ test: { full: 'test -z "$TEST_DB"' }, lanes: { dir: x.slots, env: ENV } }));
   assert.equal(await runTestChanged({ root: x.control, stdio: 'ignore', log: (l) => main.push(l) }), 0, main.join('\n'));
   assert.ok(!main.some((l) => l.startsWith('lanes.env')), main.join('\n'));
+});
+
+test('test.lists: a refresh command runs in its directory with the slot\'s lanes.env values, and never with NODE_TEST_CONTEXT', { skip: !hasBash() && 'bash not available' }, async () => {
+  const x = slotted();
+  const logFile = path.join(tmpDir('refresh'), 'refresh.log');
+  fs.mkdirSync(path.join(x.slot, 'server'));
+  const r = await runRefresh('echo "$TEST_DB $FIXED [$NODE_TEST_CONTEXT] $(basename "$PWD")"', { root: x.slot, dir: 'server', timeoutMs: 60000, logFile });
+  assert.deepEqual(r, { code: 0 });
+  assert.equal(fs.readFileSync(logFile, 'utf8').trim(), 'app_test_2 1 [] server');
+  assert.ok((await runRefresh('true', { root: x.slot, dir: 'gone', timeoutMs: 60000, logFile })).code !== 0, 'a directory that is not there');
 });
 
 test('lane sessions: the slot values go into the session settings first, turbo\'s own variables win', () => {

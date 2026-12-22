@@ -450,3 +450,32 @@ test('slicer prompt: decide with the recommended option and record it; ask only 
   }
   for (const role of ['builder', 'fixer']) assert.ok(!rolePrompt(role, CASES[role]()).includes('Decision (slicer)'), role);
 });
+
+test('test.lists: slicer, builder and fixer get a short block on the pinned lists; without the setting each prompt is what is left with the block out', () => {
+  const lists = [
+    { tests: ['server/test/routes.test.js'], files: ['server/test/routes.json', 'docs/routes.md'], refresh: 'npm run pin:routes', dir: 'server' },
+    { tests: ['test/store.test.js', 'test/my store.test.js'], files: ['test/store.test.js'] },
+  ];
+  for (const role of ROLES) {
+    const ctx = CASES[role]();
+    const without = rolePrompt(role, ctx);
+    assert.doesNotMatch(without, /pinned list|\{\{/i, role);
+    fs.mkdirSync(path.join(ctx.root, '.planning', 'turbo'), { recursive: true });
+    fs.writeFileSync(path.join(ctx.root, '.planning', 'turbo', 'config.json'), JSON.stringify({ test: { lists } }));
+    const p = rolePrompt(role, ctx);
+    const block = /## Pinned lists\n(?:.+\n)+\n/.exec(p)[0];
+    assert.equal(p.replace(block, ''), without, role);
+    assert.ok(Buffer.byteLength(block) < 1500, `${role}: ${Buffer.byteLength(block)} bytes`);
+    assert.ok(block.includes('- server/test/routes.json, docs/routes.md: checked by server/test/routes.test.js; rewritten from the tree by `npm run pin:routes` in server/\n'), block);
+    assert.ok(block.includes('- test/store.test.js: checked by test/store.test.js, test/my store.test.js; kept by hand\n'), block);
+    assert.match(block, /widens? a list to silence a real finding/, role);
+  }
+  const of = (role) => {
+    const ctx = CASES[role]();
+    fs.mkdirSync(path.join(ctx.root, '.planning', 'turbo'), { recursive: true });
+    fs.writeFileSync(path.join(ctx.root, '.planning', 'turbo', 'config.json'), JSON.stringify({ test: { lists } }));
+    return rolePrompt(role, ctx);
+  };
+  assert.match(of('slicer'), /leave its files out of files_modified, so that slices stay parallel\. A list kept by hand goes into the files_modified/);
+  assert.match(of('builder'), /These files are yours to change too.*run the tests of every list once: `node "[^"]+\/bin\/turbo-run\.mjs" test-changed --only server\/test\/routes\.test\.js --only test\/store\.test\.js --only "test\/my store\.test\.js"`/);
+});

@@ -65,6 +65,7 @@ import { buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../li
 import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
 import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from '../lib/update.mjs';
 import { CONFIG_USAGE, runConfigCommand } from '../lib/cli-config.mjs';
+import { chosenWay } from '../lib/workflow-config.mjs';
 import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -1655,8 +1656,9 @@ async function main() {
         at: new Date().toISOString(),
         turbo: readJson(path.join(path.dirname(SELF), '..', 'package.json'), null)?.version ?? '?',
         gsd: `${version ?? 'not found'}${version ? ` (${cls === 'tested' ? 'tested' : cls === 'newer' ? 'newer than the tested range: turbo-run doctor checks it' : 'outside the tested range'})` : ''}`,
-        // v0.12.0: no way of working chosen yet (lib/brief.mjs NO_WAY_LINE)
-        noWay: config.way === undefined && fs.existsSync(path.join(root, '.planning', 'turbo', 'config.json')),
+        // v0.12.0: no way of working chosen yet (lib/brief.mjs NO_WAY_LINE); the choice is the owner's: a lane or a build
+        // session that asks for the page reads nothing about it
+        noWay: chosenWay(config) === null && !process.env.TURBO_LANE && !process.env.TURBO_BUILD_LANE && !isSlot(root) && fs.existsSync(path.join(root, '.planning', 'turbo', 'config.json')),
         supervisor: { running: supAlive(sup, config.poll_seconds), damaged: Boolean(damaged) },
         milestone,
         phases,
@@ -1713,8 +1715,8 @@ async function main() {
       return runUpdateCommand(args, { root, out, deps: { busy } });
     }
     case 'config': {
-      // v0.12.0 (lib/cli-config.mjs, /turbo-config): the ways of working; a lane may look, never apply
-      if (pos[0] === 'apply') refuseInLane('config apply');
+      // v0.12.0 (lib/cli-config.mjs, /turbo-config): the ways of working; a lane may look, never write
+      if (['apply', 'keep'].includes(pos[0])) refuseInLane(`config ${pos[0]}`);
       return runConfigCommand(args, { root, out, deps: { busy: () => runsHere(root), validate: runtimeConfig } });
     }
     case 'cost': {

@@ -281,7 +281,8 @@ test('turbo-run brief prints the page of a project from its own records, and --j
 test('v0.12.0: the brief names /turbo-config in one line while the config has no way of working, and not once it has one', () => {
   const p = buildProject();
   const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
-  const run = (...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home') } });
+  const env = { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home') };
+  const run = (...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env });
   const named = (r) => {
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /# turbo brief: /);
@@ -290,6 +291,12 @@ test('v0.12.0: the brief names /turbo-config in one line while the config has no
   const before = fs.readFileSync(cfg, 'utf8');
   assert.equal(JSON.parse(before).way, undefined);
   assert.deepEqual(named(run()), [NO_WAY_LINE]);
+  // a lane or a build session that prints the page by hand: the choice is the owner's
+  for (const k of ['TURBO_LANE', 'TURBO_BUILD_LANE']) {
+    env[k] = '1';
+    assert.deepEqual(named(run()), [], k);
+    env[k] = '';
+  }
   // the session start's page is built from the same brief; it needs a run directory that is not empty
   fs.mkdirSync(path.join(p.root, '.planning', 'turbo', 'run'), { recursive: true });
   fs.writeFileSync(path.join(p.root, '.planning', 'turbo', 'run', 'x.json'), '{}');
@@ -298,6 +305,11 @@ test('v0.12.0: the brief names /turbo-config in one line while the config has no
   fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(before), way: 'standard' }));
   assert.deepEqual(named(run()), []);
   assert.deepEqual(named(run('--session-start')), []);
+  // kept settings are a choice; a value that is no known way is none
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(before), way: 'custom' }));
+  assert.deepEqual(named(run()), []);
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(before), way: { a: 1 } }));
+  assert.deepEqual(named(run()), [NO_WAY_LINE]);
   // not set up yet: the first run asks, so the page says nothing
   fs.renameSync(cfg, `${cfg}.aside`);
   assert.deepEqual(named(run()), []);

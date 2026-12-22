@@ -64,14 +64,15 @@ import { loadBuildState } from '../lib/build-queue.mjs';
 import { buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
 import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
 import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from '../lib/update.mjs';
+import { CONFIG_USAGE, runConfigCommand } from '../lib/cli-config.mjs';
 import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief> [args]';
+const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config> [args]';
 const SUPERVISOR_LOG = '.planning/turbo/logs/supervisor.log';
-const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', ...WHATIF_VALUE_FLAGS]);
+const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', '--with', '--without', ...WHATIF_VALUE_FLAGS]);
 // D12: commands of the owner's that act on the run; typed in a slot (an attend sitting) they act on the control root
-const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 'limit-reset', 'resume', 'attend', 'away', 'back', 'autostart', 'lean', 'update']);
+const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 'limit-reset', 'resume', 'attend', 'away', 'back', 'autostart', 'lean', 'update', 'config']);
 // No path separators: a phase id only ever names p<id>.json inside the run directory.
 const PHASE_ID = /^[A-Za-z0-9._-]+$/;
 const START_USAGE = 'usage: turbo-run start [--from <phase>] [--to <phase>] | start --only <phase> | start --all';
@@ -109,6 +110,7 @@ const COMMAND_USAGE = {
   cost: COST_USAGE,
   report: REPORT_USAGE,
   update: UPDATE_USAGE,
+  config: CONFIG_USAGE,
   'install-host': INSTALL_HOST_USAGE,
   'limit-reset': LIMIT_RESET_USAGE,
   ...PHASE_USAGE,
@@ -320,6 +322,13 @@ function clearDaemonPid(root, state) {
     if (cur && cur.pid !== process.pid) return;
     writeJsonAtomic(supPath(root), { ...(state || cur || {}), pid: null, updatedAt: new Date().toISOString() });
   } catch { /* best-effort */ }
+}
+
+// What of turbo runs in this project now (update and config apply refuse meanwhile): its supervisor or a build; or null.
+function runsHere(root) {
+  if (supAlive(readJson(supPath(root), null), pollOf(root))) return 'the supervisor of this project is running';
+  const builds = runningBuilds(root);
+  return builds.length ? `the build of phase ${builds.map((b) => b.phase).join(', ')} is running` : null;
 }
 
 // The watchdog's look (lib/watchdog.mjs): a supervisor that died without a word is told to the owner once. root: the
@@ -1693,14 +1702,18 @@ async function main() {
       refuseInLane('update');
       const busy = () => {
         if (!root) return null;
-        if (supAlive(readJson(supPath(root), null), pollOf(root))) return 'the supervisor of this project is running';
-        const builds = runningBuilds(root);
-        if (builds.length) return `the build of phase ${builds.map((b) => b.phase).join(', ')} is running`;
+        const here = runsHere(root);
+        if (here) return here;
         // #42: a doctor --full-test runs its tests from this install too
         const doc = doctorRunAlive(root);
         return doc ? `a doctor --full-test of this project is running (pid ${doc.pid})` : null;
       };
       return runUpdateCommand(args, { root, out, deps: { busy } });
+    }
+    case 'config': {
+      // v0.12.0 (lib/cli-config.mjs, /turbo-config): the ways of working; a lane may look, never apply
+      if (pos[0] === 'apply') refuseInLane('config apply');
+      return runConfigCommand(args, { root, out, deps: { busy: () => runsHere(root), validate: runtimeConfig } });
     }
     case 'cost': {
       // Stage 6 M (spec §7): a phase's time and tokens by step and role; --log appends its line to supervisor.log

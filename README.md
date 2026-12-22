@@ -17,7 +17,7 @@ English · [Русский](README.ru.md)
 </div>
 
 > [!WARNING]
-> **Beta.** gsd-turbo is young. It has been used for real on several projects, all on Windows as far as is known; its tests also run on Linux and macOS. Background sessions work **without asking for permission** (`bypassPermissions`) and use your Claude plan's limits noticeably faster than plain GSD. Read [Before you start](#before-you-start).
+> **Beta.** gsd-turbo is young. It has been used for real on several projects, mostly on Windows; its tests also run on Linux and macOS. Background sessions work **without asking for permission** (`bypassPermissions`) and use your Claude plan's limits noticeably faster than plain GSD. Read [Before you start](#before-you-start).
 
 ## Start
 

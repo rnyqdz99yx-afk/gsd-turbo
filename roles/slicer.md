@@ -31,6 +31,8 @@ Like GSD's discussion in auto mode, decide every choice a sensible builder can m
 - A step on a server, a deploy, a login or an app started on the owner's machine is the owner's live check, never a slice's task.
 - Do not restate CONTEXT or RESEARCH and write no large code blocks: exact names, signatures and values only.
 
+{{lists}}
+
 ## File format
 Write {{phaseDir}}/{{prefix}}-NN-PLAN.md, NN two digits from {{firstNumber}} up:
 

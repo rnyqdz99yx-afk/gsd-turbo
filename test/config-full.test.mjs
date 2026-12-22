@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { runConfigCommand } from '../lib/cli-config.mjs';
-import { leavePlan, leaveWords, writeLeave } from '../lib/claude-settings.mjs';
-import { DEFAULTS, deepMerge, initConfig, leadSetting } from '../lib/config.mjs';
+import { leavePlan, leaveUndo, leaveWords, writeLeave } from '../lib/claude-settings.mjs';
+import { DEFAULTS, agreeHere, deepMerge, initConfig, leadSetting } from '../lib/config.mjs';
 import { journalPlace, journalText, leads, leadsAt } from '../lib/lead.mjs';
 import { createGit } from '../lib/push.mjs';
 import { setupSlots, slotsDir } from '../lib/slots.mjs';
@@ -21,6 +21,7 @@ function project({ ignore = ['node_modules'], config = {}, settings = null } = {
   gitIn(p.root, 'commit', '-qam', 'config');
   const file = path.join(p.root, ...REL.split('/'));
   if (settings !== null) p.write(REL, settings);
+  if (config.lead) agreeHere(p.root, { deploy: config.way_deploy === true });
   const git = createGit(p.root, { env: { ...ISOLATED, LC_ALL: 'C' } });
   const run = (args, deps = {}) => {
     const out = [];
@@ -33,10 +34,10 @@ function project({ ignore = ['node_modules'], config = {}, settings = null } = {
 
 test('config apply full: the preview says what is agreed to, the folder and the way back included, and writes nothing; the yes writes both files, and git sees neither a new file nor a path of this machine', () => {
   const p = project({ config: { lang: 'ru' } });
-  const dry = p.run(['apply', 'full', '--dry-run'], { journal: () => ({ file: '/j/CONTROLLER-JOURNAL.md', inGit: false }) });
+  const dry = p.run(['apply', 'full', '--dry-run'], { journal: () => ({ file: '.planning/CONTROLLER-JOURNAL.md', inGit: true, outside: false }) });
   assert.equal(dry.code, 0, dry.err);
-  for (const re of [/lead: false → true/, /все команды turbo Claude выполняет сам/, /Claude каждый раз спрашивает вас/, /\/j\/CONTROLLER-JOURNAL\.md \(в git не попадает\)/, /добавится папка с рабочими копиями turbo: .*\. Тогда шаг, которому нужны вы, пройдёт прямо в этом чате/, /Вернуть как было: убрать эту папку из permissions\.additionalDirectories/, /туда уходит ветка этой папки \(main\)/]) assert.match(dry.out, re);
-  assert.match(p.run(['apply', 'full', '--deploy', '--dry-run']).out, /резервная копия до выкладки/);
+  for (const re of [/lead: false → true/, /все команды turbo Claude выполняет сам/, /Claude каждый раз спрашивает вас/, /он лежит в проекте \(\.planning\/CONTROLLER-JOURNAL\.md\) и попадает в git/, /добавится папка с рабочими копиями turbo, .*\. Тогда шаг, которому нужны вы, пройдёт в этом чате.*чтобы вернуть как было, скажите Claude/, /туда уходит вся ветка этой папки \(main\)/]) assert.match(dry.out, re);
+  assert.match(p.run(['apply', 'full', '--deploy', '--dry-run']).out, /с резервной копией до выкладки/);
   assert.ok(dry.out.includes(p.dir));
   assert.ok(!fs.existsSync(p.file));
   assert.equal(p.config().lead, undefined);
@@ -153,6 +154,7 @@ test('lead: a boolean, off by default; a slot asks its main checkout; the journa
   assert.deepEqual([leads({ lead: true }), leads({ lead: 'yes' }), leads(null)], [true, false, false]);
   const { control, slot } = fakeSlot();
   initConfig(control, { lead: true });
+  agreeHere(control);
   fs.mkdirSync(path.join(slot, '.planning', 'turbo'), { recursive: true });
   fs.writeFileSync(path.join(slot, '.planning', 'turbo', 'config.json'), '{}');
   assert.deepEqual([leadsAt(control), leadsAt(slot), leadsAt(tmpDir('none'))], [true, true, false]);
@@ -163,7 +165,9 @@ test('lead: a boolean, off by default; a slot asks its main checkout; the journa
     calls.push(args.slice(1));
     return { status: 0, stdout: 'session: x\njournal: C:\\j\\CONTROLLER-JOURNAL.md\nexists: no\nin git: yes (commit it with the pause)\n' };
   };
-  assert.deepEqual(journalPlace('/p', { run }), { file: 'C:\\j\\CONTROLLER-JOURNAL.md', inGit: true });
+  assert.equal(journalPlace('/p', { run }).inGit, true);
+  assert.deepEqual(journalPlace(control, { run: () => ({ status: 0, stdout: `journal: ${path.join(control, '.planning', 'J.md')}\nin git: no (ignored)\n` }) }), { file: '.planning/J.md', inGit: false, outside: false });
+  assert.equal(journalPlace(control, { run: () => ({ status: 0, stdout: `journal: ${path.join(slot, 'J.md')}\nin git: no\n` }) }).outside, true);
   assert.deepEqual(calls, [['journal', 'where', '--project', '/p']]);
   assert.equal(journalPlace('/p', { run: () => ({ status: 2, stdout: 'usage' }) }), null);
   assert.equal(journalText('/p', 'show', { run: () => { throw new Error('x'); } }), '');
@@ -176,7 +180,8 @@ test('the words about the folder in both languages, each with the way back; writ
   assert.equal(plan.state, 'add');
   for (const lang of ['en', 'ru']) {
     const w = leaveWords(plan, lang);
-    assert.ok(w.includes(p.dir) && w.includes(REL) && w.includes('permissions.additionalDirectories'), lang);
+    assert.ok(w.includes(p.dir) && w.includes(REL) && /Claude$/.test(w), lang);
+    assert.ok(leaveUndo(plan, lang).includes('permissions.additionalDirectories'), 'by hand, said once it is written');
     assert.doesNotMatch(w, /\/turbo-|turbo-run/);
   }
   p.write(REL, '{ "model": "y" }');
@@ -206,6 +211,7 @@ test('config offer: the screen of the first run in the project\'s language, read
   const read = () => JSON.parse(p.run(['offer', '--json']).out);
   const none = read();
   assert.match(none.say.find((l) => l.startsWith('- GitHub')), /у проекта ещё нет адреса на GitHub/);
+  assert.match(none.checks.find((c) => c.code === 'no-remote').detail, /make an empty PRIVATE repository/);
   assert.deepEqual(none.options.map((o) => o.label), ['Да, работаем так (рекомендуется)', 'Другой способ']);
   assert.ok(none.say.some((l) => l.includes(p.dir) && l.includes(REL)));
   assert.ok(none.checks.some((c) => c.code === 'no-remote' && c.stops));
@@ -216,6 +222,8 @@ test('config offer: the screen of the first run in the project\'s language, read
   assert.match(read().say.find((l) => l.startsWith('- GitHub')), /ещё нет на GitHub/);
   gitIn(p.root, 'push', '-q', 'origin', 'main');
   const on = read();
+  assert.match(on.say.find((l) => l.startsWith('- GitHub')), /Открытый ли это репозиторий, узнать не удалось/);
+  assert.match(JSON.parse(p.run(['offer', '--json'], { visibility: () => 'PUBLIC' }).out).say.find((l) => l.startsWith('- GitHub')), /ОТКРЫТЫЙ/);
   assert.deepEqual(on.options.map((o) => o.apply), [['full', '--with', 'github', '--deploy'], ['full', '--without', 'github', '--deploy'], null]);
   assert.ok(!fs.existsSync(p.file) && p.config().lead === undefined, 'a look writes nothing');
   assert.match(p.run(['offer']).out, /^Дальше этот проект ведёт Claude\. Что он делает сам:\n- Один чат: [\s\S]*\nРаботаем так\?\n {2}Да, работаем так \(рекомендуется\): /);
@@ -223,4 +231,14 @@ test('config offer: the screen of the first run in the project\'s language, read
   const c = p.config();
   assert.deepEqual([c.lead, c.way, c.way_deploy, c.push.mode, p.settings().permissions.additionalDirectories], [true, 'full', true, 'after-phase', [p.dir]]);
   assert.deepEqual([p.run(['offer', '--yes']).code, runConfigCommand(['offer'], { root: tmpDir('bare'), err: () => {}, out: () => {} })], [2, 1]);
+});
+
+test('config offer in a project with settings of its own: the changes it does not name otherwise, and phases that may deploy by themselves today', () => {
+  const p = project({ config: { lang: 'ru', max_lanes: 1, build: { enabled: false }, autonomy: 'max' } });
+  const o = JSON.parse(p.run(['offer', '--json']).out);
+  assert.match(o.say[0], /^Сначала: сейчас фазы этого проекта могут сами выложить его на сервер/);
+  assert.ok(o.say.some((l) => /^Ещё в этом проекте изменится: .*фаз одновременно 3, а не 1; .*несколько сессий сразу/.test(l)), JSON.stringify(o.say));
+  assert.deepEqual(o.options[0].apply, ['full', '--without', 'github', '--deploy', '--without', 'decide']);
+  assert.equal(p.run(['apply', ...o.options[0].apply, '--yes']).code, 0);
+  assert.deepEqual([p.config().autonomy, p.config().way_toggles.decide, p.config().max_lanes], ['standard', false, 3]);
 });

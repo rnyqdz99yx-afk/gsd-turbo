@@ -67,7 +67,7 @@ import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from
 import { CONFIG_USAGE, runConfigCommand } from '../lib/cli-config.mjs';
 import { leavePlan } from '../lib/claude-settings.mjs';
 import { NEW_WAY } from '../lib/lead-offer.mjs';
-import { deploysItself, journalText, leads, leadsAt, slotsFolderOf, toldOfFull, untoldOfFull, withoutCommands } from '../lib/lead.mjs';
+import { asksHere, deploysItself, journalText, leads, leadsAt, slotsFolderOf, toldOfFull, untoldOfFull, withoutCommands } from '../lib/lead.mjs';
 import { statusWords } from '../lib/status-words.mjs';
 import { chosenWay } from '../lib/workflow-config.mjs';
 import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
@@ -78,7 +78,7 @@ import { aheadNow, aheadRecords, aheadWorking, dropAhead, launchAhead } from '..
 const SELF = fileURLToPath(import.meta.url);
 const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config|wait|journal> [args]';
 const SUPERVISOR_LOG = '.planning/turbo/logs/supervisor.log';
-const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', '--with', '--without', '--quiet-min', ...WHATIF_VALUE_FLAGS]);
+const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', '--with', '--without', '--quiet-min', '--by', ...WHATIF_VALUE_FLAGS]);
 // D12: commands of the owner's that act on the run; typed in a slot (an attend sitting) they act on the control root
 const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 'limit-reset', 'resume', 'attend', 'away', 'back', 'autostart', 'lean', 'update', 'config', 'wait']);
 // No path separators: a phase id only ever names p<id>.json inside the run directory.
@@ -177,10 +177,10 @@ function helpAsked(cmd, args) {
 // v0.11.10 (live run 2026-12-04: a probe of the usage ran the commands): start and stop take no argument of their own
 // and only these flags; anything else is refused with the usage before the command does anything (start's lane check,
 // stop's owner-stop mark). daemon, which start spawns, keeps its own reading (rangeFlags).
-const STOP_USAGE = 'usage: turbo-run stop [--project <root>]';
+const STOP_USAGE = 'usage: turbo-run stop [--by agent] [--project <root>]';
 // #35: limit-reset too (no phase: the limit is the account's). #42: doctor too, since a mistyped --full-test ran plain
 // doctor and exited 0, which read as green (every caller in turbo runs it bare)
-const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--project'], 'limit-reset': ['--project'], doctor: ['--json', '--full-test', '--project'], wait: ['--once', '--quiet-min', '--project'] };
+const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--by', '--project'], 'limit-reset': ['--project'], doctor: ['--json', '--full-test', '--project'], wait: ['--once', '--quiet-min', '--project'] };
 const OWN_USAGE = { start: START_USAGE, stop: STOP_USAGE, 'limit-reset': LIMIT_RESET_USAGE, doctor: usageLine(DOCTOR_USAGE), wait: usageLine(WAIT_USAGE) };
 function refuseStrays(cmd, args) {
   const own = OWN_FLAGS[cmd];
@@ -735,6 +735,8 @@ function logTail(root, lines = 10) {
 // requested: rangeFlags' result (undefined keeps the range of a run that has not finished).
 async function start(root, requested = undefined, { planOnly = false, logon = false } = {}) {
   const config = runtimeConfig(loadConfig(root)); // a corrupt config fails here, not inside the detached daemon
+  // v0.13.0: a clone, another person's computer: the yes to what turbo does here is asked of the person here
+  if (asksHere(root)) die('nothing was started: this project is set up for Claude to lead it, and nobody has agreed to that on this computer yet. Show the user the screen first (the turbo-config skill, turbo-run config offer), then start');
   // reconcile R10: /turbo-plan-milestone runs start --plan-only: prep and lane markup jobs in slots, no phase
   if (planOnly && lanesSettings(config.lanes).mode !== 'slots') die(`start --plan-only needs lanes.mode slots (this project runs lanes.mode ${lanesSettings(config.lanes).mode}); nothing was started`);
   fullEntries(config.test?.full, root); // an invalid test.full list too, not at every test gate of the lanes
@@ -1400,7 +1402,7 @@ function briefAtStart(root) {
   if (!fs.existsSync(path.join(root, '.planning', 'turbo'))) return false;
   let ran = false;
   try {
-    ran = fs.readdirSync(runDir(root)).length > 0;
+    ran = fs.readdirSync(runDir(root)).some((n) => !['lead.json', 'full-told.json'].includes(n));
   } catch { /* no run directory: turbo never ran here */ }
   const config = loadConfig(root);
   // v0.13.0: a led project gets it from its first session on: that session leads it
@@ -1522,6 +1524,9 @@ async function main() {
       else printStatus(sup, running, { ...statusOpts(root, config), attended, closed });
       const ahead = aheadWords(aheadNow(root), config.lang);
       if (ahead) out(ahead);
+      const stop = !running && sup && !sup.finished ? readOwnerStop(root) : null;
+      const stopped = stop ? w.stopped[config.lang === 'ru' ? 'ru' : 'en'](stop) : null;
+      if (stopped) out(stopped);
       for (const f of ownerRequests) out(`owner request: ${f}`);
       // the rulings on the read of #43: a refused push stands until it is pushed, its card answered or not
       for (const r of standingRefusals(root)) out(refusalLine(r, config.lang, { lead }));
@@ -1559,7 +1564,10 @@ async function main() {
       try {
         prevStop = readOwnerStop(root);
       } catch { /* none */ }
-      if (fs.existsSync(path.dirname(runDir(root)))) writeOwnerStop(root);
+      // --by agent: the session that leads the project stops it for its own work, never at the user's word
+      const by = flag(args, '--by');
+      if (by && by !== 'agent') die(`${STOP_USAGE}; nothing was done`, 2);
+      if (fs.existsSync(path.dirname(runDir(root)))) writeOwnerStop(root, undefined, by ? { by } : {});
       const sup = readJson(supPath(root), null);
       stopDaemon(root, sup);
       // supervisor.json may be missing (never started) or unreadable for any reason: this
@@ -1649,7 +1657,7 @@ async function main() {
           const state = page.status === 0 ? String(page.stdout ?? '') : '';
           const config = loadConfig(root);
           if (leads(config)) {
-            const pages = leadPages({ state, journal: journalText(root, 'show'), turboRun: `node "${SELF.replace(/\\/g, '/')}"`, deploys: deploysItself(config), attended: attendedPhases(root).map((a) => a.phase) });
+            const pages = leadPages({ state, journal: journalText(root, 'show'), turboRun: `node "${SELF.replace(/\\/g, '/')}"`, deploys: deploysItself(config), github: config.push?.mode !== 'off', attended: attendedPhases(root).map((a) => a.phase) });
             process.stdout.write(pages.join(PAGE_BREAK));
           } else if (state.trim()) {
             const untold = untoldOfFull(root);
@@ -1712,6 +1720,8 @@ async function main() {
         // session that asks for the page reads nothing about it
         noWay: chosenWay(config) === null && !leads(config) && !process.env.TURBO_LANE && !process.env.TURBO_BUILD_LANE && !isSlot(root) && fs.existsSync(path.join(root, '.planning', 'turbo', 'config.json')),
         supervisor: { running: supAlive(sup, config.poll_seconds), damaged: Boolean(damaged) },
+        // v0.13.0: a led project whose run the user stopped: its session starts none before their word
+        ...(leads(config) && [readOwnerStop(root)].some((x) => x && x.by !== 'agent') ? { stoppedByUser: true } : {}),
         milestone,
         phases,
         phasesError,
@@ -1768,7 +1778,10 @@ async function main() {
     }
     case 'config': {
       // v0.12.0 (lib/cli-config.mjs, /turbo-config): the ways of working; a lane may look, never write
-      if (['apply', 'keep'].includes(pos[0])) refuseInLane(`config ${pos[0]}`);
+      if (['apply', 'keep', 'folder', 'told'].includes(pos[0])) {
+        refuseInLane(`config ${pos[0]}`);
+        if (process.env.TURBO_BUILD_LANE) die(`refused: config ${pos[0]} is the owner's: a build role never runs it`);
+      }
       return runConfigCommand(args, { root, out, deps: { busy: () => runsHere(root), validate: runtimeConfig } });
     }
     case 'wait': {

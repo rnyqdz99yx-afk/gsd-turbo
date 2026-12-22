@@ -1746,6 +1746,7 @@ test('attend N where Claude leads the project: the leading session takes the slo
   p.setClaude({ agents: [{ id: 'abc111', name: laneSessionName(p.root, '4'), cwd: slot(1), state: 'working' }] });
   const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
   fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), lead: true }));
+  fs.writeFileSync(path.join(runDirOf(p.root), 'lead.json'), '{"deploy":false}');
   const me = '11111111-2222-4333-8444-555555555555';
   const attend = (id) => runAsync(['attend', '4'], p.root, { ...env, CLAUDE_CODE_SESSION_ID: id });
   let r = await attend(me);

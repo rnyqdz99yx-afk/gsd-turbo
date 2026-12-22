@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { LEAD_PAGE_MAX, PAGE_BREAK, SESSION_START_HEAD, leadHead, leadPages } from '../lib/brief.mjs';
-import { initConfig } from '../lib/config.mjs';
+import { LEAD_PAGE_MAX, PAGE_BREAK, SESSION_START_HEAD, leadHead, leadPages, nextSteps } from '../lib/brief.mjs';
+import { agreeHere, initConfig } from '../lib/config.mjs';
 import { NEW_WAY } from '../lib/lead-offer.mjs';
 import { journalText, untoldOfFull } from '../lib/lead.mjs';
 import { slotRecordFile } from '../lib/paths.mjs';
@@ -21,6 +21,7 @@ const start = (cwd, env = {}, args = []) => {
 function led(over = { lead: true }) {
   const root = controlProject();
   initConfig(root, over);
+  if (over.lead) agreeHere(root, { deploy: over.way_deploy === true });
   gitIn(root, 'add', '-A');
   gitIn(root, 'commit', '-qm', 'config');
   return root;
@@ -32,6 +33,9 @@ test('a led project gets the page from its first session on: the orders, no jour
   assert.match(page, /^gsd-turbo: YOU LEAD THIS PROJECT, in this session\. .*knows no turbo command\. Every command on this page is yours to run, never theirs to type\.\n\n1\. Load the turbo-controller skill now and follow its section "The full way"\.\n2\. Start the quiet watch in the background \(Bash, run_in_background\): `turbo-run wait`/);
   assert.match(page, /3\. There is no journal yet: the first pause writes it/);
   assert.match(page, /4\. Ask the owner before each deploy: they have not agreed/);
+  assert.match(page, /5\. Push nothing, whatever a skill or a section says: GitHub is off in this project/);
+  assert.match(page, /The one end that is no notice is "a newer wait took over": start none then/);
+  assert.doesNotMatch(start(led({ lead: true, push: { mode: 'after-phase' } })), /Push nothing/);
   assert.match(page, /`turbo-run` here is `node ".*\/bin\/turbo-run\.mjs"`/);
   assert.match(page, /\n\n# turbo brief: .*\n[\s\S]*## Turbo now\n\n- supervisor: not running \(never started\)/);
   assert.doesNotMatch(page, /information, not a request/);
@@ -126,4 +130,35 @@ test('a project set up before the way full hears of it once, changes nothing by 
   const keep = spawnSync(process.execPath, [BIN, 'config', 'keep', '--yes'], { cwd: bare, encoding: 'utf8', windowsHide: true, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '' } });
   assert.equal(keep.status, 0, keep.stderr);
   assert.equal(untoldOfFull(bare), false);
+  // /turbo-update told of it and notes that
+  fs.rmSync(path.join(bare, '.planning', 'turbo', 'run', 'full-told.json'));
+  const told = () => spawnSync(process.execPath, [BIN, 'config', 'told'], { cwd: bare, encoding: 'utf8', windowsHide: true, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '' } }).stdout;
+  assert.match(told(), /^noted: /);
+  assert.equal(untoldOfFull(bare), false);
+  assert.match(told(), /^nothing to note: /);
+});
+
+test('whose stop it was: the user\'s is said in status and on the page, and nobody is told to start again; the leading session\'s own stop says that; without lead nothing of it', () => {
+  const run = (root, args) => {
+    const r = spawnSync(process.execPath, [BIN, ...args], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home') } });
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  };
+  const stopped = (over, args) => {
+    const root = led(over);
+    const dir = path.join(root, '.planning', 'turbo', 'run');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'supervisor.json'), JSON.stringify({ pid: null, updatedAt: '2026-01-05T10:00:00.000Z', lane: null }));
+    const r = run(root, ['stop', ...args]);
+    assert.equal(r.code, 0, r.err);
+    return root;
+  };
+  const user = stopped({ lead: true }, []);
+  assert.match(run(user, ['status']).out, /^stopped at the user's word at \d{4}-.*: it starts again when the user says so$/m);
+  assert.equal(JSON.parse(run(user, ['brief', '--json']).out).stoppedByUser, true);
+  assert.deepEqual(nextSteps({ supervisor: { running: false }, phases: [{ number: '3' }], stoppedByUser: true }), ['the user stopped the run: start it only when they say so']);
+  const agent = stopped({ lead: true, lang: 'ru' }, ['--by', 'agent']);
+  assert.match(run(agent, ['status']).out, /^остановлено Claude в .* для своей работы: он сам запустит снова$/m);
+  assert.equal(JSON.parse(run(agent, ['brief', '--json']).out).stoppedByUser, undefined);
+  assert.doesNotMatch(run(stopped({}, []), ['status']).out, /stopped/);
+  assert.equal(run(agent, ['stop', '--by', 'me']).code, 2);
 });

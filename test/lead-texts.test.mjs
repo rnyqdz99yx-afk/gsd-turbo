@@ -11,7 +11,7 @@ import { haltQuestion, stepPrompt } from '../lib/build.mjs';
 import { LEAD_ASK_RULE, laneSystemPrompt } from '../lib/lane-prompt.mjs';
 import { ownerQuestionText } from '../lib/roles.mjs';
 import { describeConfig, notesFor, planChanges, SET_UP, WAYS } from '../lib/workflow-config.mjs';
-import { DEFAULTS, deepMerge, initConfig } from '../lib/config.mjs';
+import { DEFAULTS, agreeHere, deepMerge, initConfig } from '../lib/config.mjs';
 import { leadOffer } from '../lib/lead-offer.mjs';
 import { withoutCommands } from '../lib/lead.mjs';
 import { MESSAGE_KEYS, msg } from '../lib/messages.mjs';
@@ -112,6 +112,7 @@ function sittingProject(lead, lang = 'en') {
   const root = tmpDir('sitting');
   fs.mkdirSync(path.join(root, '.planning', 'phases', '93-live'), { recursive: true });
   initConfig(root, { lang, lead });
+  agreeHere(root);
   const plan = `---\nphase: 93-live\nplan: 01\n---\n<tasks>\n<task type="checkpoint:human-action" gate="blocking-human">\n  <name>Task 2: Live sitting</name>\n  <action>The orchestrator conducts this live sitting together with the owner.</action>\n  <instructions>The live sitting needs the owner's replies while it runs.</instructions>\n  <resume-signal>Type "done"</resume-signal>\n</task>\n</tasks>\n`;
   fs.writeFileSync(path.join(root, '.planning', 'phases', '93-live', '93-01-PLAN.md'), plan);
   return root;
@@ -169,6 +170,7 @@ test('the build\'s and the push card, the acceptance request, the way back from 
     for (const hits of [[{ file: 'a.log', kind: 'forbidden name *.log', hash: 'h1' }], [{ file: '.env', kind: 'forbidden name .env', hash: 'h2' }, { file: 'a.js', line: 3, kind: 'credential assignment', hash: 'h3' }]]) {
       const root = tmpDir('push');
       initConfig(root, { lead: true, lang });
+      agreeHere(root);
       raisePushCard(root, '93', { refusal: 'r1', sha: 'a'.repeat(40), remote: 'origin', branch: 'main', findings: hits.map(({ file, kind }) => ({ file, kind })), allowable: hits }, { lang });
       const q = readQuestions(root, '93')[0];
       for (const t of [q.question, q.context, ...q.options.flatMap((o) => [o.label, o.description])]) clean(t, `push ${lang}`);
@@ -218,6 +220,7 @@ test('what the settings say, the screen that asks for the yes and the notes of t
 function busyProject(lang, lead) {
   const root = tmpDir('busy');
   initConfig(root, { lang, lead });
+  agreeHere(root);
   const run = path.join(root, '.planning', 'turbo', 'run');
   const put = (name, v) => {
     fs.mkdirSync(path.dirname(path.join(run, name)), { recursive: true });
@@ -268,6 +271,7 @@ test('withoutCommands takes out what names a command, in brackets or as a part o
     ['npm ci in api failed (exit 1); turbo does not run it again until turbo-run start or resume', 'npm ci in api failed (exit 1)'],
     ['a live step: log in to the shop, then press Go', 'a live step: log in to the shop, then press Go'],
     ['run /turbo-autonomous attend 3', ''],
+    ['items 2, 3 were not tested; test them with /gsd-verify-work 3', 'items 2, 3 were not tested'],
     ['', ''], [null, ''],
   ]) assert.equal(withoutCommands(text), want, String(text));
 });

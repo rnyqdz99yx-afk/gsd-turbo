@@ -140,7 +140,7 @@ test('an unknown flag or a stray argument on stop, start or doctor is an error: 
   const s = gitProject();
   const before = [tree(s.root), tree(s.home), s.state()];
   const cases = [
-    [['stop', '--force'], /^turbo-run stop: unknown flag --force; nothing was done\nusage: turbo-run stop \[--project <root>\]\n$/],
+    [['stop', '--force'], /^turbo-run stop: unknown flag --force; nothing was done\nusage: turbo-run stop \[--by agent\] \[--project <root>\]\n$/],
     [['stop', '12.3'], /^turbo-run stop: it takes no argument \(got "12\.3"\); nothing was done\nusage: turbo-run stop/],
     [['stop', '--project', s.root, '--now'], /^turbo-run stop: unknown flag --now; nothing was done/],
     [['start', '--frm', '3'], /^turbo-run start: unknown flag --frm; nothing was done\nusage: turbo-run start \[--from <phase>\] \[--to <phase>\] \| start --only <phase> \| start --all\n$/],

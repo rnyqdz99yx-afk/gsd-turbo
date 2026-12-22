@@ -548,7 +548,14 @@ test('one wait per project: an older one ends when a newer one claims the place,
     },
   });
   assert.equal(await w.wait({}), 0);
-  assert.deepEqual([w.sleeps, w.said], [4, ['turbo-run wait: a newer wait took over; this one ends']]);
+  assert.equal(w.sleeps, 4);
+  assert.deepEqual(w.said, ['turbo-run wait: a newer wait took over; this one ends. This is no notice: do not start another wait. When that is not this chat (turbo-run journal where prints its id), another chat leads this project now: tell the user so once, and leave the project to it.']);
+  // who started it is read from its claim: this very chat again, or another one
+  for (const [session, re] of [['me', /do not start another wait\.$/], ['other', /It was started by session other\. When that is not this chat .*, another chat leads this project now: tell the user so once/]]) {
+    const again = watcher(root, { session: 'me', onSleep: (n) => { if (n === 2) writeJsonAtomic(runFile(root, 'wait-pid.json'), { pid: process.pid, token: 'another', session, at: iso(START) }); } });
+    assert.equal(await again.wait({}), 0);
+    assert.match(again.said.at(-1), re);
+  }
   assert.equal(JSON.parse(fs.readFileSync(runFile(root, 'wait-pid.json'), 'utf8')).token, 'another', 'the newer claim stays');
 });
 

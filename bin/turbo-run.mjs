@@ -67,7 +67,7 @@ import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from
 import { CONFIG_USAGE, runConfigCommand } from '../lib/cli-config.mjs';
 import { leavePlan } from '../lib/claude-settings.mjs';
 import { NEW_WAY } from '../lib/lead-offer.mjs';
-import { deploysItself, journalText, leads, leadsAt, slotsFolderOf, toldOfFull, untoldOfFull } from '../lib/lead.mjs';
+import { deploysItself, journalText, leads, leadsAt, slotsFolderOf, toldOfFull, untoldOfFull, withoutCommands } from '../lib/lead.mjs';
 import { statusWords } from '../lib/status-words.mjs';
 import { chosenWay } from '../lib/workflow-config.mjs';
 import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
@@ -496,7 +496,8 @@ function printLanes(sup, { root = null, attended, questions, lang, lead = false,
   }
   // Seen live 2026-12-02: a slot the supervisor refused at its last preparation (supervisor.json slotRefused): why fewer lanes run
   for (const [k, r] of Object.entries(sup.slotRefused && typeof sup.slotRefused === 'object' ? sup.slotRefused : {})) {
-    out(`slot ${k} not used (refused at ${r?.at || '-'}): ${String(r?.why ?? '').replace(/\s+/g, ' ').slice(0, 400)}`);
+    const why = String(r?.why ?? '').replace(/\s+/g, ' ');
+    out(`slot ${k} not used (refused at ${r?.at || '-'}): ${(lead ? withoutCommands(why) : why).slice(0, 400)}`);
   }
 }
 

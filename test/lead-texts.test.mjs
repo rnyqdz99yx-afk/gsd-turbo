@@ -13,6 +13,7 @@ import { ownerQuestionText } from '../lib/roles.mjs';
 import { describeConfig, notesFor, planChanges, SET_UP, WAYS } from '../lib/workflow-config.mjs';
 import { DEFAULTS, deepMerge, initConfig } from '../lib/config.mjs';
 import { leadOffer } from '../lib/lead-offer.mjs';
+import { withoutCommands } from '../lib/lead.mjs';
 import { MESSAGE_KEYS, msg } from '../lib/messages.mjs';
 import { raisePushCard } from '../lib/push.mjs';
 import { buildQuestion, readQuestions, refreshQuestions, stopQuestion, writeQuestions } from '../lib/questions.mjs';
@@ -100,6 +101,8 @@ test('every notification, desktop and Telegram, in both languages; without lead 
   }
   assert.ok(named > 40, 'the plain ones do name commands');
   assert.equal(msg('ru', 'laneHalted', vars).body, 'Перезапусков без продвижения: 3; супервизор остановился. Лог: l. Попробовать снова: /turbo-autonomous resume 93');
+  // a recorded reason or error that names a command loses that part, and only that
+  assert.equal(msg('en', 'laneNeedsOwner', { phase: '3', reason: 'items 1, 2 were not tested; if they stay, confirm: turbo-run uat defer 3 1,2; or test them now' }, { lead: true }).body, "items 1, 2 were not tested; if they stay, confirm: or test them now. The rest is in the project's chat with Claude.");
   // the lane markup's title keeps its rule
   assert.match(msg('en', 'questionsReady', { ...vars, phase: 'annotate' }, { lead: true }).title, /^Lane markup/);
 });
@@ -222,7 +225,8 @@ function busyProject(lang, lead) {
   const at = new Date().toISOString();
   const later = new Date(Date.now() + 3600e3).toISOString();
   const lane = (phase, over) => ({ key: phase, job: 'phase', phase, slot: Number(phase), slotPath: path.join(root, '..', `lane-${phase}`), sessionId: `s${phase}`, launchedAt: at, restarts: 0, mode: 'full', ...over });
-  put('supervisor.json', { pid: process.pid, updatedAt: at, startedAt: at, lanesMode: 'slots', lanes: { 1: lane('1', {}), 2: lane('2', { halted: { why: 'noProgress', at } }), 3: lane('3', {}), 4: lane('4', { limit: { id: 's4', resets: '5pm', until: later } }) } });
+  put('supervisor.json', { pid: process.pid, updatedAt: at, startedAt: at, slotRefused: { 3: { at, why: 'its settings are not valid JSON: fix it, then run turbo-run lanes setup again' } }, lanesMode: 'slots', lanes: { 1: lane('1', {}), 2: lane('2', { halted: { why: 'noProgress', at } }), 3: lane('3', {}), 4: lane('4', { limit: { id: 's4', resets: '5pm', until: later } }) } });
+  put('p3.json', { phase: '3', status: 'needs-owner', reason: 'owner question ask-1: which one; see turbo-run questions 3', at: later });
   put('p1-attend.json', { phase: '1', at, sessionId: 's1', owner: null });
   put('p3-questions.json', [{ id: 'ask-1', phase: '3', kind: 'decision', question: 'Which one?', context: '', options: [{ label: 'A', description: '' }], state: 'open', stopped: true, rev: 1, source: 'lane' }]);
   put('parked.json', { 9: { at } });
@@ -241,7 +245,7 @@ test('turbo-run status and the live view of a busy project: with lead nothing to
       assert.equal(r.status, 0, r.stderr);
       for (const re of [/attended: phase 1/, /stopped \(noProgress\)/, /usage limit/, /parked: phase 9/, lang === 'ru' ? /вопрос к вам: фаза 3/ : /owner question: phase 3/, lang === 'ru' ? /режим «ушёл»/ : /away: since/, lang === 'ru' ? /принято автоматически: фаза 5/ : /auto-answered: phase 5/, lang === 'ru' ? /отправка отклонена: фаза 6/ : /push refused: phase 6/]) assert.match(r.stdout, re);
       if (lead) for (const l of r.stdout.split('\n')) clean(l, `status ${lang}`);
-      else for (const re of [/turbo-run attend 1 --done/, /turbo-run resume 2/, /turbo-run limit-reset/, /turbo-run park 9 --undo/, /\/turbo-autonomous answer/, /turbo-run back/, /turbo-run answer 5 05-01-t1 --undo/, /turbo-run push-allow 6/, /watch: claude attach s3/, /claude --resume abcdef123456/]) assert.match(r.stdout, re);
+      else for (const re of [/turbo-run attend 1 --done/, /turbo-run resume 2/, /turbo-run limit-reset/, /turbo-run park 9 --undo/, /\/turbo-autonomous answer/, /turbo-run back/, /turbo-run answer 5 05-01-t1 --undo/, /turbo-run push-allow 6/, /watch: claude attach s3/, /slot 3 not used .*turbo-run lanes setup again/, /claude --resume abcdef123456/]) assert.match(r.stdout, re);
       const config = JSON.parse(fs.readFileSync(path.join(root, '.planning', 'turbo', 'config.json'), 'utf8'));
       const sup = JSON.parse(fs.readFileSync(path.join(root, '.planning', 'turbo', 'run', 'supervisor.json'), 'utf8'));
       const view = buildView({ root, sup, running: true, config, env: { CLAUDE_CONFIG_DIR: tmpDir('home') }, commits: () => [] });
@@ -254,6 +258,17 @@ test('turbo-run status and the live view of a busy project: with lead nothing to
       } else for (const t of [text, drawn]) assert.match(t, /turbo-run answer 5 05-01-t1 --undo/);
     }
   }
+});
+
+test('withoutCommands takes out what names a command, in brackets or as a part of its own, and nothing else', () => {
+  for (const [text, want] of [
+    ['gsd-core not found (run turbo-run doctor)', 'gsd-core not found'],
+    ['x.json is not valid JSON (line 3): fix it, then run turbo-run lanes setup again', 'x.json is not valid JSON (line 3): fix it'],
+    ['npm ci in api failed (exit 1); turbo does not run it again until turbo-run start or resume', 'npm ci in api failed (exit 1)'],
+    ['a live step: log in to the shop, then press Go', 'a live step: log in to the shop, then press Go'],
+    ['run /turbo-autonomous attend 3', ''],
+    ['', ''], [null, ''],
+  ]) assert.equal(withoutCommands(text), want, String(text));
 });
 
 test('a session that writes to the owner is told so where Claude leads the project, and its prompt is as before where not', () => {

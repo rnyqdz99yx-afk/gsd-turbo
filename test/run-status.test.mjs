@@ -145,7 +145,8 @@ test('#52: every other pair of state and status reads as before', () => {
   }
   const blocked = { state: 'blocked', status: 'idle' };
   assert.deepEqual([isAgentAlive(blocked), turnEnded(blocked), inferStatus({ agent: blocked, phase: phase(), launchedAt: T0 })], [true, true, 'blocked']);
-  // an ended state stays ended whatever the status says
+  // 2.1.354 lists done with the status busy, and a pid, while a background shell outlives the turn: the state decides,
+  // the turn has ended (a lane session is removed before anything starts in its place)
   const done = { state: 'done', status: 'busy', pid: 4242 };
   assert.deepEqual([isAgentAlive(done), turnEnded(done), inferStatus({ agent: done, phase: phase(), launchedAt: T0 })], [false, true, 'paused-context']);
   // an idle status makes no unknown state known

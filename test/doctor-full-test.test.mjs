@@ -72,7 +72,7 @@ test('green: runBaseTests as the build calls it for its phase base (alone by bui
   assert.equal(out.ok, true);
   assert.deepEqual(out.lines, [{ name: 'full-test', ok: true, detail: 'green at abc1234: 1 test.full entry ran full in 3 min 12 s' }]);
   assert.deepEqual(out.fullTest, { ran: true, result: 'green', ok: true, detail: out.lines[0].detail, sha: SHA, entries: 1, timeoutMin: 120, seconds: 192, log: LOG, code: 0 });
-  assert.deepEqual(r.said, ["full-test: every test.full entry (1) runs full at abc1234, the commit HEAD names, in a fresh worktree made as the build path makes its phase-base worktree (node_modules linked, lanes.copy copied, the turbo config taken from this checkout as it is now); uncommitted code is not in it; each run may take up to 120 min (build.timeout_min), and red test files run again alone (build.flake_rerun)"]);
+  assert.deepEqual(r.said, ["full-test: every test.full entry (1) runs full at abc1234, the commit HEAD names, in a fresh worktree made as the build path makes its phase-base worktree (node_modules as hard links, lanes.copy copied, the turbo config taken from this checkout as it is now); uncommitted code is not in it; each run may take up to 120 min (build.timeout_min), and red test files run again alone (build.flake_rerun)"]);
   assert.deepEqual(r.registered, [['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM']], 'handlers while the run goes');
   assert.equal(r.handlers.size, 0, 'and none after it');
   assert.equal(r.released, 1);

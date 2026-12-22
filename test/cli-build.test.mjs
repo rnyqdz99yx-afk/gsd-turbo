@@ -155,6 +155,18 @@ test('a work plan made ahead: status says so, in the owner\'s language, and that
   assert.deepEqual([readQuestions(ru.root, '5'), readAhead(ru.root, '5').state, readAhead(ru.root, '5').asked.length], [[], 'failed', 1]);
 });
 
+test('stop with a config that cannot be read: a slicing ahead is ended all the same, one warning names what stays, and the stop goes on to its end', async (t) => {
+  const p = buildProject();
+  const child = slicingAhead(t, p.root);
+  fs.writeFileSync(path.join(p.root, '.planning', 'turbo', 'config.json'), '{ "max_lanes": 2, }');
+  const r = run(p.root, ['stop'], noSessionsClaude());
+  assert.match(r.out, /^phase 5: its slicing ahead is thrown away \(the run was stopped\).*\nstopped$/m, r.err);
+  assert.match(r.err, /^warn: phase 5: the worktree of its slicing ahead stays until a supervisor starts: invalid turbo config /m);
+  assert.equal(r.code, 0);
+  for (let i = 0; i < 50 && pidAlive(child.pid); i++) await sleep(100);
+  assert.deepEqual([pidAlive(child.pid), readAhead(p.root, '5')], [false, null]);
+});
+
 test('slice-ahead is the supervisor\'s: a usage line, never in a lane, and nothing without its record', () => {
   const p = buildProject();
   const bare = run(p.root, ['slice-ahead']);

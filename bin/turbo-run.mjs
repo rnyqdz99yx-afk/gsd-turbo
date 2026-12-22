@@ -1087,7 +1087,13 @@ function stopLanes(root, before, { prevStop = null } = {}) {
   }
   // a slicing ahead has nothing to finish: it ends at once; the next start may begin it anew, unless the owner answered
   // a question of it: then that answer waits for the phase's own slicer
-  for (const rec of aheadRecords(root)) if (aheadWorking(rec)) dropAhead(root, rec.phase, 'the run was stopped', { keep: rec.asked.length > 0, log: out });
+  for (const rec of aheadRecords(root).filter(aheadWorking)) {
+    try {
+      dropAhead(root, rec.phase, 'the run was stopped', { keep: rec.asked.length > 0, log: (l) => (l.startsWith('warn: ') ? warn(l.slice(6)) : out(l)) });
+    } catch (e) {
+      warn(`phase ${rec.phase}: its slicing ahead was not thrown away: ${String(e?.message ?? e).split(/\r?\n/)[0]}`);
+    }
+  }
   const claude = ownerClaude(root);
   const list = () => { try { return claude.list(); } catch (e) { return e; } };
   let ok = true;

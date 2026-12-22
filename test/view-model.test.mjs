@@ -800,7 +800,7 @@ test('a clock that failed to start at the first read is started by /turbo-view',
 // Gap 1 (v0.4.0): the pane comes back by itself when a session starts or resumes (claude --resume after a crash). A
 // fresh copy of the module per test, a fake $ whose clock works; nothing is drawn unless the test draws it.
 const CRASHED = () => calm({ supervisor: STOPPED_SUP }); // the machine went down: no supervisor, its lane recorded running
-async function session(name, { surfaces = ['terminal'], placed = [true], read = CRASHED() } = {}) {
+async function session(name, { surfaces = ['terminal'], placed = [true], read = CRASHED(), cwd = '/work', files = ['/work/.planning', '/work/.planning/turbo'], brief = '# turbo brief: work\n' } = {}) {
   const { register } = await import(`../mod/hooks/register.mjs?${name}`);
   const hooks = {};
   register((event, a, b) => {
@@ -814,10 +814,10 @@ async function session(name, { surfaces = ['terminal'], placed = [true], read = 
   const opens = [];
   const asked = [];
   const $ = {
-    session: { cwd: async () => '/work', surfaces: async () => surfaces },
-    fs: { exists: async (p) => ['/work/.planning', '/work/.planning/turbo', BIN, '/usr/bin/node'].includes(p) },
+    session: { cwd: async () => cwd, surfaces: async () => surfaces },
+    fs: { exists: async (p) => [...files, BIN, '/usr/bin/node'].includes(p) },
     env: { get: async (n) => ({ CLAUDE_CONFIG_DIR: '/home/dev/.claude', PATH: '/usr/bin' })[n] },
-    process: { run: async (argv) => (argv[2] === 'brief' ? (briefs.push(argv), { exitCode: 0, stdout: '# turbo brief: work\n', stderr: '' }) : (runs.push(argv), { exitCode: 0, stdout: JSON.stringify(read), stderr: '' })) },
+    process: { run: async (argv) => (argv[2] === 'brief' ? (briefs.push(argv), { exitCode: 0, stdout: brief, stderr: '' }) : (runs.push(argv), { exitCode: 0, stdout: JSON.stringify(read), stderr: '' })) },
     clock: { sleep: () => new Promise(() => {}), every: (ms) => ({ ms, cancel() {} }) },
     ui: {
       open: async (o) => (opens.push(o), { isPlaced: placed[Math.min(opens.length - 1, placed.length - 1)] }),
@@ -841,6 +841,20 @@ test('v0.10.0: every classic SessionStart hands the brief to the model in a turb
     assert.deepEqual(r, { additionalContext: ['# turbo brief: work'] }, name);
     assert.deepEqual(s.briefs, [['/usr/bin/node', '/home/dev/.claude/turbo/bin/turbo-run.mjs', 'brief', '--session-start', '--project', '/work']], name);
   }
+});
+
+test('v0.12.3: a led project\'s page reaches the model as strings of their own, the journal in one; in the folder of a project\'s slots turbo-run is asked too, elsewhere never', async () => {
+  const led = await session('brief-led', { brief: 'the orders\n\nthe state\n\f# The journal\n- NOW (x)\n' });
+  await led.start();
+  assert.deepEqual(await led.classic('startup'), { additionalContext: ['the orders\n\nthe state', '# The journal\n- NOW (x)'] });
+  const slots = await session('brief-slots', { cwd: '/app.turbo', files: ['/app.turbo/lane-2/.git/turbo-lane.json'], brief: 'open /app instead\n' });
+  await slots.start();
+  assert.deepEqual(await slots.classic('startup'), { additionalContext: ['open /app instead'] });
+  assert.deepEqual(slots.briefs, [['/usr/bin/node', '/home/dev/.claude/turbo/bin/turbo-run.mjs', 'brief', '--session-start', '--project', '/app.turbo']]);
+  assert.deepEqual([slots.runs, slots.opens], [[], []], 'no live view there');
+  const none = await session('brief-none', { cwd: '/plain', files: [] });
+  await none.start();
+  assert.deepEqual([await none.classic('startup'), none.briefs], [{}, []]);
 });
 
 test('a session that resumes in a terminal reads the run and opens the pane by itself, before any band draw or /turbo-view (Gap 1)', async () => {

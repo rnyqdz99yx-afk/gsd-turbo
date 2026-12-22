@@ -17,7 +17,7 @@ import { createGh } from '../lib/ci.mjs';
 import { readLaneStatus, writeLaneStatus, isAgentAlive, LANE_STATUSES, ownerNeededPreps } from '../lib/run-status.mjs';
 import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv } from '../lib/claude.mjs';
 import { loadPhases, normalizePhaseId, readVersion, versionClass } from '../lib/gsd.mjs';
-import { NOT_READ_AT_START, SESSION_START_HEAD, briefText, capPage, phasesKey, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
+import { NOT_READ_AT_START, PAGE_BREAK, SESSION_START_HEAD, briefText, capPage, leadPages, phasesKey, slotsFolderLine, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
 import { closeRefused, heldAfterMerge, mergeSettled, mergeState } from '../lib/merge.mjs';
 import { asideAllowed } from '../lib/prep.mjs';
@@ -66,7 +66,8 @@ import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../l
 import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from '../lib/update.mjs';
 import { CONFIG_USAGE, runConfigCommand } from '../lib/cli-config.mjs';
 import { leavePlan } from '../lib/claude-settings.mjs';
-import { leads, leadsAt } from '../lib/lead.mjs';
+import { NEW_WAY } from '../lib/lead-offer.mjs';
+import { deploysItself, journalText, leads, leadsAt, slotsFolderOf, toldOfFull, untoldOfFull } from '../lib/lead.mjs';
 import { statusWords } from '../lib/status-words.mjs';
 import { chosenWay } from '../lib/workflow-config.mjs';
 import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
@@ -1377,8 +1378,10 @@ function briefAtStart(root) {
   try {
     ran = fs.readdirSync(runDir(root)).length > 0;
   } catch { /* no run directory: turbo never ran here */ }
-  if (!ran) return false;
-  return loadConfig(root).brief?.session_start !== false;
+  const config = loadConfig(root);
+  // v0.12.3: a led project gets it from its first session on: that session leads it
+  if (!ran && !leads(config)) return false;
+  return config.brief?.session_start !== false;
 }
 
 async function main() {
@@ -1609,9 +1612,24 @@ async function main() {
       // never a failure of the session start (exit 0 always)
       if (args.includes('--session-start')) {
         try {
-          if (!briefAtStart(root)) return 0;
+          if (!briefAtStart(root)) {
+            // v0.12.3: a session opened in the folder of a led project's slots: one line, where to open it instead
+            const dir = root ?? process.cwd();
+            const control = process.env.TURBO_LANE || process.env.TURBO_BUILD_LANE || fs.existsSync(path.join(dir, '.planning')) ? null : slotsFolderOf(dir);
+            if (control) out(slotsFolderLine(control));
+            return 0;
+          }
           const page = spawnSync(process.execPath, [SELF, 'brief', '--cached-only'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 60000 });
-          if (page.status === 0 && String(page.stdout ?? '').trim()) process.stdout.write(`${SESSION_START_HEAD}\n\n${capPage(page.stdout)}`);
+          const state = page.status === 0 ? String(page.stdout ?? '') : '';
+          const config = loadConfig(root);
+          if (leads(config)) {
+            const pages = leadPages({ state, journal: journalText(root, 'show'), turboRun: `node "${SELF.replace(/\\/g, '/')}"`, deploys: deploysItself(config), attended: attendedPhases(root).map((a) => a.phase) });
+            process.stdout.write(pages.join(PAGE_BREAK));
+          } else if (state.trim()) {
+            const untold = untoldOfFull(root);
+            process.stdout.write(`${SESSION_START_HEAD}\n\n${untold ? `${NEW_WAY}\n\n` : ''}${capPage(state)}`);
+            if (untold) toldOfFull(root);
+          }
         } catch { /* nothing at all: a session start never fails for turbo */ }
         return 0;
       }
@@ -1666,7 +1684,7 @@ async function main() {
         update: updateNotice('en', { script: SELF }),
         // v0.12.0: no way of working chosen yet (lib/brief.mjs NO_WAY_LINE); the choice is the owner's: a lane or a build
         // session that asks for the page reads nothing about it
-        noWay: chosenWay(config) === null && !process.env.TURBO_LANE && !process.env.TURBO_BUILD_LANE && !isSlot(root) && fs.existsSync(path.join(root, '.planning', 'turbo', 'config.json')),
+        noWay: chosenWay(config) === null && !leads(config) && !process.env.TURBO_LANE && !process.env.TURBO_BUILD_LANE && !isSlot(root) && fs.existsSync(path.join(root, '.planning', 'turbo', 'config.json')),
         supervisor: { running: supAlive(sup, config.poll_seconds), damaged: Boolean(damaged) },
         milestone,
         phases,

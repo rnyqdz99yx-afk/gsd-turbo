@@ -57,9 +57,9 @@ async function findBin($) {
 
 // The absolute node every child process of the mod runs with: the first absolute PATH directory that has it. A bare
 // `node` would be looked up in the project (the child's working directory) first on Windows.
-async function findNode($) {
+async function findNode($, at = root) {
   const pathVar = (await $.env.get('PATH')) || (await $.env.get('Path')) || '';
-  for (const file of nodeCandidates({ pathVar, windows: isWindowsPath(root) })) {
+  for (const file of nodeCandidates({ pathVar, windows: isWindowsPath(at) })) {
     if (await $.fs.exists(file)) return file;
   }
   throw new Error('node not found in PATH');
@@ -93,23 +93,32 @@ async function startReads($) {
 async function sessionBrief($) {
   try {
     if (!root) await locate($);
-    if (!root) return '';
-    await runner($);
-    const r = await $.process.run(briefArgv({ node, turboRun: bin, root }), { cwd: turboDir(bin) || root, timeoutMs: BRIEF_TIMEOUT_MS });
+    // v0.12.3: also in the folder that holds a project's slots, where turbo-run says which folder to open instead
+    const at = root ?? (await slotsFolder($));
+    if (!at) return '';
+    await runner($, at);
+    const r = await $.process.run(briefArgv({ node, turboRun: bin, root: at }), { cwd: turboDir(bin) || at, timeoutMs: BRIEF_TIMEOUT_MS });
     return r?.exitCode === 0 ? String(r.stdout ?? '') : '';
   } catch {
     return '';
   }
 }
 
+// The session's own directory when turbo's slots lie right in it (lane-<k> with turbo's record), else null.
+async function slotsFolder($) {
+  const dir = await $.session.cwd();
+  for (const k of [1, 2, 3]) if (await $.fs.exists(joinPath(dir, `lane-${k}`, '.git', 'turbo-lane.json'))) return dir;
+  return null;
+}
+
 // bin and node as a read or an answer needs them, looked up again when missing: a press after a failed read still
 // answers, or the error says why it cannot.
-async function runner($) {
+async function runner($, at = root) {
   bin = bin || (await findBin($));
   if (!bin) throw new Error('cannot find turbo-run: neither CLAUDE_CONFIG_DIR nor a home directory is set');
   // checked every time: node run on a missing script prints only its loader's stack
   if (!(await $.fs.exists(bin))) throw new Error(`turbo-run not found at ${bin}`);
-  node = node || (await findNode($));
+  node = node || (await findNode($, at));
 }
 
 // One clock for every read: view.refresh_seconds while a surface is attached (also when the surfaces cannot be

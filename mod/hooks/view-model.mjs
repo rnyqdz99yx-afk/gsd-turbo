@@ -1511,12 +1511,13 @@ export const viewArgv = ({ node, turboRun, root }) => [node, turboRun, 'view', '
 // v0.10.0: the brief a session start hands to the model (turbo-run brief --session-start prints it, or nothing in
 // turbo's own sessions, where turbo does not run, when it is turned off and on any failure)
 export const briefArgv = ({ node, turboRun, root }) => [node, turboRun, 'brief', '--session-start', '--project', root];
-// The classic SessionStart result with the page added after what other hooks gave; nothing printed: as it was.
+// The classic SessionStart result with the page added after what other hooks gave; nothing printed: as it was. A form feed
+// parts it into strings of their own (lib/brief.mjs PAGE_BREAK): Claude Code keeps 10,000 characters of each.
 export function withBrief(result, out) {
-  const page = typeof out === 'string' ? out.trim() : '';
-  if (!page) return result;
+  const pages = (typeof out === 'string' ? out : '').split('\f').map((p) => p.trim()).filter(Boolean);
+  if (!pages.length) return result;
   const r = result && typeof result === 'object' ? result : {};
-  return { ...r, additionalContext: [...(Array.isArray(r.additionalContext) ? r.additionalContext : []), page] };
+  return { ...r, additionalContext: [...(Array.isArray(r.additionalContext) ? r.additionalContext : []), ...pages] };
 }
 
 // The directory turbo-run runs in: its install directory (<dir>/bin/turbo-run.mjs → <dir>), never the project, where

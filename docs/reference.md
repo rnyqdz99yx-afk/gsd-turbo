@@ -137,7 +137,7 @@ To watch a phase live, run `claude attach <session id>` (the id is in the status
 The same commands work without the skill, in a bash-compatible shell (Git Bash on Windows):
 
 ```sh
-node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs" doctor   # also: doctor --full-test, init, start [--from <N>] [--to <N>], start --only <N>, start --all, status [--watch], view [--json], stop, limit-reset, resume <phase> [--start], autostart on|off|status, config show|ways|apply <way>|keep, context [<phase>] [--json], adopt scan|plan|reverify|apply, cost <phase> [--compare <phase>] [--json], build <phase> [--resume] [--json]
+node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs" doctor   # also: doctor --full-test, init, start [--from <N>] [--to <N>], start --only <N>, start --all, status [--watch], view [--json], stop, limit-reset, resume <phase> [--start], autostart on|off|status, config show|ways|apply <way>|keep, context [<phase>] [--json], adopt scan|plan|reverify|apply, cost <phase> [--compare <phase>] [--json], build <phase> [--resume] [--json], wait [--once] [--quiet-min <minutes>], journal where|show|entry <file>|rotate|rule <text>
 ```
 
 Below, `turbo-run` stands for this `node …/turbo-run.mjs` call; the installer does not put it on your PATH. Its other subcommands, such as `phase-step`, `staleness`, `gates`, `jobs`, `uat`, `lane-status`, `integrate`, `state-sync`, `context` and `test-changed`, are the deterministic steps the supervisor and the sessions call. You need them only for recovery: `turbo-run gates restore <N>` ([GSD settings turbo writes](#gsd-settings-turbo-writes)), `turbo-run lane-status <N> done` ([Full and safe mode](#full-and-safe-mode)) and `turbo-run state-sync <N>` ([Context and the resume position](#context-and-the-resume-position)). Any `turbo-run` command whose output goes to a reader that stops early (`| head`, `grep -m`, a pager you quit) ends quietly with exit code 0 (since 0.11.7; before, it printed an `EPIPE` stack).
@@ -237,6 +237,54 @@ GSD 1.22 marks a requirement Complete at the phase close by the status word its 
 `turbo-run brief` prints one page for the session that picks the work up again: the milestone's closed and open phases, what `status` shows, the questions that wait for an answer, the owner request files (each once; when the page has no phase list, as at a session start, those of the three latest phases by name and the rest as a count; since 0.11.16, before which the status lines named them a second time), the newest standing notes of each open phase (`--all-notes` for all of them), the requirement rows kept open at a phase close, the last lines of the supervisor log, and what to do next. While the project's config names no [way of working](#ways-of-working-turbo-config), one line at the top names `/turbo-config` (since v0.12.0); while a [newer turbo](#update-turbo-update) is known, one line there names it. It is built at each call from the records turbo and GSD keep, so nobody maintains it and it cannot go stale; `--json` prints the same data. It changes nothing but its own record of GSD's phase list (`.planning/turbo/run/brief-phases.json`), kept while `ROADMAP.md` and the files of the phase directories stay the same, because reading that list from GSD can take seconds in a large project.
 
 **At every session start.** The [turbo-view mod](#live-view) adds the page to the context of each new Claude Code session in a project turbo runs in (at startup, resume, `/clear` and a compaction), so the session starts knowing where the run stands. That is about a thousand tokens per start; the page is cut at 8 KB. It comes from `turbo-run brief --session-start`, which never waits for GSD (a changed roadmap gives the page without the phase list, and says so) and prints nothing in turbo's own sessions (lanes, prep, markup and build roles), where turbo is not set up or has never run, and on any failure; a session start never fails or waits more than 15 s for it. To turn it off for a project, set `"brief": { "session_start": false }` in `.planning/turbo/config.json`. It needs the mod, so a Claude Code older than the mod's minimum, or one an organization manages (where this event skips installed plugins), does not show it.
+
+### The quiet watch (`turbo-run wait`)
+
+`turbo-run wait [--once] [--quiet-min <minutes>]` is for the session that leads a project: started as a background command, it prints nothing while turbo works on its own and ends (exit 0) at the first thing that needs that session. Its end is the one notice; what it printed is one short block that names what happened, the phase and, for a card, its id:
+
+```text
+turbo-run wait, 2026-01-05T14:05:11Z: this happened
+- question card: phase 12, card ask-1
+  Which currency should the report use?
+  1. Euro (recommended) · 2. Dollar · or own words
+  all of it: turbo-run questions --open · answer: turbo-run answer 12 ask-1 --option <k> --by <session|agent>
+Act on it, then start the wait again: turbo-run wait
+```
+
+It ends at:
+
+- a question card; a stop for the owner (a lane or a merge that waits for somebody, a session that ended its turn without a result or stays silent after turbo woke it);
+- a phase halted, merged into the main branch or done, and the end of its discussion (with the path of its `CONTEXT.md`); a merge with no push to wait for is told together with its end, a minute later at most;
+- a prep that failed, merged or stopped for the owner;
+- a push refused, diverged or failed for good (one the supervisor tries again by itself is none);
+- the end of the run, a run that halted, was stopped or can start no phase, checks of the supervisor that keep failing, and a supervisor that crashed or is gone (told after half a minute to two minutes, so a restart is no alarm);
+- the look: `--quiet-min` minutes (1 to 1440, default 60) after the last one, also when a wait was started again in between. It prints whether a run is on, the lanes and the open questions, and, when the GitHub CLI answers for the repository of `push.remote`, each workflow whose newest finished run on the current branch is red and each open Dependabot, code scanning or secret scanning alert, once each. These calls only read. No GitHub remote, no `gh`, no login or no network is silence.
+
+It does not end at a heartbeat, a finished step, the merge of a slice, red tests or a red CI a lane repairs, a flaky test, or a wait for the usage limit.
+
+- **Nothing missed, nothing told twice.** What was told, and how far the supervisor log was read, is kept in `.planning/turbo/run/wait.json`: the next wait tells what happened since the last one. The first wait of a project tells what stands open now, not what happened before it. A wait whose session is no longer open (when `claude agents` had listed it at the start) marks nothing as told, and neither does one whose reader is gone.
+- **One per project.** A newer wait takes over; the older one ends by itself, saying so. Nothing is killed.
+- **With no run on** it says so and goes on with the look alone; a run that starts meanwhile is watched.
+- `--once` makes one look now, prints what is new with the look, marks it as told and ends; a wait that runs goes on.
+- Exit 0 for every end above; 1 when it is refused (no `.planning/`, turbo not set up here, an unknown flag, or a lane or build role calls it: the wait is not theirs) and when turbo's records could not be read for five minutes.
+
+The events come from the records turbo keeps under `.planning/turbo/run/`. Only three are read from the supervisor log, because no record keeps them: a phase done without a merge (`lanes.mode` `checkout`, or closed outside turbo), a prep merged, and why the merge of a prep or markup job waits.
+
+### The journal (`turbo-run journal`)
+
+The resume point of the session that leads a project: a markdown file with standing rules on top, the entry `- NOW (…)`, which is the order of work of the next session, and the one before it as `- Earlier (…)`. Unlike the [resume page](#the-resume-page-turbo-run-brief), which is measured at each call, it holds what only that session knows: what is owed and by whom, and what the user decided. It works in any folder, also without `.planning/` and without git.
+
+- `journal where`: this session's id, whether it is a turbo worker, the journal's path, whether it exists, why it lies there, whether it goes into git, and its archive. It prints no other variable of the environment.
+- `journal show`: the rules that hold (superseded ones left out) and the NOW entry. It asks nobody about the repository, so it never waits for the network.
+- `journal entry <file> [--replace-now] [--dry-run]`: the file's text, joined to one line, starts with `- NOW (` and is at most 8192 bytes. It becomes the top entry, and the NOW entry before it becomes Earlier; `--replace-now` writes the same session's entry again. The first entry makes the journal.
+- `journal rotate [--dry-run]`: every entry but the top two moves word for word into `controller-journal-archive.md`, newest first. Exit 3 when the journal is still over its 48000 bytes: shorten the NOW entry.
+- `journal rule <text>`: one more standing rule with today's date, `- [ ] (2026-01-05) …`, at most 2000 bytes. A rule that no longer holds is marked `- [x] SUPERSEDED <date>` by hand.
+
+Each takes `--project <dir>` (default: the current folder; in a lane's slot, its main checkout). Exit 0, 1 when it is refused (nothing written), 2 for a wrong call. A turbo worker (a lane or a build role) may read; every writing form refuses it.
+
+**Where it lies.** The first journal that exists: `.planning/CONTROLLER-JOURNAL.md` at the top of the repository, `.claude/CONTROLLER-JOURNAL.md`, or `journals/<path of the repository>/CONTROLLER-JOURNAL.md` in your Claude Code config directory. A new one goes to `.planning/` when there is one, else to `.claude/`, and is yours to commit: turbo merges no phase while the main checkout has uncommitted changes.
+
+**A public repository never gets it.** The journal may hold your words. With a remote that is public, or one whose visibility cannot be read (`gh repo view`: no GitHub CLI, no login, no network, another server), a new journal and its archive go to the config directory, outside the repository. A journal that already lies in a repository that is public now is not written any more: the refusal names where to move it. Offline, a journal the repository already holds goes on, with a warning to check before the next push.
 
 ### The nightly GSD check
 

@@ -67,13 +67,14 @@ import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from
 import { CONFIG_USAGE, runConfigCommand } from '../lib/cli-config.mjs';
 import { chosenWay } from '../lib/workflow-config.mjs';
 import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
+import { WAIT_USAGE, quietMinutes, runWait } from '../lib/wait.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config> [args]';
+const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config|wait> [args]';
 const SUPERVISOR_LOG = '.planning/turbo/logs/supervisor.log';
-const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', '--with', '--without', ...WHATIF_VALUE_FLAGS]);
+const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', '--with', '--without', '--quiet-min', ...WHATIF_VALUE_FLAGS]);
 // D12: commands of the owner's that act on the run; typed in a slot (an attend sitting) they act on the control root
-const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 'limit-reset', 'resume', 'attend', 'away', 'back', 'autostart', 'lean', 'update', 'config']);
+const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 'limit-reset', 'resume', 'attend', 'away', 'back', 'autostart', 'lean', 'update', 'config', 'wait']);
 // No path separators: a phase id only ever names p<id>.json inside the run directory.
 const PHASE_ID = /^[A-Za-z0-9._-]+$/;
 const START_USAGE = 'usage: turbo-run start [--from <phase>] [--to <phase>] | start --only <phase> | start --all';
@@ -114,6 +115,7 @@ const COMMAND_USAGE = {
   config: CONFIG_USAGE,
   'install-host': INSTALL_HOST_USAGE,
   'limit-reset': LIMIT_RESET_USAGE,
+  wait: WAIT_USAGE,
   ...PHASE_USAGE,
 };
 const usageLine = (u) => (u.startsWith('usage: ') ? u : `usage: turbo-run ${u}`);
@@ -169,8 +171,8 @@ function helpAsked(cmd, args) {
 const STOP_USAGE = 'usage: turbo-run stop [--project <root>]';
 // #35: limit-reset too (no phase: the limit is the account's). #42: doctor too, since a mistyped --full-test ran plain
 // doctor and exited 0, which read as green (every caller in turbo runs it bare)
-const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--project'], 'limit-reset': ['--project'], doctor: ['--json', '--full-test', '--project'] };
-const OWN_USAGE = { start: START_USAGE, stop: STOP_USAGE, 'limit-reset': LIMIT_RESET_USAGE, doctor: usageLine(DOCTOR_USAGE) };
+const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--project'], 'limit-reset': ['--project'], doctor: ['--json', '--full-test', '--project'], wait: ['--once', '--quiet-min', '--project'] };
+const OWN_USAGE = { start: START_USAGE, stop: STOP_USAGE, 'limit-reset': LIMIT_RESET_USAGE, doctor: usageLine(DOCTOR_USAGE), wait: usageLine(WAIT_USAGE) };
 function refuseStrays(cmd, args) {
   const own = OWN_FLAGS[cmd];
   for (let i = 0; i < args.length; i++) {
@@ -1113,6 +1115,14 @@ function stopLanes(root, before, { prevStop = null } = {}) {
   return 0;
 }
 
+// How long one of wait's looks at GitHub may take, and how often it reads turbo's records: 15 s, or TURBO_WAIT_POLL_MS
+// (50 to 60000; the tests').
+const WAIT_GH_MS = 20000;
+function waitPoll() {
+  const v = Number(process.env.TURBO_WAIT_POLL_MS ?? '');
+  return Number.isInteger(v) && v >= 50 && v <= 60000 ? { pollMs: v } : {};
+}
+
 // The view of the project, read fresh: what view prints and status --watch redraws.
 function readView(root) {
   const config = runtimeConfig(loadConfig(root));
@@ -1724,6 +1734,24 @@ async function main() {
       // v0.12.0 (lib/cli-config.mjs, /turbo-config): the ways of working; a lane may look, never write
       if (['apply', 'keep'].includes(pos[0])) refuseInLane(`config ${pos[0]}`);
       return runConfigCommand(args, { root, out, deps: { busy: () => runsHere(root), validate: runtimeConfig } });
+    }
+    case 'wait': {
+      // the quiet watch of the session that leads the project (lib/wait.mjs): it ends at the first thing that needs it
+      if (!root) die('no .planning directory found');
+      if (process.env.TURBO_LANE || process.env.TURBO_BUILD_LANE) die('refused: wait is for the session that leads the project: a lane never runs it');
+      if (!fs.existsSync(path.dirname(runDir(root)))) die('no .planning/turbo/ in this project: run /turbo-autonomous here first');
+      const minutes = args.includes('--quiet-min') ? quietMinutes(flag(args, '--quiet-min')) : undefined;
+      if (minutes === null) die(`--quiet-min takes a whole number of minutes from 1 to 1440\n${usageLine(WAIT_USAGE)}`);
+      return runWait(root, { once: args.includes('--once'), ...(minutes ? { quietMin: minutes } : {}) }, {
+        alive: (sup) => supAlive(sup, pollOf(root)),
+        // resolved once the text left this process; with nobody to read it, quietOnClosedPipe ends the command
+        say: (text) => new Promise((resolve) => { process.stdout.write(`${text}\n`, (e) => { if (!e) resolve(); }); }),
+        git: createGit(root),
+        gh: createGh(root, { timeout: WAIT_GH_MS }),
+        openSessions: () => createClaude({ root }).openSessions(),
+        session: ownSessionId({ env: process.env }),
+        ...waitPoll(),
+      });
     }
     case 'cost': {
       // Stage 6 M (spec §7): a phase's time and tokens by step and role; --log appends its line to supervisor.log

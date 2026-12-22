@@ -84,5 +84,6 @@ test('turbo-run status --watch with three lanes: the verdict, the summary line, 
     });
     child.on('error', reject);
   });
-  assert.match(out, /^Run — supervisor not running\n3 lanes\nPhase 32 · lane 1 stopped at step: freshness check · \d+m\nPhase 33 · lane 2 stopped at step: freshness check · \d+m\nPhase 35 · lane 3 stopped at step: freshness check · \d+m$/m);
+  // each of the two phase lanes has its steps on a line of its own, the prep has none
+  assert.match(out, /^Run — supervisor not running\n3 lanes\nPhase 32 · lane 1 stopped at step: freshness check · \d+m\n  ■ freshness check  · discussion .*\nPhase 33 · lane 2 stopped at step: freshness check · \d+m\n  ■ freshness check  · discussion .*\nPhase 35 · lane 3 stopped at step: freshness check · \d+m$/m);
 });

@@ -107,10 +107,10 @@ function actMain({ argv, stdin, cwd, resume }) {
   const { execFileSync } = require('child_process');
   const dir = __dirname;
   const scriptFile = path.join(dir, 'script.json');
-  const script = JSON.parse(fs.readFileSync(scriptFile, 'utf8'));
   const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  // sessions run beside each other: one takes from the script at a time (a lock a killed session left is taken over)
-  const shift = (key) => {
+  // sessions run beside each other: one at a time reads the script or takes from it, or one reads the file another has
+  // emptied to write it (a lock a killed session left is taken over)
+  const locked = (fn) => {
     const lock = path.join(dir, 'script.lock');
     for (;;) {
       try {
@@ -124,17 +124,20 @@ function actMain({ argv, stdin, cwd, resume }) {
       }
     }
     try {
-      const now = JSON.parse(fs.readFileSync(scriptFile, 'utf8'));
-      const list = Array.isArray(now[key]) ? now[key] : [];
-      const one = list.shift();
-      now[key] = list;
-      script[key] = list;
-      fs.writeFileSync(scriptFile, JSON.stringify(now, null, 2));
-      return one;
+      return fn(JSON.parse(fs.readFileSync(scriptFile, 'utf8')));
     } finally {
       fs.rmSync(lock, { force: true });
     }
   };
+  const script = locked((now) => now);
+  const shift = (key) => locked((now) => {
+    const list = Array.isArray(now[key]) ? now[key] : [];
+    const one = list.shift();
+    now[key] = list;
+    script[key] = list;
+    fs.writeFileSync(scriptFile, JSON.stringify(now, null, 2));
+    return one;
+  });
   const git = (...a) => String(execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
   const write = (rel, text) => {
     const abs = path.join(cwd, ...rel.split('/'));

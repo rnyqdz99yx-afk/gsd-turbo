@@ -205,7 +205,7 @@ test('close: the tests that may read a planning file changed since run alone; re
   assert.match(a.log(), /planning file\(s\) changed since, and the 1 test file\(s\) that may read them are green/);
   const only = fs.readdirSync(path.join(runDir(a.p.slot), 'build-p5')).filter((f) => f.startsWith('tests-rerun-'));
   assert.equal(only.length, 1);
-  assert.match(fs.readFileSync(path.join(runDir(a.p.slot), 'build-p5', only[0]), 'utf8'), /✔ state/);
+  assert.match(fs.readFileSync(path.join(runDir(a.p.slot), 'build-p5', only[0]), 'utf8'), /^(?:✔|ok 1 -) state/m, 'Node 24 prints the spec format, Node 22 TAP');
 
   const b = await closeSlot(t, { files });
   b.p.writeMain('.planning/size.txt', 'much too long');

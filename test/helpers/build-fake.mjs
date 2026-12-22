@@ -353,10 +353,11 @@ export function claudeHome() {
 // A build project, a scripted act and the fake claude running it, with the build deps that use them.
 // -> { root, phaseDir, rel, git, write, commit, a, f, deps, lines (what ctx.log wrote), notified (the owner's
 // notifications the build sent: { key, vars, lang }; never a real one in a test) }
-export async function buildRig({ project = {}, script = {}, deps = {} } = {}) {
+// made: a project buildProject made already, instead of a new one
+export async function buildRig({ project = {}, script = {}, deps = {}, made = null } = {}) {
   const { runSession, resumeSession } = await import('../../lib/headless.mjs');
   const { fakeClaude } = await import('./fake-claude.mjs');
-  const p = buildProject(project);
+  const p = made ?? buildProject(project);
   const dir = tmpDir('act');
   const a = buildAct(dir, script);
   const f = fakeClaude(dir, { act: a.act });

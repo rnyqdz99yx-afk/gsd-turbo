@@ -145,6 +145,40 @@ test('the phase the scheduler would start next is the one, whatever its number: 
   assert.equal(readAhead(h.root, '6').from.phase, '4');
 });
 
+test('plans of a phase that was parked since, or that was finished by hand after it had begun, keep no other phase from being begun ahead', async () => {
+  const phases = [P('4'), P('5', ['4']), P('6', ['4'])];
+  const later = async () => {
+    const h = await running({ phases });
+    write(h.root, '.planning/phases/06-later/06-CONTEXT.md', '# Context\n');
+    await h.tick();
+    writeJsonAtomic(aheadFile(h.root, '5'), { ...readAhead(h.root, '5'), state: 'ready', plans: [] });
+    await h.tick();
+    assert.deepEqual(h.launches, ['5'], 'one at a time');
+    return h;
+  };
+  const h = await later();
+  parkPhase(h.root, '5');
+  await h.tick();
+  assert.deepEqual([h.launches, readAhead(h.root, '5').state], [['5', '6'], 'ready'], 'the parked one keeps its plans');
+  const g = await later();
+  writeJsonAtomic(buildStateFile(runDir(g.root), '5'), {});
+  g.phases = [P('4'), P('5', ['4'], true), P('6', ['4'])];
+  await g.tick();
+  assert.deepEqual([g.launches, readAhead(g.root, '5')], [['5', '6'], null]);
+});
+
+test('a phase that waits for a slot alone starts beside the running one: not begun ahead; with one lane it is the next one, and is', async () => {
+  const lanes = annotated({ 4: A('a/**'), 5: A('b/**') });
+  const two = await running({ phases: [P('4')], lanes });
+  two.phases = [P('4'), P('5')];
+  two.refuse[2] = 'slot 2 has changes no finished job explains';
+  await two.tick();
+  assert.deepEqual([Object.keys(two.s.lanes), two.s.next.why, two.launches], [['4'], 'slots', []]);
+  const one = await running({ phases: [P('4'), P('5')], lanes, slots: 1 });
+  await one.tick();
+  assert.deepEqual([Object.keys(one.s.lanes), one.s.next.why, one.launches], [['4'], 'slots', ['5']]);
+});
+
 test('a restarted supervisor leaves a live one alone and throws a dead one away: its card, worktree and files; no second try', async () => {
   const h = await running();
   await h.tick();

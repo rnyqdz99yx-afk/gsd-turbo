@@ -267,6 +267,7 @@ test('haltQuestion scope: try again, keep the fix, stop', () => {
 
 // v0.8.1 (live runs 2026-11-11..13: «the known empty halt card»): every halt card says what the build knows
 const HALT_FACTS = {
+  checkout: { left: ['.planning/notes.md', 'src/a.js'], root: '/w/app' },
   slices: { problems: ['05-02 overlap: src/a.js is also in 05-01'] },
   slice: { slice: '05-02', reason: 'the builder wrote status: blocked', tries: 2, blocked: ['Blocked: needs `backend/test/fixtures/x.json` because the fixture lists the deleted file'], salvage: 'turbo-salvage/05-02-20261111T185620Z' },
   red: { now: ['backend/test/a.test.js > A1', 'A1', 'backend/test/a.test.js > A2', 'A2'], before: ['agent/test/t.test.js > trace 1', 'trace 1'], line: '✖ A1', log: 'D:/home/dev/run/build-p5/tests-retest-1.log', env: envSign('TypeError: fetch failed\n  cause: Error: bad port'), retested: true, step: 'build' },

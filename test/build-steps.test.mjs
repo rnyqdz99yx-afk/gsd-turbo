@@ -292,12 +292,16 @@ test('slice: a CONTEXT that stays unreadable halts with a card that names its bu
 });
 
 // review of #36, finding 3: only a plan card on decisions GSD cannot read lets the round commit a CONTEXT changed in
-// the checkout; any other change (a slicer that dropped a decision, an unfinished edit) stays as it is, as in 0.11.10
+// the checkout; any other change (a slicer that dropped a decision, an unfinished edit) stays as it is, as in 0.11.10, and
+// is the owner's to settle right then (settleCheckout, test/build-left.test.mjs), never first at a slice's merge
 test('slice: a CONTEXT changed in the checkout with no card on its decisions is not committed with the plans', async (t) => {
   const { root, git, write, ctx } = await rig(t, { script: { plans: PLANS }, deps: { lint: () => OK() } });
   write(CTX_REL, contextWith('- **D-01:** greet takes a name'));
-  assert.equal(await runStep(ctx, 'slice'), 'done');
+  const stop = answerWhenAsked(root, 1); // Stop here, that card's first and recommended option
+  t.after(stop);
+  assert.equal(await runStep(ctx, 'slice'), 'stopped');
   assert.equal(git('log', '-1', '--format=%s'), 'docs(phase-5): slice plans');
+  assert.ok(readQuestions(root, '5')[0].details.includes(`not committed (1): ${CTX_REL}`));
   assert.equal(git('log', '--format=%s').includes('context corrected at the work plan card'), false);
   assert.match(git('status', '--porcelain', '--', CTX_REL), /^ M /);
   assert.equal(readContext(root), contextWith('- **D-01:** greet takes a name'));

@@ -192,7 +192,8 @@ function stopOnCard(t, r) {
     const q = openCard(r.root);
     if (!q) return false;
     asked.push(q.question);
-    answer(r.root, q.id, q.options.length);
+    // Stop here: the last option, or the first where the card recommends it
+    answer(r.root, q.id, q.options.findIndex((o) => o.label === 'Stop here') + 1 || q.options.length);
     return false;
   });
   return asked;

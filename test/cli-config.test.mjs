@@ -54,7 +54,7 @@ test('config show: a project just set up is standard and not chosen; an own set-
   const own = project({ max_lanes: 2, way: 'careful', push: { mode: 'after-wave' } });
   assert.match(own.run(['show']).out, /^way of working: your own settings \(.*\)\nchosen: careful \(the settings were changed since\)\n/);
   const j = JSON.parse(own.run(['show', '--json']).out);
-  assert.deepEqual([j.configured, j.way, j.chosen, j.changedSince, j.toggles.github, j.busy, j.telegram.state, j.topics.length], [true, 'custom', 'careful', true, null, null, 'off', 7]);
+  assert.deepEqual([j.configured, j.way, j.chosen, j.changedSince, j.toggles.github, j.busy, j.telegram.state, j.topics.length], [true, 'custom', 'careful', true, null, null, 'off', 8]);
   assert.deepEqual(j.topics.find((t) => t.id === 'push').settings, { 'push.mode': 'after-wave', 'push.remote': 'origin', 'push.ci': 'github' });
   // a toggle switched by hand after the choice is a change too
   const flipped = project({ way: 'standard', way_toggles: WAYS.standard.toggles, prep: { lookahead: 3 } });
@@ -77,15 +77,16 @@ test('config show: a project just set up is standard and not chosen; an own set-
   assert.ok(!fs.existsSync(none.file), 'show writes nothing');
 });
 
-test('config ways lists the three ways and the toggles with what decide means, outside a project too', () => {
+test('config ways lists the ways and the toggles with what decide means, outside a project too', () => {
   const p = project();
   const r = p.run(['ways']);
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /^orchestrator: .*\n {2}toggles: github on, build on, prep on, decide off\n {2}owner\.auto_answer_minutes: 60 → 10\n/);
+  assert.match(r.out, /^full: .*\n {2}toggles: github on, build on, prep on, decide off\n {2}lead: false → true\n/);
+  assert.match(r.out, /\norchestrator: .*\n {2}toggles: github on, build on, prep on, decide off\n {2}owner\.auto_answer_minutes: 60 → 10\n/);
   assert.match(r.out, /\nstandard: .*\n.*\n {2}the same as the defaults\n/);
   assert.match(r.out, /\n {2}decide: .*\n(?: {4}- .*\n){3}/);
   const j = JSON.parse(p.run(['ways', '--json']).out);
-  assert.deepEqual([j.ways.map((w) => w.name), j.toggles.map((t) => t.name), j.toggles.at(-1).means.length], [['orchestrator', 'standard', 'careful'], ['github', 'build', 'prep', 'decide'], 3]);
+  assert.deepEqual([j.ways.map((w) => w.name), j.toggles.map((t) => t.name), j.toggles.at(-1).means.length], [['full', 'orchestrator', 'standard', 'careful'], ['github', 'build', 'prep', 'decide'], 3]);
   const lines = [];
   assert.equal(runConfigCommand(['ways'], { root: null, out: (l) => lines.push(l) }), 0);
   assert.ok(lines.length > 5);

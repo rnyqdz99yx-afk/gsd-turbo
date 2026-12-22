@@ -720,6 +720,66 @@ test('a commit the lane makes during the tick is never pushed unscanned: the sup
   assert.notEqual(r.sh('rev-parse', 'HEAD'), scanned);
 });
 
+// v0.13.0: the leading session's journal began while the repository was private (or had no remote at all), and the first
+// push after it was made public took it along
+test('the leading session\'s journal is never pushed into a public repository: refused like a forbidden name, with why and the way out; a private one takes it; nobody is asked without it', async () => {
+  const gh = (says) => {
+    const asked = [];
+    return { asked, call: (args) => { asked.push(args); if (!says) throw new Error('no network'); return `${says}\n`; } };
+  };
+  const at = (r, says) => {
+    const c = supervisorCtx(r);
+    const g = gh(says);
+    const inner = c.ctx.deps.git;
+    c.ctx.deps.git = (args, opts) => (args[0] === 'remote' && args[1] === 'get-url' ? 'https://github.com/acme/shop.git\n' : inner(args, opts));
+    c.ctx.deps.gh = g.call;
+    return { ...c, asked: g.asked };
+  };
+  const r = pushRepo();
+  r.commit('.claude/CONTROLLER-JOURNAL.md', '- NOW (t1): what the user said\n');
+  fs.rmSync(path.join(r.root, '.claude', 'CONTROLLER-JOURNAL.md'));
+  const sha = r.commit('src/a.mjs', 'export const a = 1;\n');
+  let c = at(r, 'PUBLIC');
+  ask(r, c.ctx.config.push);
+  await pushTick(c.ctx, NOW);
+  assert.notEqual(r.remoteHead(), sha, 'moved out again, but its commit still holds it');
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.outcome, rec.findings.map((f) => [f.file, f.kind])], ['refused', [['.claude/CONTROLLER-JOURNAL.md', 'forbidden name in a public repository']]]);
+  assert.match(describeRecord(rec).line, /the repository is public and the journal may hold the user's words; the commits keep it even after it is moved out, so make the repository private, or let the user decide to publish it/);
+  assert.deepEqual(c.asked, [['repo', 'view', 'acme/shop', '--json', 'visibility', '--jq', '.visibility']]);
+  const [card] = readQuestions(r.root, '3');
+  assert.match(card.question, /make the repository private, or decide to publish the journal of this project, then push the branch by hand/);
+  assert.match(card.context, /The repository is public and the journal may hold your words; the commits keep it even after it is moved out\.$/);
+  assert.ok([...card.context].length <= 400, String([...card.context].length));
+  assert.ok(!card.options.some((o) => o.allow), 'no one-click allow');
+  assert.equal(hardHits(rec).length, 1);
+  // the user's decision, at a terminal: exactly this version goes out
+  allowRefusal(r.root, '3', rec, { now: NOW });
+  await pushTick(c.ctx, NOW);
+  assert.equal(r.remoteHead(), sha);
+
+  const p = pushRepo();
+  const first = p.commit('.planning/CONTROLLER-JOURNAL.md', '- NOW (t1): one\n');
+  c = at(p, 'PRIVATE');
+  ask(p, c.ctx.config.push);
+  await pushTick(c.ctx, NOW);
+  assert.equal(p.remoteHead(), first);
+  assert.ok(!c.logs.some((l) => /could not be told/.test(l)));
+  // who can read it is not known: the push goes on, and the log says so
+  const second = p.commit('.planning/milestones/controller-journal-archive.md', '- Earlier (t0): zero\n');
+  c = at(p, null);
+  ask(p, c.ctx.config.push);
+  await pushTick(c.ctx, NOW);
+  assert.equal(p.remoteHead(), second);
+  assert.ok(c.logs.includes('push p3: the commits hold the journal of the leading session, and who can read origin could not be told; the push goes on'), c.logs.join('\n'));
+  // no journal in the range (the remote holds one already): nobody is asked
+  const third = p.commit('src/b.mjs', 'export const b = 2;\n');
+  c = at(p, 'PUBLIC');
+  ask(p, c.ctx.config.push);
+  await pushTick(c.ctx, NOW);
+  assert.deepEqual([p.remoteHead(), c.asked], [third, []]);
+});
+
 test('a remote branch that is not an ancestor of HEAD: nothing pushed, pushDiverged', async () => {
   const r = pushRepo();
   const { ctx, calls, notes } = supervisorCtx(r);

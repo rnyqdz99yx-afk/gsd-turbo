@@ -103,17 +103,39 @@ test('a test reads planning files through a script it starts, a search of the tr
     'ls-tree': "execFileSync('git', ['ls-tree', '-r', 'HEAD']);",
     'md-regex': 'const docs = list(root).filter((f) => /\\.md$/.test(f));',
     'md-braces': "globSync('**/*.{md,txt}');",
+    'git-grep-shell': "execSync('git grep -n TODO');",
     'walk': 'for (const f of fs.readdirSync(root, { recursive: true })) scan(f);',
+    'walk-lines': 'const all = await readdir(root, {\n  withFileTypes: true,\n  recursive: true,\n});',
+    'walk-dir': 'for await (const f of await opendir(root, { recursive: true })) scan(f);',
+    'glob-all': "globSync('**/*');",
+    'quotes-inside': 'execSync(`node "${root}"/.planning/check.js`);',
   };
   const no = {
     'other-script': "spawnSync('node', ['scripts/other.js']);",
     'program': "import { spawn } from 'node:child_process';\nspawn('node', ['-e', '1']);",
     'directory': "fs.readdirSync(path.join(root, 'src'));",
     'made-up-script': "write('lib/none.js');",
+    'columns': 'const grid = { xs: 12, md: 6 };\nconst { sm, md } = sizes;',
   };
   for (const [n, text] of Object.entries({ ...yes, ...no })) r.write(`test/${n}.test.js`, `${text}\n`);
   r.commit('test: files');
   assert.deepEqual([...planningTests(r.root, loadConfig(r.root))].sort(), Object.keys(yes).map((n) => `test/${n}.test.js`).sort());
+  // the runner takes files by another name
+  assert.equal(planningTests(r.root, { test: { full: 'node --test checks/*' } }), null);
+  assert.notEqual(planningTests(r.root, { test: { full: 'jest' } }), null);
+  r.write('jest.config.js', "module.exports = { testMatch: ['<rootDir>/checks/*.js'] };\n");
+  r.commit('test: jest');
+  assert.equal(planningTests(r.root, { test: { full: 'jest' } }), null);
+});
+
+test('a line of one megabyte that never closes what it opens takes no time', () => {
+  const r = buildRepo();
+  const long = (s) => s.repeat(Math.ceil(1e6 / s.length));
+  for (const [n, text] of Object.entries({ paren: long('\\.('), planning: `'${long('.planning ')}`, brace: `{${long('md,')}`, walk: long('readdirSync(d),'), git: long('git ') })) r.write(`test/${n}.test.js`, text);
+  r.commit('test: long lines');
+  const at = Date.now();
+  planningTests(r.root, loadConfig(r.root));
+  assert.ok(Date.now() - at < 8000, `${Date.now() - at} ms`);
 });
 
 // Phase 5 with one slice whose merge turns its own test red, fixed by the first fixer; before it a green full run of

@@ -217,6 +217,7 @@ test('one thrown away while it waited to go on after the usage limit never comes
   t.after(() => clearInterval(timer));
   assert.equal(await runStep(r.ctx, 'review'), 'done');
   await new Promise((resolve) => { setTimeout(resolve, 500); });
+  assert.deepEqual(r.ctx.state.limitWaits, {}, 'nothing of it is left in the state');
   assert.equal(verifiers, 2, 'it did wait for its seat');
   assert.equal(roles(r, 'gsd-verifier').length, 1, 'and never went on');
   assert.equal(r.has(VERIFICATION), false);

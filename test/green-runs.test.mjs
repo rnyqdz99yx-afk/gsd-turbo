@@ -5,10 +5,17 @@ import path from 'node:path';
 import { buildRig, claudeHome, sliceFiles } from './helpers/build-fake.mjs';
 import { buildRepo } from './helpers/build.mjs';
 import { compactPlan } from './helpers/slices.mjs';
+import { fakeGsdCore } from './helpers/fake-gsd.mjs';
+import { laneProject } from './helpers/lane-merge.mjs';
+import { ISOLATED } from './helpers/slots.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { adoptRound, openBuild, runStep } from '../lib/build.mjs';
 import { runBaseTests } from '../lib/build-queue.mjs';
 import { loadConfig } from '../lib/config.mjs';
+import { integrateMain } from '../lib/integrate.mjs';
+import { slotGit } from '../lib/slots.mjs';
+import { logsDir, runDir } from '../lib/paths.mjs';
+import { readLaneStatus } from '../lib/run-status.mjs';
 import { planningTests } from '../lib/test-changed.mjs';
 import { GREEN_RUN_MAX_AGE_MS, codeNow, codeTree, dropGreenRun, greenRunOf, keepGreenRun, planningSince, runConditions } from '../lib/green-runs.mjs';
 
@@ -146,4 +153,86 @@ test('a red test that may read a planning file changed since that run: the base 
   // a red that reads none, with the same planning files changed: the run stands
   const c = await baseBuild(t, { files: { 'test/size.test.js': reads.replace("'.planning/size.txt'", "'size.txt'"), 'size.txt': 'short', '.planning/size.txt': 'short' }, later: { '.planning/size.txt': 'long' } });
   assert.equal(c.base(), 0);
+});
+
+// A lane slot at the steps tests and close; turbo-run test-changed answered as a green full run (its plan line), counted.
+async function closeSlot(t, { files = {}, out = '[turbo-test] full: TURBO_FULL=1\n', codes = [] } = {}) {
+  const config = { max_lanes: 1, test: { full: 'node --test' } };
+  const p = laneProject({ job: { kind: 'phase', phase: '5' }, files: { [`${REL}/05-CONTEXT.md`]: '# Context\n', [`${REL}/05-VERIFICATION.md`]: '---\nstatus: passed\n---\n', '.planning/ROADMAP.md': '# Roadmap\n\n### Phase 5: Demo Feature\n', '.planning/turbo/config.json': `${JSON.stringify(config)}\n`, 'package.json': '{"scripts":{"test":"node --test"}}\n', '.gitignore': '.claude/\n', ...files } });
+  fakeGsdCore(p.slot);
+  let full = 0;
+  const turbo = async (args, { logFile } = {}) => {
+    if (args[0] !== 'test-changed') return { code: 0, out: '' };
+    full++;
+    const code = codes.shift() ?? 0;
+    fs.writeFileSync(logFile, code ? 'red\n' : out);
+    return { code, out };
+  };
+  const gsd = (args) => (args[0] === 'init' ? { phase_name: 'Demo Feature', padded_phase: '05' } : args[0] === 'verification' ? { status: 'passed' } : '{"committed":false,"reason":"nothing_to_commit"}');
+  const git = slotGit(ISOLATED);
+  const r = await buildRig({ script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'fixed' }] } });
+  const ctx = await openBuild(p.slot, '5', { deps: { ...r.deps, gsd, turbo, integrate: (root, phase) => integrateMain(root, phase, { git }) } });
+  t.after(() => ctx.release());
+  assert.equal(await runStep(ctx, 'tests'), 'done');
+  return {
+    p, ctx, full: () => full, log: () => fs.readFileSync(path.join(logsDir(p.slot), 'supervisor.log'), 'utf8'),
+    async close() {
+      assert.equal(await runStep(ctx, 'close'), 'done');
+      assert.equal(readLaneStatus(p.root, '5').status, 'ready');
+    },
+  };
+}
+const READS = "import { test } from 'node:test';\nimport fs from 'node:fs';\ntest('state', () => { if (fs.readFileSync('.planning/size.txt', 'utf8').length > 5) throw new Error('long'); });\n";
+
+test('close: the main branch brought no code since the green full run: no second full run', async (t) => {
+  const a = await closeSlot(t);
+  a.p.writeMain('.planning/journal.md', 'a note\n');
+  a.p.commitMain('docs: a note');
+  await a.close();
+  assert.equal(a.full(), 1);
+  assert.equal(fs.existsSync(path.join(a.p.slot, '.planning', 'journal.md')), true, 'the main branch is taken in');
+  assert.match(a.log(), /no second full run: the code is the one the full run of phase 5 \(step tests, [0-9a-f]{7}, .*\) passed; \d+ planning file\(s\) changed since, which no test reads/);
+});
+
+test('close: the tests that may read a planning file changed since run alone; red there, the full run goes as ever', async (t) => {
+  const files = { 'test/size.test.js': READS, '.planning/size.txt': 'ok' };
+  const a = await closeSlot(t, { files });
+  a.p.writeMain('.planning/size.txt', 'fine');
+  a.p.commitMain('docs: size');
+  await a.close();
+  assert.equal(a.full(), 1);
+  assert.match(a.log(), /planning file\(s\) changed since, and the 1 test file\(s\) that may read them are green/);
+  const only = fs.readdirSync(path.join(runDir(a.p.slot), 'build-p5')).filter((f) => f.startsWith('tests-rerun-'));
+  assert.equal(only.length, 1);
+  assert.match(fs.readFileSync(path.join(runDir(a.p.slot), 'build-p5', only[0]), 'utf8'), /✔ state/);
+
+  const b = await closeSlot(t, { files });
+  b.p.writeMain('.planning/size.txt', 'much too long');
+  b.p.commitMain('docs: size');
+  await b.close();
+  assert.equal(b.full(), 2);
+  assert.match(b.log(), /are not green when run alone \(.*\): the full run goes as ever/);
+});
+
+test('close: a second full run as before when the main branch brought code, when the first run is no proof, or when nobody can say what reads a planning file', async (t) => {
+  const a = await closeSlot(t);
+  a.p.writeMain('src/other.js', 'export const other = 1;\n');
+  a.p.commitMain('feat: another phase');
+  await a.close();
+  assert.equal(a.full(), 2, 'code');
+
+  const b = await closeSlot(t, { out: '[turbo-test] targeted: 1 related test file(s)\n' });
+  await b.close();
+  assert.equal(b.full(), 2, 'the log of the first run does not say that every entry ran full');
+
+  const c = await closeSlot(t);
+  c.ctx.config.test.full = 'make check';
+  await c.close();
+  assert.equal(c.full(), 2, 'another command since');
+
+  // red, then fixed: the run after the fix is the one that counts
+  const d = await closeSlot(t, { codes: [1, 0] });
+  await d.close();
+  assert.equal(d.full(), 2);
+  assert.match(d.log(), /no second full run/);
 });

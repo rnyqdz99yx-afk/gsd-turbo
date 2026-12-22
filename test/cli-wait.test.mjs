@@ -74,7 +74,7 @@ test('a second wait takes over: the first ends by itself and says so; the second
   const second = background(p);
   await claimed(p, token);
   const r = await first.ended;
-  assert.deepEqual(r, { code: 0, out: 'turbo-run wait: a newer wait took over; this one ends\n', err: '' });
+  assert.deepEqual(r, { code: 0, out: 'turbo-run wait: a newer wait took over: another session or a newer wait watches this project now; do not start it again here\n', err: '' });
   assert.equal(second.child.exitCode, null);
   second.child.kill();
   await second.ended;

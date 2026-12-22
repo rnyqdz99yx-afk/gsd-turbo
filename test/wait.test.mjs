@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { A, P, annotated, freshLanes, lanesHarness } from './helpers/lanes.mjs';
-import { fixOnMain, gapLane, laneOf, laneProject, mergeCtx } from './helpers/lane-merge.mjs';
+import { finishPhase, fixOnMain, gapLane, laneOf, laneProject, mergeCtx, reportReady } from './helpers/lane-merge.mjs';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { tick } from '../lib/supervisor.mjs';
 import { writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
@@ -198,6 +198,58 @@ test('pinned to the supervisor: a lane its wakes did not reach, a lane and a sup
     s = await tick(s, l.ctx);
   }
   assert.match(heads(seen(l, s).records).at(-1), /^the supervisor's checks have failed since \S+: nothing goes on$/);
+});
+
+// the read of 0.13.0: a finished phase waited for hours on one uncommitted line, and only the desktop was told
+test('pinned to the merge: a finished phase the main folder\'s uncommitted changes keep from its merge is told once, after minutes, with the files; no more once it is merged', async () => {
+  const p = laneProject();
+  finishPhase(p);
+  reportReady(p);
+  p.writeMain('src/app.js', 'export const app = 2;\n');
+  const m = mergeCtx(p);
+  assert.equal((await mergeReady(m.ctx, laneOf(p))).outcome, 'wait');
+  const sup = running({ lanes: { 3: laneOf(p) } });
+  let { facts } = recordFacts(p.root, { sup, alive: true });
+  assert.deepEqual(heads(facts), ['phase 3 is finished, but cannot be merged']);
+  assert.equal(facts[0].lines[0], 'the main checkout has uncommitted changes: src/app.js');
+  assert.ok(facts[0].settleMs >= 2 * 60000 && facts[0].settleMs <= 5 * 60000);
+  const { key } = facts[0];
+  p.writeMain('README.md', '# more\n');
+  p.inMain('add', '-A');
+  await mergeReady(m.ctx, laneOf(p));
+  assert.equal(recordFacts(p.root, { sup, alive: true }).facts[0].key, key, 'more files: the same wait');
+  p.commitMain('feat: a small fix');
+  assert.equal((await mergeReady(m.ctx, laneOf(p))).outcome, 'reintegrate');
+  assert.deepEqual(recordFacts(p.root, { sup, alive: true }).facts, [], 'the lane\'s turn: the reason the record still holds is over');
+  reportReady(p);
+  assert.equal((await mergeReady(m.ctx, laneOf(p))).outcome, 'merged');
+  ({ facts } = recordFacts(p.root, { sup, alive: true }));
+  assert.match(heads(facts).join(), /^merged: phase 3 /);
+});
+
+test('pinned to the supervisor: a prep the main folder keeps from its merge; no slot to work in, refused or untrusted, while no phase runs', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2', ['1'])], jobs: () => [{ kind: 'prep', phase: '2' }], finish: () => ({ outcome: 'wait', reason: 'the main checkout has uncommitted changes: a.txt' }) });
+  let s = await tick(freshLanes(), h.ctx);
+  writeJobStatus(h.root, { kind: 'prep', phase: '2' }, 'prepped', { at: h.at() });
+  h.agentOf('prep-2').state = 'blocked';
+  s = await tick(s, h.ctx);
+  const prep = seen(h, s).records;
+  assert.deepEqual(heads(prep), ['prep of phase 2 is finished, but cannot be merged']);
+  assert.equal(prep[0].lines[0], 'the main checkout has uncommitted changes: a.txt');
+
+  const why = 'slot 1 has branches with commits main does not have (turbo/p0): nothing was changed';
+  for (const kind of ['refused', 'untrusted']) {
+    const one = lanesHarness({ phases: [P('1')], slots: 1, maxLanes: 1 });
+    if (kind === 'refused') one.refuse[1] = why;
+    else one.trust[1] = false;
+    let t = await tick(freshLanes(), one.ctx);
+    one.advance(16);
+    t = await tick(t, one.ctx);
+    const { records } = seen(one, t);
+    assert.deepEqual(heads(records), ['no phase runs: turbo has no slot it can use'], kind);
+    assert.match(records[0].lines[0], kind === 'refused' ? /^slot 1 has branches with commits main does not have \(turbo\/p0\)/ : /^slot 1: Claude Code does not trust its folder: open claude in .*lane-1 once and accept the trust dialog$/);
+    assert.deepEqual(recordFacts(one.root, { sup: { ...running(), ...t, lanes: { 1: lane('1') } }, alive: true }).facts, [], 'a phase runs: the other slots are status\'s to name');
+  }
 });
 
 test('pinned to the push work: a refused and a diverged push', async () => {
@@ -494,6 +546,19 @@ test('a merge waits a minute for its end, and both are one notice; with a push t
   assert.match(next.said[0], /\n- done: phase 3, merged into the main branch at bbbbbbb, CI green\n/);
 });
 
+test('a merge that waits for the main folder is told once it has stood three minutes, and not again', async () => {
+  const root = project();
+  saveSup(root, running({ lanes: { 3: lane('3') } }));
+  writeLaneStatus(root, '3', 'ready', { at: iso(START) });
+  const w = watcher(root, { onSleep: (n) => { if (n === 2) writeJsonAtomic(runFile(root, 'p3-merge.json'), { v: 1, phase: '3', rounds: 0, at: iso(START), waitNotified: 'the main checkout has uncommitted changes: a.txt, b.txt' }); } });
+  await w.wait({});
+  assert.equal(w.t - START, 30000 + 180000);
+  assert.match(w.said[0], /\n- phase 3 is finished, but cannot be merged\n {2}the main checkout has uncommitted changes: a\.txt, b\.txt\n {2}turbo merges it by itself once the main folder is clean/);
+  const next = watcher(root, { at: w.t });
+  await next.wait({ quietMin: 5 });
+  assert.match(next.said[0], /: the look every 5 min\n {2}lanes: 1 · questions: 0\n {2}phase 3: finished, waits for its merge: the main checkout has uncommitted changes: a\.txt, b\.txt\nStart the wait again/);
+});
+
 test('a supervisor that is being restarted is not gone; one that stays gone is told once, then the wait goes on with its look only', async () => {
   const root = project();
   saveSup(root, running({ lanes: {} }));
@@ -548,7 +613,7 @@ test('one wait per project: an older one ends when a newer one claims the place,
     },
   });
   assert.equal(await w.wait({}), 0);
-  assert.deepEqual([w.sleeps, w.said], [4, ['turbo-run wait: a newer wait took over; this one ends']]);
+  assert.deepEqual([w.sleeps, w.said], [4, ['turbo-run wait: a newer wait took over: another session or a newer wait watches this project now; do not start it again here']]);
   assert.equal(JSON.parse(fs.readFileSync(runFile(root, 'wait-pid.json'), 'utf8')).token, 'another', 'the newer claim stays');
 });
 

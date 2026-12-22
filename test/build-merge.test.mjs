@@ -128,6 +128,42 @@ test('a conflict is aborted', () => {
   kept(l, two, after);
 });
 
+test('test.lists: a conflict in nothing but files a command rewrites takes the phase branch\'s side and names them; any other conflict stays one', () => {
+  const l = lane();
+  const both = (id, n, more = {}) => built(l, id, { 'test/list.json': `[${n}]\n`, [`src/${id}.js`]: 'export const x = 1;\n', ...more }, { base });
+  const config = JSON.parse(fs.readFileSync(path.join(l.root, '.planning', 'turbo', 'config.json'), 'utf8'));
+  const lists = (extra) => {
+    l.write('.planning/turbo/config.json', JSON.stringify({ ...config, test: { ...config.test, lists: [{ tests: ['test/a.test.js'], files: ['test/list.json'], ...extra }] } }));
+    return l.commit('chore: lists');
+  };
+  l.write('test/list.json', '[0]\n');
+  let base = lists({ refresh: 'node pin.js' });
+  const [one, two, three] = [both('33-01', 1), both('33-02', 2), both('33-03', 3, { 'src/shared.js': 'export const shared = 3;\n' })];
+  assert.equal(mergeSlice(l.root, one).stale, undefined);
+  const r = mergeSlice(l.root, two);
+  assert.deepEqual([r.blocked, r.stale], [undefined, ['test/list.json']]);
+  assert.equal(r.sha, head(l));
+  assert.equal(l.git('log', '-1', '--format=%s'), mergeSubject('33', '33-02'));
+  assert.equal(l.git('log', '-1', '--format=%P').split(' ').length, 2, 'a merge commit');
+  assert.equal(fs.readFileSync(path.join(l.root, 'test', 'list.json'), 'utf8').trim(), '[1]');
+  assert.ok(exists(path.join(l.root, 'src', '33-02.js')), 'the slice\'s own files are in');
+  assert.equal(l.git('status', '--porcelain'), '');
+  assert.equal(exists(two.path), false, 'its worktree is gone');
+  // a file of the slices in the conflict too
+  l.write('src/shared.js', 'export const shared = 9;\n');
+  const after = l.commit('feat: shared');
+  assert.deepEqual([mergeSlice(l.root, three).kind, head(l)], ['conflict', after]);
+  kept(l, three, after);
+  // a list kept by hand
+  base = lists({});
+  const four = built(l, '33-04', { 'test/list.json': '[4]\n' }, { base });
+  l.write('test/list.json', '[5]\n');
+  const hand = l.commit('test: by hand');
+  const blocked = mergeSlice(l.root, four);
+  assert.deepEqual([blocked.kind, blocked.reason], ['conflict', 'merge conflict in test/list.json']);
+  kept(l, four, hand);
+});
+
 test('a held index.lock is waited for', () => {
   const l = lane();
   const s = built(l, '33-02');

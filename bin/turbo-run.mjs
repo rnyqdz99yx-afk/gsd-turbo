@@ -39,7 +39,7 @@ import { ANSWERS_IGNORE_REL, answersRel, deliveryState, readQuestions } from '..
 import { commitAnswerPaths } from '../lib/answers.mjs';
 import { attendFile, attendGates, attendedPhases, sweepLateLanes, clearResumeRequest, handBack, openPlans, releaseStops, requestResume, resumeRequests, writeAttend } from '../lib/attend.mjs';
 import { LANES_USAGE, runLanesCommand } from '../lib/cli-lanes.mjs';
-import { listSlots, maxLanes, prepareSlot, releasePhaseDone, releaseSlot, setupSlots, slotForPhase, slotPath, slotPaths, slotsDir } from '../lib/slots.mjs';
+import { listSlots, maxLanes, prepareSlot, releasePhaseDone, releaseSlot, setupSlots, slotForPhase, slotPath, slotPaths, slotsDir, SETTINGS_LOCAL } from '../lib/slots.mjs';
 import { clearInstallFailures, failedInstallFor, installState, launchInstall, stopInstalls } from '../lib/slot-install.mjs';
 import { runInstallHost } from '../lib/install-host.mjs';
 import { trustLine, trustState } from '../lib/trust.mjs';
@@ -65,6 +65,7 @@ import { buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../li
 import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
 import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from '../lib/update.mjs';
 import { CONFIG_USAGE, runConfigCommand } from '../lib/cli-config.mjs';
+import { leavePlan } from '../lib/claude-settings.mjs';
 import { leads, leadsAt } from '../lib/lead.mjs';
 import { statusWords } from '../lib/status-words.mjs';
 import { chosenWay } from '../lib/workflow-config.mjs';
@@ -1221,9 +1222,17 @@ function cancelResume(root, id) {
 // spec §8: the owner's session this attend runs in (CLAUDE_CODE_SESSION_ID), recorded in the mark: the view reads the
 // sitting's progress from its transcript. dir: the checkout the sitting runs in; an attend run from elsewhere (slots
 // mode: the skill then runs attend again in the slot) names no session. null when none is known (the view then shows
-// the phase without its progress).
-function sittingSession(dir) {
-  return cwdInside(process.cwd(), dir) ? ownSessionId({ env: process.env }) : null;
+// the phase without its progress). lead (lib/lead.mjs): the leading session conducts it from where it is.
+function sittingSession(dir, lead = false) {
+  return lead || cwdInside(process.cwd(), dir) ? ownSessionId({ env: process.env }) : null;
+}
+// Where a slot's sitting runs: in a session opened in the slot, or, where Claude leads the project, in this one, with
+// whether Claude Code's settings of the project give it that folder (lib/claude-settings.mjs; the skill's fallback).
+function sittingPlace(root, slotPath) {
+  const config = loadConfig(root);
+  if (!leads(config)) return [`open: cd "${slotPath}" && claude`];
+  const leave = leavePlan(root, config);
+  return [`work in: ${slotPath}`, `leave: ${SETTINGS_LOCAL} ${leave.state === 'has' ? 'names the folder' : `does not name the folder ${leave.dir}${leave.state === 'invalid' ? ` (${leave.why})` : ''}: Claude Code may ask the user before the work there`}`];
 }
 
 // How long attend watches for a lane session that a killed supervisor's claude child registers late: 5 s, or
@@ -1253,7 +1262,7 @@ async function attendBuild(root, id, { plans, owner, slotPath = null }) {
   }
   const released = releaseStops(root, id, slotPath ? { phaseRoot: slotPath } : {});
   out(`phase ${id}: attended in this session; no lane starts, relaunches or wakes until turbo-run attend ${id} --done`);
-  if (slotPath) out(`open: cd "${slotPath}" && claude`);
+  if (slotPath) for (const l of sittingPlace(root, slotPath)) out(l);
   out(`open plans: ${plans.join(', ')}`);
   out(`gates: keep on (the build path reviews and verifies after attend ${id} --done)`);
   printReleased(root, id, released);
@@ -1317,10 +1326,10 @@ async function attendLane(root, id, sup) {
   if (plans === null) die(`no single phase directory for phase ${id} under ${path.join(lane.slotPath, '.planning', 'phases')}: nothing to attend`);
   if (!plans.length) die(`phase ${id} has no plan without a summary: nothing to attend. For owner-only UAT items run /gsd-verify-work ${id} in ${lane.slotPath}, then /turbo-autonomous resume ${id}`);
   // Stage 6 B4 (spec §6.7): a build lane pauses on its own; the daemon and the other lanes go on
-  if (lane.path === 'build') return attendBuild(root, id, { plans, owner: sittingSession(lane.slotPath), slotPath: lane.slotPath });
+  if (lane.path === 'build') return attendBuild(root, id, { plans, owner: sittingSession(lane.slotPath, leadsAt(root)), slotPath: lane.slotPath });
   const gates = attendGates({ mode: lane.mode, next: nextStep(readProgress(root, id)) });
   if (gates.refuse) die(`phase ${id} is not ready to attend: ${gates.refuse}; nothing was stopped`);
-  writeAttend(root, id, { sessionId: lane.sessionId || null, owner: sittingSession(lane.slotPath) });
+  writeAttend(root, id, { sessionId: lane.sessionId || null, owner: sittingSession(lane.slotPath, leadsAt(root)) });
   cancelResume(root, id);
   const warn = (line) => process.stderr.write(`warn: ${line}\n`);
   const claude = ownerClaude(root);
@@ -1347,7 +1356,7 @@ async function attendLane(root, id, sup) {
   }
   const released = releaseStops(root, id, { phaseRoot: lane.slotPath });
   out(`phase ${id}: attended in the owner's session; the other lanes keep running; nothing starts, relaunches or wakes phase ${id} until turbo-run attend ${id} --done`);
-  out(`open: cd "${lane.slotPath}" && claude`);
+  for (const l of sittingPlace(root, lane.slotPath)) out(l);
   out(`open plans: ${plans.join(', ')}`);
   out(`gates: ${gates.gates === 'off' ? 'turn off' : 'keep on'} (${gates.why})`);
   printReleased(root, id, released);

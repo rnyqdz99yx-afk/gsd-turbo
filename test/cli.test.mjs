@@ -1737,6 +1737,33 @@ test('attend N in slots mode stops only lane N, keeps the supervisor and the oth
   assert.match(r.stderr, /phase 6 has no lane in this run \(lanes: 4, 5, prep-6\)/);
 });
 
+test('attend N where Claude leads the project: the leading session takes the slot\'s sitting from the project folder: no window to open, whether it has leave for the folder, and the mark names it (v0.12.3)', async (t) => {
+  const { p, slot, env } = slotsProject(t);
+  const dir = path.join(slot(1), '.planning', 'phases', '04-four');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '04-02-PLAN.md'), '# plan\n');
+  fs.writeFileSync(path.join(runDirOf(p.root), 'phase-p4.json'), JSON.stringify({ phase: '4', done: STEPS.slice(0, STEPS.indexOf('execute')), attempts: {} }));
+  p.setClaude({ agents: [{ id: 'abc111', name: laneSessionName(p.root, '4'), cwd: slot(1), state: 'working' }] });
+  const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), lead: true }));
+  const me = '11111111-2222-4333-8444-555555555555';
+  const attend = (id) => runAsync(['attend', '4'], p.root, { ...env, CLAUDE_CODE_SESSION_ID: id });
+  let r = await attend(me);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(r.stdout.includes(`\nwork in: ${slot(1)}\nleave: .claude/settings.local.json does not name the folder ${path.dirname(slot(1))}: Claude Code may ask the user before the work there\n`), r.stdout);
+  assert.doesNotMatch(r.stdout, /open: |&& claude/);
+  const mark = () => JSON.parse(fs.readFileSync(path.join(runDirOf(p.root), 'p4-attend.json'), 'utf8')).owner;
+  assert.equal(mark(), me);
+  // the leave given; a later session takes the sitting on
+  fs.mkdirSync(path.join(p.root, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(p.root, '.claude', 'settings.local.json'), JSON.stringify({ permissions: { additionalDirectories: [path.dirname(slot(1))] } }));
+  const next = '66666666-7777-4888-9999-000000000000';
+  r = await attend(next);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /^leave: \.claude\/settings\.local\.json names the folder$/m);
+  assert.equal(mark(), next);
+});
+
 test('resume N in slots mode without a running supervisor clears its stop and arms a relaunch of that lane only (spec §9)', async (t) => {
   const { p, child, env } = slotsProject(t);
   writeSup(p.root, { ...readSup(p.root), pid: null });

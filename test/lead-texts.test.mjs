@@ -7,7 +7,9 @@ import * as pane from '../mod/hooks/view-model.mjs';
 import { closedLine } from '../lib/adopt.mjs';
 import { AnswerRefused, answerQuestion } from '../lib/answers.mjs';
 import { formatBack, runAwayCommand } from '../lib/away.mjs';
-import { haltQuestion } from '../lib/build.mjs';
+import { haltQuestion, stepPrompt } from '../lib/build.mjs';
+import { LEAD_ASK_RULE, laneSystemPrompt } from '../lib/lane-prompt.mjs';
+import { ownerQuestionText } from '../lib/roles.mjs';
 import { describeConfig, notesFor, planChanges, SET_UP, WAYS } from '../lib/workflow-config.mjs';
 import { DEFAULTS, deepMerge, initConfig } from '../lib/config.mjs';
 import { leadOffer } from '../lib/lead-offer.mjs';
@@ -250,6 +252,25 @@ test('turbo-run status and the live view of a busy project: with lead nothing to
         clean(text, `view ${lang}`);
         clean(drawn, `pane ${lang}`);
       } else for (const t of [text, drawn]) assert.match(t, /turbo-run answer 5 05-01-t1 --undo/);
+    }
+  }
+});
+
+test('a session that writes to the owner is told so where Claude leads the project, and its prompt is as before where not', () => {
+  const lane = { phase: '3', turboRun: 'node x', contextPct: 55, autonomy: 'standard' };
+  for (const mode of ['full', 'safe']) {
+    const led = laneSystemPrompt({ ...lane, mode, lead: true });
+    assert.ok(led.includes(`\nWords for the owner: ${LEAD_ASK_RULE.en}\n`), mode);
+    assert.equal(led.replace(`\nWords for the owner: ${LEAD_ASK_RULE.en}`, ''), laneSystemPrompt({ ...lane, mode }));
+  }
+  assert.doesNotMatch(LEAD_ASK_RULE.en, /["%<>]/, 'a plain argv value');
+  for (const lang of LANGS) {
+    const led = ownerQuestionText(lang, 'commit', { lead: true });
+    assert.ok(led.endsWith(`${LEAD_ASK_RULE[lang]}\n`));
+    assert.equal(led.replace(` ${LEAD_ASK_RULE[lang]}`, ''), ownerQuestionText(lang, 'commit'));
+    for (const [kind, v] of [['discuss', { core: '/g', phase: '3' }], ['integrate', { files: ['a.js'] }]]) {
+      assert.ok(stepPrompt(kind, { ...v, lang, lead: true }).includes(LEAD_ASK_RULE[lang]), kind);
+      assert.ok(!stepPrompt(kind, { ...v, lang }).includes(LEAD_ASK_RULE[lang]), kind);
     }
   }
 });

@@ -108,12 +108,32 @@ function actMain({ argv, stdin, cwd, resume }) {
   const dir = __dirname;
   const scriptFile = path.join(dir, 'script.json');
   const script = JSON.parse(fs.readFileSync(scriptFile, 'utf8'));
+  const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  // sessions run beside each other: one takes from the script at a time (a lock a killed session left is taken over)
   const shift = (key) => {
-    const list = Array.isArray(script[key]) ? script[key] : [];
-    const one = list.shift();
-    script[key] = list;
-    fs.writeFileSync(scriptFile, JSON.stringify(script, null, 2));
-    return one;
+    const lock = path.join(dir, 'script.lock');
+    for (;;) {
+      try {
+        fs.closeSync(fs.openSync(lock, 'wx'));
+        break;
+      } catch (e) {
+        try {
+          if (Date.now() - fs.statSync(lock).mtimeMs > 2000) fs.rmSync(lock, { force: true });
+        } catch (gone) { /* let go meanwhile */ }
+        nap(5);
+      }
+    }
+    try {
+      const now = JSON.parse(fs.readFileSync(scriptFile, 'utf8'));
+      const list = Array.isArray(now[key]) ? now[key] : [];
+      const one = list.shift();
+      now[key] = list;
+      script[key] = list;
+      fs.writeFileSync(scriptFile, JSON.stringify(now, null, 2));
+      return one;
+    } finally {
+      fs.rmSync(lock, { force: true });
+    }
   };
   const git = (...a) => String(execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
   const write = (rel, text) => {
@@ -141,6 +161,16 @@ function actMain({ argv, stdin, cwd, resume }) {
   };
   const times = (v) => (v === true ? 1 : Number(v) || 0);
   const role = who.role;
+  // waitActs: a report's session holds its seat until each of these roles has begun (acts.jsonl), at most waitCapMs
+  // (20 s); <act dir>/capped tells it gave up waiting. delayMs: that long before it writes
+  const hold = (doc) => {
+    if (doc?.delayMs) nap(doc.delayMs);
+    if (!doc?.waitActs) return;
+    const begun = () => fs.readFileSync(path.join(dir, 'acts.jsonl'), 'utf8');
+    const until = Date.now() + (doc.waitCapMs || 20000);
+    while (!doc.waitActs.every((r) => begun().includes(`"role":"${r}"`)) && Date.now() < until) nap(50);
+    if (!doc.waitActs.every((r) => begun().includes(`"role":"${r}"`))) fs.writeFileSync(path.join(dir, 'capped'), role);
+  };
   if (role === 'slicer') {
     writeAll(script.plans);
     return answer({ result: 'plans written' });
@@ -192,12 +222,14 @@ function actMain({ argv, stdin, cwd, resume }) {
   }
   if (role === 'gsd-code-reviewer' || role === 'gsd-verifier') {
     const doc = shift(role === 'gsd-code-reviewer' ? 'reviews' : 'verifications');
-    if (doc) write(doc.path, doc.text);
-    return answer({ result: doc ? `wrote ${doc.path}` : 'nothing written' });
+    hold(doc);
+    if (doc?.path) write(doc.path, doc.text);
+    return answer(doc?.answer ?? { result: doc ? `wrote ${doc.path}` : 'nothing written' });
   }
   if (role === 'gsd-security-auditor') {
     // an audit: its last message, or { texts: [earlier messages], result } (a remark after the verdict)
     const audit = shift('audits');
+    hold(audit);
     return answer(audit && typeof audit === 'object' ? audit : { result: audit || '## SECURED\n**threats_open:** 0' });
   }
   if (role === 'gsd-phase-researcher') {
@@ -232,8 +264,8 @@ function actMain({ argv, stdin, cwd, resume }) {
 //   limit (the first n calls end as an account stop: limitText, else the usage limit resetting at limitResets),
 //   waitFor (an absolute path: every call waits until that file is there, at most waitCapMs, then writes <path>.capped),
 //   noSummary (the first n calls write no SUMMARY), extra { rel: text } written, never staged } }; summaries { <id>:
-//   text } (else summaryText); fixes [{ files, message, result }]; reviews / verifications [{ path, text }]; audits
-//   [text]; research { path, text }; context { path, text } (committed); uat (text); verifyWork { path, text } (written
+//   text } (else summaryText); fixes [{ files, message, result }]; reviews / verifications [{ path, text, waitActs
+//   (roles that must have begun first), delayMs, answer (instead of «wrote …») }]; audits [text, or an answer with those]; research { path, text }; context { path, text } (committed); uat (text); verifyWork { path, text } (written
 //   by the verify-work session); resolve { rel: text } (git added);
 //   phaseDir (when the prompt names no SUMMARY path); results [text] (each call, of any role, takes the next one as
 //   its result after acting).

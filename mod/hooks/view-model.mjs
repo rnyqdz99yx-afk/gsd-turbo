@@ -163,6 +163,8 @@ const VIEW_WORDS = {
     stepsOf: (p) => `Steps of phase ${p}:`,
     stepNow: (s) => `${s} — now`,
     stepStopped: (s) => `${s} — stopped here`,
+    stepBeside: (s) => `${s} — now, beside the review`,
+    stepReady: (s) => `${s} — its report is ready`,
     nextHead: 'What comes next:',
     nextPhase: 'next phase',
     runEnd: 'end of the run',
@@ -278,6 +280,8 @@ const VIEW_WORDS = {
     stepsOf: (p) => `Шаги фазы ${p}:`,
     stepNow: (s) => `${s} — сейчас`,
     stepStopped: (s) => `${s} — остановилась здесь`,
+    stepBeside: (s) => `${s} — сейчас, вместе с ревью`,
+    stepReady: (s) => `${s} — отчёт готов`,
     nextHead: 'Что дальше:',
     nextPhase: 'следующая фаза',
     runEnd: 'конец прогона',
@@ -794,6 +798,7 @@ export function buildRows(build, lang) {
     const runs = Number.isFinite(s0.elapsedMs) ? fmtDuration(t, s0.elapsedMs) : null;
     rows.push([`${t.nowHead}: ${s0.fixing === 'review' ? `${t.now.agent['gsd-code-fixer']} · ` : ''}${doingWords(t, s0.action ?? null)}`, runs ? t.sessionRuns(runs) : null].filter(Boolean).join(' · '));
   }
+  if (!over) rows.push(...besideRows(t, build).map((r) => `${t.nowHead}: ${r}`));
   return [...rows, ...sliceRows(t, build, over)];
 }
 
@@ -859,6 +864,7 @@ export function buildBlock(build, lang, { columns = null } = {}) {
     const runs = Number.isFinite(s0.elapsedMs) ? fmtDuration(t, s0.elapsedMs) : null;
     rows.push({ label: label(t.nowHead), body: [s0.fixing === 'review' ? t.now.agent['gsd-code-fixer'] : null, doingWords(t, s0.action ?? null), runs ? t.sessionRuns(runs) : null].filter(Boolean).join(' · '), tone: null });
   }
+  besideRows(t, build).forEach((body, i) => rows.push({ label: label(!s0 && i === 0 ? t.nowHead : ''), body, tone: null }));
   if (typeof build.limitAt === 'string' && build.limitAt) rows.push({ label: '', body: t.slicesLimit(build.limitAt), tone: 'warn' });
   for (const r of sliceRows(t, build, null)) rows.push({ label: '', body: r, tone: null });
   return rows;
@@ -1022,7 +1028,7 @@ export function phaseSteps(lane) {
   // #01122: a build phase lists its own steps (v0.8.1 listed none: /turbo-phase's list showed its first step as «now»
   // for ever), by their place against the build step: a gap round goes back to build while later steps' records of
   // the round before may still say done. A step the build skipped (build.skipped) is left out, the current one never.
-  if (isBuild(lane)) return placed(BUILD_STEPS, lane.build.step, new Set(list(lane.build.skipped)));
+  if (isBuild(lane)) return withBeside(placed(BUILD_STEPS, lane.build.step, new Set(list(lane.build.skipped))), lane.build);
   return placed(STEPS, lane.step, GATE_STEPS);
 }
 // steps in order, each done, now or ahead against the current one (null: all done); those in left are left out, the
@@ -1032,6 +1038,18 @@ function placed(steps, current, left) {
   if (at < 0) return [{ step: current, state: 'now' }];
   return steps.map((step, i) => ({ step, state: i < at ? 'done' : i === at ? 'now' : 'ahead' })).filter((s) => s.state === 'now' || !left.has(s.step));
 }
+// The goal check and the security audit may run beside the review's second look (build.beside, lib/view.mjs buildOf): a
+// step ahead whose session is at work is 'beside', one whose report waits for its step 'ready' — never done: the step
+// itself has judged nothing yet, and another fix throws both away. None for a build that is over.
+function withBeside(steps, build) {
+  if (build.over) return steps;
+  const at = new Map(list(build.beside).map((b) => [b?.step, b?.running === true ? 'beside' : 'ready']));
+  return steps.map((s) => (s.state === 'ahead' && at.has(s.step) ? { ...s, state: at.get(s.step) } : s));
+}
+// what each of them does now, as the step's own session says it
+const besideRows = (t, build) => list(build.beside).filter((b) => b?.running === true).map((b) => [t.buildNoun[b.step] ?? cut(b.step, 40), doingWords(t, b.action ?? null), Number.isFinite(b.elapsedMs) ? t.sessionRuns(fmtDuration(t, b.elapsedMs)) : null].filter(Boolean).join(' · '));
+// the review's own card stops the review alone; a lane that is held or gone stops them too
+const besideAtWork = (lane, s, halt) => s.state === 'beside' && (!halt || lane.build.owner === true);
 // A step of the lane's list in words: a build phase's as a noun of its own (buildNoun), else /turbo-phase's.
 const stepsWord = (t, lane, step) => (isBuild(lane) ? t.buildNoun[step] ?? cut(step, 40) : stepWord(t, step));
 
@@ -1142,7 +1160,9 @@ const shownSteps = (view, lane) => ((lane?.job ?? 'phase') !== 'phase' || attend
 function stepMark(t, lane, s, halt, brief = false) {
   const word = stepsWord(t, lane, s.step);
   if (s.state === 'done') return text({}, text(TONES.ok, '✓'), text(TONES.dim, ` ${word}`));
-  if (s.state === 'ahead') return text(TONES.dim, `· ${word}`);
+  if (besideAtWork(lane, s, halt)) return text({}, `▶ ${brief ? word : t.stepBeside(word)}`);
+  if (s.state === 'ready' && !brief) return text(TONES.dim, `· ${t.stepReady(word)}`);
+  if (s.state !== 'now') return text(TONES.dim, `· ${word}`);
   return halt ? text(toned(halt, { bold: true }), `■ ${brief ? word : t.stepStopped(word)}`) : text({ bold: true }, `▶ ${brief ? word : t.stepNow(word)}`);
 }
 

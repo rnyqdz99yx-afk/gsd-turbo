@@ -606,3 +606,56 @@ test('the word tables match the steps and the slice states', async () => {
     }
   }
 });
+
+// The goal check and the security audit beside the review's look at its fixes (lib/build.mjs startBeside): both at
+// work, one done with its report waiting, the review on its own card, and a build that is gone.
+test('several roles at work: the steps beside the review are marked at work or with a report ready, never done; each says what it does', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const session = (p) => JSON.parse(fs.readFileSync(path.join(p.root, '.planning', 'turbo', 'run', 'build-p5.json'), 'utf8')).steps.review.session;
+  const project = ({ verify = {}, security = {}, review = {}, pid = 778 } = {}) => {
+    const p = buildLaneProject({ step: 'review', steps: DONE_BEFORE, review: { phase: 'rereview', rounds: 1, ...review } });
+    const file = path.join(p.root, '.planning', 'turbo', 'run', 'build-p5.json');
+    const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+    json.steps.verify = { beside: { code: 'c', before: null, ...verify }, session: { ...session(p), role: 'verifier', pid: verify.ended ? null : pid } };
+    json.steps.security = { beside: { code: 'c', before: null, ...security }, session: { ...session(p), role: 'security', pid: security.ended ? null : pid } };
+    fs.writeFileSync(file, JSON.stringify(json));
+    return p;
+  };
+  const steps = (v) => formatView(v).split('\n').filter((l) => /^ {2}[✓▶·■] /.test(l)).slice(4, 8);
+  const both = viewOf(project());
+  assert.deepEqual(steps(both), ['  ▶ code review — now', '  ▶ goal check — now, beside the review', '  ▶ security check — now, beside the review', '  · acceptance']);
+  assert.deepEqual(buildRows(both.lanes[0].build, 'en').slice(1, 4), ['Now: reading src/a.js · session running 3m', 'Now: goal check · reading src/a.js · session running 3m', 'Now: security check · reading src/a.js · session running 3m']);
+  assert.ok(formatView(both).includes('  acceptance → all tests → merge and close → end of the run'), 'what comes next leaves out what runs');
+  const one = viewOf(project({ verify: { ended: true, done: true } }));
+  assert.deepEqual(steps(one), ['  ▶ code review — now', '  · goal check — its report is ready', '  ▶ security check — now, beside the review', '  · acceptance']);
+  assert.equal(buildRows(one.lanes[0].build, 'en').some((r) => r.includes('goal check')), false);
+  // the look is done, the others are not: the first of them has the label
+  const last = project();
+  const file = path.join(last.root, '.planning', 'turbo', 'run', 'build-p5.json');
+  const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+  json.steps.review.session.pid = null;
+  fs.writeFileSync(file, JSON.stringify(json));
+  const rest = viewOf(last);
+  assert.match(formatView(rest), /^ {2}Now {6}goal check · reading src\/a\.js · session running 3m\n {11}security check · reading/m);
+  // the review's own card stops the review, not them
+  const card = viewOf(project({ review: { state: 'owner', question: 'ask-2', halt: 'review' } }));
+  assert.deepEqual(steps(card).slice(0, 3), ['  ■ code review — stopped here', '  ▶ goal check — now, beside the review', '  ▶ security check — now, beside the review']);
+  // the build is gone: nothing reads as at work
+  const gone = project();
+  fs.mkdirSync(path.join(gone.root, '.planning', 'turbo', 'locks'), { recursive: true });
+  fs.writeFileSync(path.join(gone.root, '.planning', 'turbo', 'locks', 'build-run-p5.json'), JSON.stringify({ pid: 999999, token: 't', startedAt: ago(600), beat: ago(590) }));
+  const dead = viewOf(gone);
+  assert.deepEqual(steps(dead).slice(0, 3), ['  ■ code review — stopped here', '  · goal check', '  · security check']);
+  assert.equal(buildRows(dead.lanes[0].build, 'en').some((r) => r.startsWith('Now:')), false);
+  // held: the supervisor does not run
+  const held = { ...both, supervisor: { ...both.supervisor, running: false } };
+  assert.deepEqual(steps(held).slice(0, 3), ['  ■ code review — stopped here', '  · goal check', '  · security check']);
+  const two = { ...both, lanes: [both.lanes[0], { ...both.lanes[0], key: '6', phase: '6' }] };
+  assert.match(formatView(two), /▶ code review {2}▶ goal check {2}▶ security check {2}· acceptance/);
+  for (const x of [both, one, rest, card, dead, held, two]) for (const lang of ['en', 'ru']) {
+    const y = { ...x, ui: { ...x.ui, lang } };
+    assert.equal(formatView(y), pane.paneLines(pane.render(y)).join('\n'), lang);
+    assert.deepEqual(buildRows(y.lanes[0].build, lang), pane.buildRows(y.lanes[0].build, lang));
+  }
+  assert.ok(formatView({ ...both, ui: { ...both.ui, lang: 'ru' } }).includes('▶ сверка с целями — сейчас, вместе с ревью'));
+});

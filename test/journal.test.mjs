@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { ENTRY_MAX, JOURNAL_BUDGET, RULE_MAX, repoVisibility, runJournalCommand, standingRules } from '../lib/journal.mjs';
 
@@ -164,6 +164,47 @@ test('a journal kept before this command is read and written in its own form: li
     assert.equal(r.code, 0);
     assert.equal(fs.readFileSync(file, 'utf8'), want.filter((l) => l !== '- Earlier (t8): eighth').join(eol));
   }
+});
+
+// the read of 0.13.0: one CRLF line in an LF journal, and the whole of it was one line: no rule, no NOW entry
+test('a journal with mixed line ends is read line by line; a new line gets the end most lines have, every other line keeps its own', () => {
+  const root = tmpGitRepo();
+  fs.mkdirSync(path.join(root, '.claude'));
+  const file = path.join(root, '.claude', 'CONTROLLER-JOURNAL.md');
+  const k = kit(root);
+  const text = (ends) => ['# J', '', '# BLOCKING CONSTRAINTS', '', '- [ ] never touch prod', '', '<current_state>', '- NOW (a): one', '- Earlier (b): two', '</current_state>'].map((l, i) => `${l}${ends(i)}`).join('');
+  for (const [most, odd] of [['\n', '\r\n'], ['\r\n', '\n']]) {
+    const ends = (i) => (i === 4 || i === 7 ? odd : most);
+    fs.writeFileSync(file, text(ends));
+    assert.match(k.run('show').text, /\nstanding rules:\n- \[ \] never touch prod\n\n- NOW \(a\): one$/);
+    assert.equal(k.entry('- NOW (c): three').code, 0);
+    assert.equal(k.run('rule', 'a new rule').code, 0);
+    const want = text(ends).replace(`- NOW (a): one${odd}`, `- NOW (c): three${most}- Earlier (a): one${odd}`).replace(`never touch prod${odd}`, `never touch prod${odd}- [ ] (${DAY}) a new rule${most}`);
+    assert.equal(fs.readFileSync(file, 'utf8'), want);
+    k.entry('- NOW (d): four', '--replace-now');
+    assert.equal(k.run('rotate').code, 0);
+    assert.equal(fs.readFileSync(file, 'utf8'), want.replace('(c): three', '(d): four').replace(`- Earlier (b): two${most}`, ''));
+    assert.doesNotMatch(fs.readFileSync(path.join(root, '.claude', 'controller-journal-archive.md'), 'utf8'), /\r/);
+  }
+});
+
+test('rules given at the same moment are all kept; the lock file never lies in the repository and is gone afterwards', async () => {
+  const root = tmpGitRepo();
+  const home = tmpDir('journal-home');
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: home, TURBO_LANE: '', TURBO_BUILD_LANE: '' };
+  const add = (text) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [CLI, 'journal', 'rule', text], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let said = '';
+    for (const s of [c.stdout, c.stderr]) s.on('data', (d) => { said += d; });
+    c.on('close', (code) => resolve({ code, said }));
+  });
+  // the first of them makes the journal
+  const names = ['one', 'two', 'three', 'four', 'five', 'six'];
+  for (const r of await Promise.all(names.map((n) => add(`rule number ${n}`)))) assert.equal(r.code, 0, r.said);
+  const text = fs.readFileSync(path.join(root, '.claude', 'CONTROLLER-JOURNAL.md'), 'utf8');
+  assert.deepEqual(names.filter((n) => !text.includes(`rule number ${n}\n`)), []);
+  assert.deepEqual(git(root, 'status', '--porcelain', '--untracked-files=all').split('\n'), ['?? .claude/CONTROLLER-JOURNAL.md']);
+  assert.deepEqual(fs.readdirSync(path.join(home, 'turbo', 'locks')), []);
 });
 
 test('rules without a section of their own get one before the entries; one with prose alone keeps it', () => {

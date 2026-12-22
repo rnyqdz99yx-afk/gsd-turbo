@@ -49,7 +49,7 @@ import { findStrays, strayWatch } from '../lib/strays.mjs';
 import { IntegrateRefused, droppedLine, readyRecord } from '../lib/integrate.mjs';
 import { readParked, startParkedWarning } from '../lib/park.mjs';
 import { ANNOTATE_USAGE, JOB_USAGE, jobLaneStatus, runAnnotateCommand } from '../lib/cli-jobs.mjs';
-import { KNOWN_PREFIXES, knownAhead, knownLine, runAwayCommand } from '../lib/away.mjs';
+import { KNOWN_PREFIXES, answersInLine, knownAhead, knownLine, runAwayCommand } from '../lib/away.mjs';
 import { autoAnswers, readAway } from '../lib/away-state.mjs';
 import { USAGE as AUTOSTART_USAGE, beatBeforeBoot, clearOwnerStop, logonSkip, readOwnerStop, runAutostart, writeOwnerStop } from '../lib/autostart.mjs';
 import { WORKTREES_USAGE, runWorktreesCommand } from '../lib/worktrees.mjs';
@@ -69,7 +69,7 @@ import { chosenWay } from '../lib/workflow-config.mjs';
 import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config> [args]';
+const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|prep-answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config> [args]';
 const SUPERVISOR_LOG = '.planning/turbo/logs/supervisor.log';
 const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', '--with', '--without', ...WHATIF_VALUE_FLAGS]);
 // D12: commands of the owner's that act on the run; typed in a slot (an attend sitting) they act on the control root
@@ -545,11 +545,11 @@ function printParked(root, config, sup) {
 
 // Journal 2026-12-14 13:10Z: a prep that stopped for the owner is no failure and its lane is gone once its slot is
 // released: its outcome owner-needed, its reason and its questions file, in the owner's language (lib/away.mjs
-// knownLine); a phase whose merge closed it is left out.
+// knownLine), or that the owner's answers are in and it runs again; a phase whose merge closed it is left out.
 function printOwnerNeeded(root, config) {
   for (const p of ownerNeededPreps(root)) {
     if (mergeState(root, p.phase)?.completed) continue;
-    out(knownLine({ ...p, kind: 'prep' }, config.lang));
+    out(p.answers ? answersInLine(p, config.lang) : knownLine({ ...p, kind: 'prep' }, config.lang));
   }
 }
 

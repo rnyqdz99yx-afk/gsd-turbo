@@ -12,7 +12,8 @@ import { gsdCoreDir } from '../lib/paths.mjs';
 import { needsResearch, readPhaseInfo } from '../lib/phase-signals.mjs';
 import { rolePrompt } from '../lib/roles.mjs';
 import { formatProblems } from '../lib/slice-lint.mjs';
-import { LEAN_RESEARCH_RULE } from '../lib/lane-prompt.mjs';
+import { LEAN_RESEARCH_RULE, ownerAnswersRule } from '../lib/lane-prompt.mjs';
+import { ownerAnswersFile, takeOwnerAnswers, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 
@@ -109,6 +110,23 @@ test('discuss: skipped with a CONTEXT.md; otherwise one session runs GSD\'s assu
 
   const c = await rig(t, { project: { context: false } });
   await assert.rejects(runStep(c.ctx, 'discuss'), (err) => err instanceof BuildFailed && err.message === 'discuss produced no CONTEXT.md');
+});
+
+// The phase's own lane on the build path starts before its prep ran again on the owner's answers: the same words
+test('discuss: the owner\'s answers to what the phase\'s prep stopped for are named in its prompt by the prep\'s own words; without them the prompt is as before', async (t) => {
+  const text = fs.readFileSync(path.join((await rig(t)).phaseDir, '05-CONTEXT.md'), 'utf8');
+  const prompts = [];
+  for (const answered of [false, true]) {
+    const r = await rig(t, { project: { context: false }, script: { context: { path: CTX_REL, text } } });
+    writeJobStatus(r.root, { kind: 'prep', phase: '5' }, 'owner-needed', { reason: 'D-03' });
+    if (answered) takeOwnerAnswers(r.root, '5', { text: 'D-03: everybody', by: 'session' });
+    // the lane's launch writes over the prep's record; the answers stay
+    writeLaneStatus(r.root, '5', 'running');
+    assert.equal(await runStep(r.ctx, 'discuss'), 'done');
+    prompts.push([r.f.calls()[0].stdin, ownerAnswersRule('5', ownerAnswersFile(r.root, '5').replace(/\\/g, '/'))]);
+  }
+  assert.ok(!prompts[0][0].includes('owner-answers'), prompts[0][0]);
+  assert.ok(prompts[1][0].includes(`\n\n${prompts[1][1]}\n\n`), prompts[1][0]);
 });
 
 // #36: the session committed decision bullets GSD cannot read: a follow-up commit gives them the colon GSD reads

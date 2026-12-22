@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { A, P, annotated, freshLanes, lanesHarness } from './helpers/lanes.mjs';
 import { resumableLanes, sweepLeftoverTmp, tick } from '../lib/supervisor.mjs';
-import { ownerQuestionsFile, readJobStatus, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
+import { ownerAnswersFile, ownerQuestionsFile, readJobStatus, takeOwnerAnswers, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
+import { jobPrompts, pendingJobs } from '../lib/prep.mjs';
+import { ownerAnswersRule } from '../lib/lane-prompt.mjs';
 import { acquireGate, heldGates } from '../lib/gate-locks.mjs';
 import { inboxWakePrompt } from '../lib/wake.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
@@ -188,8 +190,92 @@ test('a prep that recorded owner-needed: once its turn ended, its slot is releas
   assert.deepEqual(Object.keys(s.lanes), ['1']);
   assert.deepEqual([s.jobsFailed, h.released, h.notes], [undefined, [[slot, 'failed']], []]);
   assert.equal(readJobStatus(h.root, { kind: 'prep', phase: '2' }).status, 'owner-needed', 'not rewritten as failed');
-  assert.ok(h.logs.includes(`lane prep-2 stopped for the owner (owner-needed: D-04 needs the owner); questions: .planning/turbo/run/p2-owner-questions.md; slot ${slot} released; its prep is not launched again: the phase's own lane asks the owner`), h.logs.join('\n'));
+  assert.ok(h.logs.includes(`lane prep-2 stopped for the owner (owner-needed: D-04 needs the owner); questions: .planning/turbo/run/p2-owner-questions.md; slot ${slot} released; its prep waits for the owner's answers (turbo-run prep-answer 2 --file <answers> --by session), and without them the phase's own lane asks the owner`), h.logs.join('\n'));
   assert.ok(!h.logs.some((l) => /prep-2 failed/.test(l)), h.logs.join('\n'));
+});
+
+// The owner's answers to a stopped prep's questions (turbo-run prep-answer): one new prep, prepared from main in a free
+// slot and never resumed, whose session is told of them; stopped again, it waits for new ones. The real job module.
+test('a prep that stopped for the owner runs again, once, when the owner\'s answers are in: a fresh session in a slot prepared anew; stopped again it waits', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2', ['1'])], jobs: (options, hh) => pendingJobs(options, hh.phases) });
+  h.ctx.deps.jobPrompts = jobPrompts;
+  const stopFor = async (s, questions) => {
+    fs.mkdirSync(path.dirname(ownerQuestionsFile(h.root, '2')), { recursive: true });
+    fs.writeFileSync(ownerQuestionsFile(h.root, '2'), questions);
+    h.advance(1);
+    writeJobStatus(h.root, { kind: 'prep', phase: '2' }, 'owner-needed', { reason: 'the owner decides', at: h.at() });
+    h.agentOf('prep-2').state = 'blocked';
+    h.advance(1);
+    return tick(s, h.ctx);
+  };
+  const preps = () => h.launched.filter((l) => l.name.endsWith('prep-2'));
+  let s = await tick(freshLanes(), h.ctx);
+  assert.equal(preps().length, 1);
+  s = await stopFor(s, 'D-04: who sees the notes?\n');
+  for (let i = 0; i < 3; i++) {
+    h.advance(5);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([Object.keys(s.lanes), preps().length], [['1'], 1], 'no answers: as before');
+
+  takeOwnerAnswers(h.root, '2', { text: 'D-04: everybody', by: 'session', now: new Date(h.at()) });
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1', 'prep-2']);
+  assert.equal(preps().length, 2, h.logs.join('\n'));
+  assert.deepEqual(h.prepared.filter((x) => x[1] === 'prep').length, 2, 'its slot prepared from main once more');
+  const [first, again] = preps();
+  assert.equal(again.prompt, first.prompt, 'a fresh prep, never --resume');
+  const rule = ownerAnswersRule('2', ownerAnswersFile(h.root, '2').replace(/\\/g, '/'));
+  assert.deepEqual([first, again].map((l) => l.systemPrompt.includes(rule)), [false, true]);
+  assert.equal(readJobStatus(h.root, { kind: 'prep', phase: '2' }).answers, undefined, 'this set of answers is spent');
+  s = await tick(s, h.ctx);
+  assert.equal(h.released.length, 1, 'the new lane is not taken for the stopped one');
+
+  s = await stopFor(s, 'D-09: for how long?\n');
+  for (let i = 0; i < 3; i++) {
+    h.advance(5);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([Object.keys(s.lanes), preps().length, h.released.length, s.jobsFailed], [['1'], 2, 2, undefined], 'stopped again: it waits');
+  takeOwnerAnswers(h.root, '2', { text: 'D-09: a week', by: 'session', now: new Date(h.at()) });
+  s = await tick(s, h.ctx);
+  assert.equal(preps().length, 3, 'new answers, one more prep');
+});
+
+test('answers that came before the stopped prep\'s slot was released: the slot is released all the same, then the prep starts anew; a restarted supervisor that finds the stopped prep in its slot does the same', async () => {
+  for (const restarted of [false, true]) {
+    const h = lanesHarness({ phases: [P('1'), P('2', ['1'])], jobs: (options, hh) => pendingJobs(options, hh.phases) });
+    h.ctx.deps.jobPrompts = jobPrompts;
+    let s = await tick(freshLanes(), h.ctx);
+    h.advance(1);
+    writeJobStatus(h.root, { kind: 'prep', phase: '2' }, 'owner-needed', { reason: 'the owner decides', at: h.at() });
+    takeOwnerAnswers(h.root, '2', { text: 'everybody', by: 'session', now: new Date(h.at()) });
+    h.agentOf('prep-2').state = 'blocked';
+    // the supervisor's state lost: the lane comes back from its slot's record alone, with no launch time
+    if (restarted) s = { ...freshLanes(), lanes: resumableLanes({ finished: false, lanes: { 1: s.lanes['1'] } }, null, h.ctx) };
+    h.advance(1);
+    s = await tick(s, h.ctx);
+    const preps = h.launched.filter((l) => l.name.endsWith('prep-2'));
+    assert.equal(preps.length, 2, `restarted ${restarted}\n${h.logs.join('\n')}`);
+    assert.deepEqual(h.released, [[2, 'failed']]);
+    assert.equal(preps[1].prompt, 'Run the turbo-prep skill with arguments: 2', 'never resumed in the stopped prep\'s slot');
+    assert.equal(s.lanes['prep-2'].sessionId, preps[1].id);
+    assert.deepEqual(h.removed, [preps[0].id], 'the stopped session went first, never taken up by the new lane');
+    assert.ok(h.logs.some((l) => l.startsWith('lane prep-2 stopped for the owner') && l.endsWith('the owner\'s answers are in, so its prep starts again from the main branch')), h.logs.join('\n'));
+  }
+});
+
+test('the phase\'s own lane that starts before the prep ran again gets the same words', async () => {
+  const h = lanesHarness({ phases: [P('2')] });
+  writeJobStatus(h.root, { kind: 'prep', phase: '2' }, 'owner-needed', { reason: 'the owner decides', at: h.at() });
+  takeOwnerAnswers(h.root, '2', { text: 'everybody', by: 'session', now: new Date(h.at()) });
+  await tick(freshLanes(), h.ctx);
+  const rule = ownerAnswersRule('2', ownerAnswersFile(h.root, '2').replace(/\\/g, '/'));
+  assert.deepEqual(h.launched.map((l) => [l.prompt, l.systemPrompt.split('\n').includes(rule)]), [['Run the turbo-phase skill with arguments: 2', true]]);
+  const none = lanesHarness({ phases: [P('2')] });
+  await tick(freshLanes(), none.ctx);
+  assert.ok(!none.launched[0].systemPrompt.includes('owner-answers'));
 });
 
 // #8 (live 2026-12-02): the prep lane hit the weekly limit at the same minute as a build lane; the supervisor logged it

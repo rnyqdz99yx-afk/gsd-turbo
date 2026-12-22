@@ -156,10 +156,11 @@ test('a red test that may read a planning file changed since that run: the base 
 });
 
 // A lane slot at the steps tests and close; turbo-run test-changed answered as a green full run (its plan line), counted.
-async function closeSlot(t, { files = {}, out = '[turbo-test] full: TURBO_FULL=1\n', codes = [] } = {}) {
+async function closeSlot(t, { files = {}, out = '[turbo-test] full: TURBO_FULL=1\n', codes = [], stray = false } = {}) {
   const config = { max_lanes: 1, test: { full: 'node --test' } };
   const p = laneProject({ job: { kind: 'phase', phase: '5' }, files: { [`${REL}/05-CONTEXT.md`]: '# Context\n', [`${REL}/05-VERIFICATION.md`]: '---\nstatus: passed\n---\n', '.planning/ROADMAP.md': '# Roadmap\n\n### Phase 5: Demo Feature\n', '.planning/turbo/config.json': `${JSON.stringify(config)}\n`, 'package.json': '{"scripts":{"test":"node --test"}}\n', '.gitignore': '.claude/\n', ...files } });
   fakeGsdCore(p.slot);
+  if (stray) p.writeSlot('notes.txt', 'x\n');
   let full = 0;
   const turbo = async (args, { logFile } = {}) => {
     if (args[0] !== 'test-changed') return { code: 0, out: '' };
@@ -224,6 +225,11 @@ test('close: a second full run as before when the main branch brought code, when
   const b = await closeSlot(t, { out: '[turbo-test] targeted: 1 related test file(s)\n' });
   await b.close();
   assert.equal(b.full(), 2, 'the log of the first run does not say that every entry ran full');
+
+  const u = await closeSlot(t, { stray: true });
+  await u.close();
+  assert.equal(u.full(), 2, 'an untracked file');
+  assert.match(u.log(), /this green full run stands for no later one: the checkout has files outside \.planning that no commit holds as they are \(notes\.txt\)/);
 
   const c = await closeSlot(t);
   c.ctx.config.test.full = 'make check';

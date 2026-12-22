@@ -2,9 +2,15 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { adoptRound, openBuild, refreshLists, runStep } from '../lib/build.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
+import { adoptRound, openBuild, refreshLists, runBuild, runStep, setStep } from '../lib/build.mjs';
+import { loadBuildState } from '../lib/build-queue.mjs';
+import { processAlive } from '../lib/merge-lock.mjs';
+import { runDir } from '../lib/paths.mjs';
 import { readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 
@@ -219,4 +225,56 @@ test('the code review is told which pinned lists changed and by whom; a phase th
   assert.equal(await runStep(none.ctx, 'build'), 'done', none.log());
   assert.equal(await runStep(none.ctx, 'review'), 'done', none.log());
   assert.doesNotMatch(none.f.calls().find((c) => c.argv.includes('gsd-code-reviewer')).stdin, /pinned/);
+});
+
+// The build's process dies while a list's command runs (the machine, a crash): the list stood changed and uncommitted, no
+// merge went in over it and no refresh ran over it. A process of its own is killed here in the middle of the command.
+test('a build that died in the middle of a refresh: the next start ends the command, undoes the list and says so, then goes on; no fixer, no card', { timeout: 110000 }, async (t) => {
+  const hold = path.join(tmpDir('hold'), 'on');
+  fs.writeFileSync(hold, '');
+  // half the list, then it hangs while the file is there
+  const pin = `const fs = require('fs');\nif (fs.existsSync(${JSON.stringify(hold)})) {\n  fs.writeFileSync('${LIST}', '[ half');\n  setTimeout(() => {}, 60000);\n} else {\n  ${PIN}}\n`;
+  const crash = (at) => (n) => { if (n === at) throw new Error(`crash at ${n}`); };
+  const r = await rig(t, { slices: { '05-01': { files: files('a') } }, pin });
+  for (const s of ['begin', 'discuss', 'research', 'slice']) setStep(r.ctx.state, s, { state: 'done' });
+  r.ctx.deps.checkpoint = crash('merged:05-01');
+  await assert.rejects(runStep(r.ctx, 'build'), /crash at merged/);
+  r.ctx.release();
+  const lib = pathToFileURL(path.resolve(import.meta.dirname, '..', 'lib', 'build.mjs')).href;
+  const code = `const m = await import(${JSON.stringify(lib)}); const ctx = await m.openBuild(${JSON.stringify(r.root)}, '5', { resume: true, deps: { log: () => {} } }); await m.refreshLists(ctx, ctx.lists, 'the merge of 05-01');`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'ignore', windowsHide: true });
+  const record = () => loadBuildState(runDir(r.root), '5')?.refreshing ?? null;
+  for (let i = 0; i < 400 && !(record()?.pid && fs.readFileSync(path.join(r.root, ...LIST.split('/')), 'utf8') === '[ half'); i++) await new Promise((x) => { setTimeout(x, 50); });
+  const { pid, stem } = record();
+  await new Promise((x) => { child.once('exit', x); child.kill('SIGKILL'); });
+  // (Windows ends the command with its build; elsewhere it goes on until the next start ends it)
+  assert.match(dirty(r), /sources\.json/);
+  fs.rmSync(hold);
+
+  await assert.rejects(runBuild({ root: r.root, phase: '5', resume: true, deps: { ...r.deps, checkpoint: crash('step:build') } }), /crash at step:build/);
+  assert.equal(processAlive(pid), false);
+  assert.match(r.log(), /pinned list test\/fixtures\/sources\.json \(`node tools\/pin\.cjs`\): the run before stopped while its command ran; its uncommitted changes are undone \(test\/fixtures\/sources\.json; a copy: .*\); the command runs again when its test is red/);
+  assert.equal(fs.readFileSync(path.join(stem, ...LIST.split('/')), 'utf8'), '[ half', 'the copy');
+  assert.equal(dirty(r), '');
+  assert.deepEqual(r.list(), ['a.js', 'base.js'], 'its test was red, so it ran again');
+  assert.deepEqual(chores(r), [`chore(phase-5): refresh pinned list ${LIST}`]);
+  assert.equal(fixers(r).length, 0);
+  assert.equal(r.card.q, null);
+  assert.equal(record(), null);
+});
+
+test('a refresh cut short in the owner\'s own checkout: only the list is undone, another changed file stays and is named', async (t) => {
+  const r = await rig(t, { slices: {} });
+  for (const s of ['begin', 'discuss', 'research', 'slice']) setStep(r.ctx.state, s, { state: 'done' });
+  r.ctx.state.refreshing = { files: [LIST], refresh: 'node tools/pin.cjs', before: [], stem: path.join(tmpDir('copy'), 'c'), at: new Date().toISOString(), pid: null };
+  r.ctx.save();
+  r.ctx.release();
+  r.write(LIST, '[ half');
+  r.write('src/base.js', 'module.exports = 7;\n');
+  const { root, deps } = r;
+  const gone = () => { throw new Error('enough'); };
+  await assert.rejects(runBuild({ root, phase: '5', resume: true, deps: { ...deps, checkpoint: gone } }));
+  assert.deepEqual(r.list(), ['base.js']);
+  assert.equal(fs.readFileSync(path.join(root, 'src', 'base.js'), 'utf8'), 'module.exports = 7;\n');
+  assert.match(r.log(), /warn: pinned list .*: the run before stopped while its command ran; uncommitted changes outside the list stay as they are \(src\/base\.js\), and a merge waits for a clean checkout/);
 });

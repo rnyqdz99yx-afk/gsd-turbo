@@ -37,11 +37,14 @@ function writeSup(p, record) {
   fs.writeFileSync(path.join(dir, 'supervisor.json'), JSON.stringify(record));
 }
 
-test('init without new flags writes exactly the defaults: no way of working, no new key', () => {
+test('init of a new project writes the defaults and, on top, the way full with GitHub off and no leave to deploy; the defaults themselves know no way', () => {
   const p = project(null);
   const r = spawnSync(process.execPath, [CLI, 'init'], { cwd: p.root, env: { ...p.env, HOME: p.env.CLAUDE_CONFIG_DIR, USERPROFILE: p.env.CLAUDE_CONFIG_DIR }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(p.text(), `${JSON.stringify(DEFAULTS, null, 2)}\n`);
+  const { way, way_toggles: toggles, ...rest } = p.json();
+  assert.deepEqual([way, toggles], ['full', { github: false, build: true, prep: true, decide: false }]);
+  assert.deepEqual(rest, deepMerge(structuredClone(DEFAULTS), { lead: true, owner: { auto_answer_minutes: 10 }, prep: { lookahead: 3 } }));
+  assert.deepEqual([rest.push.mode, 'way_deploy' in p.json(), DEFAULTS.lead], ['off', false, false]);
   assert.deepEqual(['way', 'way_toggles'].filter((k) => k in DEFAULTS), []);
 });
 

@@ -35,7 +35,8 @@ test('config apply full: the preview says what is agreed to, the folder and the 
   const p = project({ config: { lang: 'ru' } });
   const dry = p.run(['apply', 'full', '--dry-run'], { journal: () => ({ file: '/j/CONTROLLER-JOURNAL.md', inGit: false }) });
   assert.equal(dry.code, 0, dry.err);
-  for (const re of [/lead: false → true/, /все команды turbo Claude выполняет сам/, /резервная копия до выкладки/, /\/j\/CONTROLLER-JOURNAL\.md \(в git он не попадает\)/, /добавится одна папка: .*\. В ней лежат рабочие копии turbo/, /Вернуть как было: убрать эту папку из permissions\.additionalDirectories/, /turbo sends the branch this project folder is on \(main\) to GitHub/]) assert.match(dry.out, re);
+  for (const re of [/lead: false → true/, /все команды turbo Claude выполняет сам/, /Claude каждый раз спрашивает вас/, /\/j\/CONTROLLER-JOURNAL\.md \(в git он не попадает\)/, /добавится одна папка: .*\. В ней лежат рабочие копии turbo/, /Вернуть как было: убрать эту папку из permissions\.additionalDirectories/, /ветка, на которой стоит эта папка \(main\), уходит на GitHub/]) assert.match(dry.out, re);
+  assert.match(p.run(['apply', 'full', '--deploy', '--dry-run']).out, /резервная копия до выкладки/);
   assert.ok(dry.out.includes(p.dir));
   assert.ok(!fs.existsSync(p.file));
   assert.equal(p.config().lead, undefined);
@@ -73,7 +74,8 @@ test('a settings file turbo cannot read is refused whole: nothing is written, th
     const p = project({ settings });
     const dry = p.run(['apply', 'full', '--dry-run']);
     assert.equal(dry.code, 0);
-    assert.match(dry.out, /turbo does not touch the settings file of Claude Code .* until it is mended: /);
+    assert.match(dry.out, /The settings file of Claude Code .* is left alone until it is mended: /);
+    assert.deepEqual(JSON.parse(p.run(['offer', '--json']).out).options[0].apply, ['full', '--without', 'github', '--deploy', '--no-folder']);
     const yes = p.run(['apply', 'full', '--yes']);
     assert.equal(yes.code, 1);
     assert.match(yes.err, why);
@@ -119,6 +121,7 @@ test('the other ways say nothing of Claude Code\'s settings and write none; leav
     const j = JSON.parse(p.run(['apply', w, '--dry-run', '--json']).out);
     assert.equal(j.folder, null, w);
     assert.ok(!j.notes.some((n) => /settings\.local|Claude (?:leads|decides)/.test(n)), w);
+    assert.equal(p.run(['apply', w, '--deploy', '--dry-run']).code, 2, 'the leave belongs to full');
   }
   const busy = p.run(['apply', 'full', '--yes'], { busy: () => 'turbo runs here' });
   assert.deepEqual([busy.code, fs.existsSync(p.file), p.config().lead], [3, false, undefined]);
@@ -180,4 +183,28 @@ test('the words about the folder in both languages, each with the way back; writ
   p.write(REL, '{ broken');
   assert.throws(() => writeLeave(p.root, plan, { git: p.git }), /not valid JSON/);
   assert.equal(fs.readFileSync(p.file, 'utf8'), '{ broken');
+});
+
+test('config offer: the screen of the first run in the project\'s language, read-only; GitHub is offered only where nothing stops it; the choice applied is what it said', () => {
+  const p = project({ config: { lang: 'ru' } });
+  const read = () => JSON.parse(p.run(['offer', '--json']).out);
+  const none = read();
+  assert.match(none.say.find((l) => l.startsWith('- GitHub')), /у проекта ещё нет адреса на GitHub/);
+  assert.deepEqual(none.options.map((o) => o.label), ['Да, работаем так (рекомендуется)', 'Другой способ']);
+  assert.ok(none.say.some((l) => l.includes(p.dir) && l.includes(REL)));
+  assert.ok(none.checks.some((c) => c.code === 'no-remote' && c.stops));
+  // an address, but the branch is not there; then it is
+  const origin = tmpDir('origin');
+  gitIn(origin, 'init', '-q', '--bare', '-b', 'main');
+  gitIn(p.root, 'remote', 'add', 'origin', origin);
+  assert.match(read().say.find((l) => l.startsWith('- GitHub')), /ещё нет на GitHub/);
+  gitIn(p.root, 'push', '-q', 'origin', 'main');
+  const on = read();
+  assert.deepEqual(on.options.map((o) => o.apply), [['full', '--with', 'github', '--deploy'], ['full', '--without', 'github', '--deploy'], null]);
+  assert.ok(!fs.existsSync(p.file) && p.config().lead === undefined, 'a look writes nothing');
+  assert.match(p.run(['offer']).out, /^Дальше этот проект ведёт Claude\. Что он делает сам:\n- Один чат: [\s\S]*\nРаботаем так\?\n {2}Да, работаем так \(рекомендуется\): /);
+  assert.equal(p.run(['apply', ...on.options[0].apply, '--yes']).code, 0);
+  const c = p.config();
+  assert.deepEqual([c.lead, c.way, c.way_deploy, c.push.mode, p.settings().permissions.additionalDirectories], [true, 'full', true, 'after-phase', [p.dir]]);
+  assert.deepEqual([p.run(['offer', '--yes']).code, runConfigCommand(['offer'], { root: tmpDir('bare'), err: () => {}, out: () => {} })], [2, 1]);
 });

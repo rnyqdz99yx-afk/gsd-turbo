@@ -8,7 +8,8 @@ import { ANNOTATE_PHASE } from '../lib/prep.mjs';
 import { askOwner } from '../lib/questions.mjs';
 import { classifyItem } from '../lib/uat-classify.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { DECIDE_MEANS, FULL_RUN, LEAD_MEANS, TOGGLES, TOGGLE_NAMES, WAYS, WAY_NAMES, applyChanges, changedSince, chooseToggles, chosenWay, describeConfig, matchWay, notesFor, planChanges, planKeep, runsOnPush, telegramState, toggleWords } from '../lib/workflow-config.mjs';
+import { leadMeans, leadOffer } from '../lib/lead-offer.mjs';
+import { DECIDE_MEANS, FULL_RUN, SET_UP, TOGGLES, TOGGLE_NAMES, WAYS, WAY_NAMES, applyChanges, changedSince, chooseToggles, chosenWay, describeConfig, matchWay, notesFor, planChanges, planKeep, runsOnPush, telegramState, toggleWords } from '../lib/workflow-config.mjs';
 
 const cfg = (over = {}) => deepMerge(structuredClone(DEFAULTS), over);
 const pairs = (plan) => Object.fromEntries(plan.changes.map((c) => [c.key, [c.from, c.to]]));
@@ -268,24 +269,66 @@ test('full: the orchestrator\'s keys and lead on; every other way switches lead 
   assert.match(WAYS.full.text, /SENDS your code to GitHub.*on a public repository everyone can read them/);
 });
 
-test('full: what the user agrees to is said before the yes, word for word in both languages: who decides, the three conditions of a deploy, the journal and their words, GitHub', () => {
-  const led = (over) => applyChanges(cfg(over), planChanges(cfg(over), 'full'));
-  const notes = (over, o) => notesFor(led(over), WAYS.full.toggles, o);
-  for (const [lang, want] of [
-    ['en', [/runs every turbo command itself, and you need none/, /decides technical questions itself.*never as yours.*product, money, accounts, signatures and sign-offs always come to you/, /puts the project on a server by itself.*a backup before, a check afterwards.*an automatic way back.*seen all three work.*builds it first or asks you/, /test accounts it makes/, /keeps a journal.*public repository.*outside the repository.*your words as you wrote them/]],
-    ['ru', [/все команды turbo Claude выполняет сам/, /технические вопросы Claude решает сам.*не как ваши.*продукте, деньгах, аккаунтах, подписях и приёмке всегда приходят к вам/, /сам выкладывает проект на сервер.*резервная копия до выкладки, проверка после неё.*автоматический возврат.*он видел, что все три работают.*спросит вас/, /тестовыми аккаунтами/, /ведёт журнал.*репозиторий открытый.*вне репозитория.*могут быть ваши слова/]],
-  ]) {
-    const list = notes({ lang });
-    assert.deepEqual(list.slice(0, want.length), LEAD_MEANS[lang](), lang);
-    want.forEach((re, i) => assert.match(list[i], re));
-    assert.equal(LEAD_MEANS[lang]({ leave: 'x' }).at(-1), 'x');
-    const at = LEAD_MEANS[lang]({ journal: { file: '/home/me/.claude/journals/demo/J.md', inGit: false } })[4];
-    assert.match(at, lang === 'ru' ? /J\.md \(в git он не попадает\)/ : /J\.md \(it does not go to git\)/);
-    // nobody who reads them is told to type anything
-    for (const l of LEAD_MEANS[lang]()) assert.doesNotMatch(l, /\/turbo-|turbo-run/);
+test('full: what the user agrees to, word for word in both languages: who decides, the journal and their words, GitHub, the three conditions of a deploy, the settings file', () => {
+  const facts = { branch: 'trunk', github: 'on', deploy: true, folder: 'the file x.', auto: 10 };
+  const want = {
+    en: [/runs every turbo command itself, and you need none/, /up to 3 at the same time.*limits are used faster.*10 minutes, gets the recommended answer.*takes it back when you say so/, /decides technical questions itself.*never as yours.*product, money, accounts, signatures and sign-offs always come to you/, /test accounts it makes/, /keeps a journal.*public repository.*outside the repository.*your words as you wrote them/, /\(trunk\) goes to GitHub with everything on it.*your own commits and the planning files too; on a public repository everyone can read it.*CI minutes/, /by itself, without asking each time.*a backup before, a check afterwards.*an automatic way back.*seen all three work.*builds it first or asks you/, /^The file x\.\.$/],
+    ru: [/все команды turbo Claude выполняет сам, вам не нужна ни одна/, /до 3 одновременно.*расходуются быстрее.*открыт 10 минут, берётся рекомендованный ответ.*отменит его, если вы попросите/, /Технические вопросы Claude решает сам.*не как ваши.*продукте, деньгах, аккаунтах, подписях и приёмке всегда приходят к вам/, /тестовыми аккаунтами/, /ведёт журнал.*репозиторий открытый.*вне репозитория.*могут быть ваши слова/, /\(trunk\), уходит на GitHub со всем.*вашими коммитами.*файлами планирования; в открытом репозитории это может прочитать кто угодно.*минуты CI/, /сам выкладывает туда проект, не спрашивая каждый раз.*резервная копия до выкладки, проверка после неё.*автоматический возврат.*он видел, что все три работают.*спросит вас/, /^The file x\.\.$/],
+  };
+  for (const lang of ['en', 'ru']) {
+    const list = leadMeans(lang, facts);
+    assert.equal(list.length, want[lang].length, lang);
+    want[lang].forEach((re, i) => assert.match(list[i], re));
+    assert.match(leadMeans(lang, { ...facts, journal: { file: '/home/me/.claude/journals/demo/J.md', inGit: false } })[4], lang === 'ru' ? /J\.md \(в git он не попадает\)/ : /J\.md \(it does not go to git\)/);
+    // without the leave Claude asks, and nothing is said to go where it does not
+    const none = leadMeans(lang, {});
+    assert.match(none.at(-1), lang === 'ru' ? /каждый раз спрашивает вас/ : /asks you each time/);
+    assert.match(none.at(-2), lang === 'ru' ? /ничего не отправляется/ : /nothing is sent there/);
+    assert.match(leadMeans(lang, { lanes: 1 })[1], lang === 'ru' ? /^Фазы идут сами, одна за другой\./ : /^The phases go by themselves, one after the other\./);
+    for (const l of [...list, ...none]) assert.doesNotMatch(l, /\/turbo-|turbo-run/);
   }
-  assert.match(notes({}, { branch: 'trunk' }).join('\n'), /turbo sends the branch this project folder is on \(trunk\) to GitHub/);
-  for (const w of WAY_NAMES.filter((x) => x !== 'full')) assert.ok(!notesFor(cfg(), WAYS[w].toggles).some((l) => LEAD_MEANS.en().includes(l)), w);
-  assert.equal(topic(cfg({ lead: true }), 'lead'), 'Claude, in the chat you open in this project folder: it runs every turbo command itself');
+  const led = applyChanges(cfg({ lang: 'ru', max_lanes: 5 }), planChanges(cfg({ lang: 'ru', max_lanes: 5 }), 'full', { deploy: true }));
+  const notes = notesFor(led, WAYS.full.toggles, { branch: 'trunk' });
+  assert.match(notes[1], /до 5 одновременно/);
+  // the sentence about GitHub stands once
+  assert.equal(notes.filter((n) => n.includes('GitHub')).length, 1);
+  for (const w of WAY_NAMES.filter((x) => x !== 'full')) assert.ok(!notesFor(cfg(), WAYS[w].toggles).some((l) => /Claude decides|Claude keeps/.test(l)), w);
   for (const id of ['notices', 'decides', 'lead']) assert.doesNotMatch(topic(cfg({ lead: true, autonomy: 'max', notify: { desktop: false } }), id), /\/turbo-|turbo-run/, id);
+});
+
+test('the screen that asks for the yes: what Claude does by itself, then what needs it; GitHub only where it can work, and why not where it cannot; another way is always there', () => {
+  const on = leadOffer('ru', { branch: 'main', github: 'on', folder: 'x', auto: 10 });
+  assert.deepEqual(on.options.map((o) => [o.label, o.apply]), [['Да, работаем так (рекомендуется)', ['full', '--with', 'github', '--deploy']], ['То же, но без GitHub', ['full', '--without', 'github', '--deploy']], ['Другой способ', null]]);
+  assert.equal(on.question, 'Работаем так?');
+  const at = (re, o = on) => o.say.findIndex((l) => re.test(l));
+  const needs = at(/нужно ваше «да»/);
+  assert.ok(at(/ведёт журнал/) < needs && [/^- GitHub: после каждой/, /^- Сервер: Claude сам/, /^- X\.$/].every((re) => at(re) > needs), JSON.stringify(on.say));
+  for (const [github, ru, en] of [['no-remote', /ещё нет адреса на GitHub/, /has no address on GitHub/], ['behind', /есть коммиты, которых нет/, /has commits that this folder lacks/], ['no-branch', /ещё нет на GitHub/, /is not on GitHub yet/], ['old-git', /слишком старый/, /older than 2\.31/], ['mirror', /зеркало/, /mirror/], ['detached', /ни на одной ветке/, /on no branch/], ['cannot-run', /не может работать с git/, /cannot work with git/]]) {
+    for (const [lang, re] of [['ru', ru], ['en', en]]) {
+      const o = leadOffer(lang, { github });
+      assert.match(o.say[at(/^- GitHub/, o)], re);
+      assert.deepEqual(o.options.map((x) => x.apply), [['full', '--without', 'github', '--deploy'], null], `${lang} ${github}`);
+    }
+  }
+  assert.equal(leadOffer('de', { github: 'on' }).lang, 'en');
+  for (const lang of ['ru', 'en']) for (const l of leadOffer(lang, { github: 'on' }).say) assert.doesNotMatch(l, /\/turbo-|turbo-run/);
+});
+
+test('the leave to deploy: recorded beside the way by the yes alone, kept by a later choice of full, gone with the way; a new project starts without it and without GitHub', () => {
+  const at = (c, w, f) => applyChanges(c, planChanges(c, w, f));
+  const start = at(cfg(), SET_UP.way, { off: SET_UP.off });
+  assert.deepEqual([start.lead, start.way, start.push.mode, start.way_toggles.github, start.way_deploy, matchWay(start).flipped], [true, 'full', 'off', false, undefined, ['github']]);
+  const yes = at(start, 'full', { on: ['github'], deploy: true });
+  assert.deepEqual([yes.way_deploy, yes.push.mode], [true, 'after-phase']);
+  assert.equal(planChanges(yes, 'full').record.way_deploy, true, 'the way chosen again without a word about it');
+  assert.equal(planChanges(start, 'full', { off: ['github'] }).recordChanged, false);
+  assert.equal(planChanges(start, 'full', { off: ['github'], deploy: true }).recordChanged, true);
+  assert.equal(at(yes, 'full', { deploy: false }).way_deploy, undefined);
+  assert.equal(at(yes, 'orchestrator').way_deploy, undefined);
+  assert.equal(planChanges(cfg(), 'standard', { deploy: true }).record.way_deploy, undefined, 'no other way has it');
+  assert.equal(applyChanges(yes, planKeep(yes)).way_deploy, true, 'keeping the settings keeps it');
+  // a record without the way is no leave
+  assert.match(topic(cfg({ way_deploy: true }), 'lead'), /^you: /);
+  assert.match(topic(yes, 'lead'), /puts the project on a server by itself, with a backup, a check and a way back/);
+  assert.match(topic(start, 'lead'), /asks you before it puts the project on a server/);
 });

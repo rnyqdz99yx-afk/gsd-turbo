@@ -12,14 +12,14 @@ import { writeJsonAtomic } from '../lib/fsx.mjs';
 const CLI = path.resolve('bin/turbo-run.mjs');
 const TEST_OF = (name) => `import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { ${name} } from '../src/${name}.js';\ntest('${name}', () => assert.equal(${name}, 1));\n`;
 
-function project(dir, { full = 'node --test', maxTargeted } = {}) {
+function project(dir, { full = 'node --test', maxTargeted, lists } = {}) {
   const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), s); };
   w('package.json', JSON.stringify({ name: 't', type: 'module', scripts: { test: 'node --test' } }));
   w('src/a.js', 'export const a = 1;\n');
   w('test/a.test.js', TEST_OF('a'));
   w('src/b.js', 'export const b = 1;\n');
   w('test/b.test.js', TEST_OF('b'));
-  w('.planning/turbo/config.json', JSON.stringify({ test: { full, max_targeted: maxTargeted } }));
+  w('.planning/turbo/config.json', JSON.stringify({ test: { full, max_targeted: maxTargeted, lists } }));
   return w;
 }
 const gitIn = (dir) => (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', stdio: 'pipe' }).trim();
@@ -181,4 +181,59 @@ test('CLI: turbo-run test-changed --merge <sha>', async () => {
   const notMerge = cli('test-changed', '--merge', `${sha}^1`);
   assert.equal(notMerge.status, 2);
   assert.match(notMerge.stderr, /--merge needs a merge commit on this branch/);
+});
+
+// a test that compares the tree with a list: it names no source, so no change of one selects it
+const LISTED = `import { test } from 'node:test';\nimport assert from 'node:assert';\nimport fs from 'node:fs';\ntest('listed', () => assert.deepEqual(fs.readdirSync(new URL('../src/', import.meta.url)).sort(), JSON.parse(fs.readFileSync(new URL('./list.json', import.meta.url), 'utf8'))));\n`;
+const LISTS = [{ tests: ['test/tree.test.js'], files: ['test/list.json'] }];
+
+test('test.lists: a targeted run holds the tests of every list as well; without the setting the same merge passes them by', async () => {
+  for (const lists of [undefined, LISTS]) {
+    const { repo, git, w } = greenRepo({ lists });
+    w('test/tree.test.js', LISTED);
+    w('test/list.json', '["a.js","b.js"]\n');
+    git('add', '-A'); git('commit', '-q', '-m', 'a list');
+    const r = runner(repo);
+    assert.equal(await r.run(), 0);
+    // a source of its own and its test: nothing in them leads to the list's test
+    const sha = mergeIn(repo, () => { w('src/new.js', 'export const fresh = 1;\n'); w('test/new.test.js', TEST_OF('fresh').replace('fresh.js', 'new.js')); });
+    assert.equal(await r.run(sha), lists ? 1 : 0, r.logs.join('\n'));
+    assert.match(r.logs.at(-1), lists ? /targeted: 2 related test file\(s\), 1 of them of test\.lists$/ : /targeted: 1 related test file\(s\)$/);
+    // a change of a document alone runs the lists' tests too, and nothing without the setting
+    w('docs/note.md', '# note\n');
+    w('test/list.json', '["a.js","b.js","new.js"]\n');
+    git('add', '-A'); git('commit', '-q', '-m', 'listed');
+    const doc = mergeIn(repo, () => w('docs/note.md', '# note 2\n'));
+    assert.equal(await r.run(doc), 0);
+    assert.match(r.logs.at(-1), lists ? /targeted: 1 related test file\(s\), 1 of them/ : /targeted: no test mentions the changed docs$/);
+    // nothing changed: nothing runs
+    assert.equal(await r.run(mergeIn(repo, () => {}, { allowEmpty: true })), 0);
+    assert.match(r.logs.at(-1), /skip: the merge changed no files$/);
+  }
+});
+
+test('test.lists: with several entries, an entry none of whose files changed runs its list tests alone, not counted; a list test git does not track is told', async () => {
+  const full = [{ dir: '', command: 'npm test' }, { dir: 'web', command: 'npm test' }];
+  const lists = [{ tests: ['test/tree.test.js', 'test/gone.test.js'], files: ['test/list.json'] }];
+  const { repo, git, w } = greenRepo();
+  w('web/package.json', JSON.stringify({ name: 'web', type: 'module', scripts: { test: 'node --test' } }));
+  w('web/src/c.js', 'export const c = 1;\n');
+  w('web/test/c.test.js', TEST_OF('c'));
+  w('test/tree.test.js', LISTED.replace('../src/', '../web/src/'));
+  w('test/list.json', '["c.js"]\n');
+  w('package.json', JSON.stringify({ name: 't', type: 'module', scripts: { test: 'node --test test/*.test.js' } }));
+  w('.planning/turbo/config.json', JSON.stringify({ test: { full, lists } }));
+  git('add', '-A'); git('commit', '-q', '-m', 'web');
+  const r = runner(repo);
+  assert.equal(await r.run(), 0, r.logs.join('\n'));
+  w('web/src/c.js', 'export const c = 1; // again\n');
+  git('commit', '-qam', 'web change');
+  r.logs.length = 0;
+  assert.equal(await r.run(), 0, r.logs.join('\n'));
+  assert.deepEqual(r.logs, ['warn: test.lists names test/gone.test.js, which git does not track: not run', '(root): targeted: 1 test file(s) of test.lists', 'web: targeted: 1 related test file(s)']);
+  const m = readMarker(repo);
+  assert.deepEqual([m.targetedSince, m.entries.web.targetedSince], [0, 1]);
+  // the root's test catches a file only web gained
+  const sha = mergeIn(repo, () => { w('web/src/d.js', 'export const d = 1;\n'); w('web/test/d.test.js', TEST_OF('d')); });
+  assert.equal(await r.run(sha), 1);
 });

@@ -903,3 +903,15 @@ test('status --watch: one lane waits for the owner while another runs — the ru
   const alone = { ...two(), lanes: [two().lanes[0]] };
   assert.match(formatView(alone).split('\n')[0], /stopped — waits for your answer/);
 });
+
+test('a newer turbo is the last line of turbo-run view and status --watch, dim, as in the pane', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const update = 'turbo 0.10.0 is out (installed: 0.9.0): /turbo-update installs it';
+  const v = { ...textView(), update };
+  assert.equal(formatView(v), `${formatView(textView())}\n\n${update}`);
+  // without a question, which the pane draws as a card
+  const calm = { ...v, questions: [] };
+  assert.equal(formatView(calm), pane.paneLines(pane.render(calm)).join('\n'));
+  assert.equal(formatView(v, { color: true }).split('\n').at(-1), `\x1b[2m${update}\x1b[0m`);
+  assert.equal(formatView({ ...v, update: null }), formatView(textView()));
+});

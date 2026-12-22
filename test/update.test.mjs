@@ -111,12 +111,15 @@ test('updateNotice: status names a newer turbo once a look found one, and looks 
   const env = { ...m.env };
   delete env.NODE_TEST_CONTEXT; // the notice is silent under the test runner; this test stands in for the owner's session
   delete env.TURBO_LANE;
+  delete env.TURBO_BUILD_LANE;
   const spawned = [];
-  const spawnImpl = (cmd, args) => { spawned.push(args); return { unref() {}, on() {} }; };
+  const options = [];
+  const spawnImpl = (cmd, args, o) => { spawned.push(args); options.push(o); return { unref() {}, on() {} }; };
   const notice = (extra = {}) => updateNotice('en', { env, script: '/turbo/bin/turbo-run.mjs', spawnImpl, ...extra });
   // nothing known yet: no line, one detached look
   assert.equal(notice(), null);
   assert.deepEqual(spawned, [['/turbo/bin/turbo-run.mjs', 'update', '--check']]);
+  assert.deepEqual([options[0].detached, options[0].windowsHide, options[0].stdio], [true, true, 'ignore'], 'nobody waits for it, no window');
   assert.equal(notice(), null);
   assert.equal(spawned.length, 1); // looked a moment ago
   // the look itself (update --check) writes what it found
@@ -128,7 +131,7 @@ test('updateNotice: status names a newer turbo once a look found one, and looks 
   // a day later it looks again; never in a lane, under node --test or when switched off
   notice({ now: Date.now() + 25 * 3600 * 1000 });
   assert.equal(spawned.length, 2);
-  for (const off of [{ TURBO_LANE: '1' }, { NODE_TEST_CONTEXT: 'child-v8' }, { TURBO_UPDATE_CHECK: 'off' }]) {
+  for (const off of [{ TURBO_LANE: '1' }, { TURBO_BUILD_LANE: '1' }, { NODE_TEST_CONTEXT: 'child-v8' }, { TURBO_UPDATE_CHECK: 'off' }]) {
     assert.equal(updateNotice('en', { env: { ...env, ...off }, script: 'x', spawnImpl, now: Date.now() + 99 * 3600 * 1000 }), null);
   }
   assert.equal(spawned.length, 2);

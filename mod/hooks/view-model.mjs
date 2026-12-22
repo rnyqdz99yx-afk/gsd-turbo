@@ -1171,7 +1171,7 @@ function awaySection(t, view) {
 
 // The pane: the verdict and the run (what each phase does now under it), the questions waiting for the owner (the ones
 // the phase waits for first), what comes next and when the owner is needed, the phase's steps, the latest commits by
-// kind and the supervisor, in sections a blank line apart. error is why the last refresh failed; the last
+// kind, the supervisor and a newer turbo, in sections a blank line apart. error is why the last refresh failed; the last
 // good view stays below it. field is the Other… field (NO_FIELD, openField). columns is the pane's width, when known.
 export function render(view, { error = null, field = NO_FIELD, columns = null } = {}) {
   const t = textOf(view);
@@ -1188,6 +1188,9 @@ export function render(view, { error = null, field = NO_FIELD, columns = null } 
     const range = view.range ? t.phases(cut(view.range.from ?? '…', 20), cut(view.range.to ?? '…', 20)) : null;
     parts.push(box({ marginTop: 1 }, text(toned('dim', { wrap: 'truncate-end' }), [supWord(t, view), range].filter(Boolean).join(' · '))));
   }
+  // last, so it pushes nothing out of sight; wrapped, so a narrow pane never cuts its command off. turbo-run view words
+  // it in the view's language (lib/update.mjs updateNotice)
+  if (view.update) parts.push(box({ marginTop: 1 }, text(toned('dim', { wrap: 'wrap' }), view.update)));
   return box({ flexDirection: 'column' }, parts.filter(Boolean));
 }
 

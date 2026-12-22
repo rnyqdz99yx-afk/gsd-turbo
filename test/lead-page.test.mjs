@@ -139,8 +139,15 @@ test('a project set up before the way full hears of it once, changes nothing by 
 });
 
 test('whose stop it was: the user\'s is said in status and on the page, and nobody is told to start again; the leading session\'s own stop says that; without lead nothing of it', () => {
+  // a claude with no session, first on the PATH: stop asks it, and a machine may have none
+  const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  const bin = tmpDir('bin');
+  const none = "console.log(process.argv[2] === 'agents' ? '[]' : '2.1.291 (Claude Code)');\n";
+  fs.writeFileSync(path.join(bin, 'claude-fake.cjs'), none);
+  fs.writeFileSync(path.join(bin, 'claude.cmd'), '@"%dp0%\\claude-fake.cjs" %*\r\n');
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env node\n${none}`, { mode: 0o755 });
   const run = (root, args) => {
-    const r = spawnSync(process.execPath, [BIN, ...args], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home') } });
+    const r = spawnSync(process.execPath, [BIN, ...args], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home'), [pathKey]: `${bin}${path.delimiter}${process.env[pathKey]}` } });
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
   const stopped = (over, args) => {

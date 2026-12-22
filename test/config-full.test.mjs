@@ -182,7 +182,7 @@ test('the words about the folder in both languages, each with the way back; writ
     const w = leaveWords(plan, lang);
     assert.ok(w.includes(p.dir) && w.includes(REL) && /Claude$/.test(w), lang);
     assert.ok(leaveUndo(plan, lang).includes('permissions.additionalDirectories'), 'by hand, said once it is written');
-    assert.doesNotMatch(w, /\/turbo-|turbo-run/);
+    assert.doesNotMatch(w.replaceAll(p.dir, ''), /\/turbo-|turbo-run/); // the test's own folder may be called /tmp/turbo-…
   }
   p.write(REL, '{ "model": "y" }');
   writeLeave(p.root, plan, { git: p.git });

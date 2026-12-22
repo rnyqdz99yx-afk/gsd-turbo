@@ -106,8 +106,8 @@ export function demoView({ tick, lang = 'en', startedAt, now, answered = {}, lan
 
 // The same run with three lanes in slots (Stage 4): phase 32 in lane 1 as above, phase 33 in lane 2 at its quality
 // checks with a reviewer at work, and the prep of phase 35 in lane 3; phase 34 waits for phase 32 (the same files), as
-// the scheduler writes it to supervisor.json next. The two new lanes stay calm, so the pane shows them as one line
-// each and opens lane 1, where the question is.
+// the scheduler writes it to supervisor.json next. The two new lanes stay calm, so the pane shows each as its line (the
+// phase lane's steps under it) and opens lane 1, where the question is.
 function threeLanes(view, { tick, startedAt, now }) {
   const iso = (ms) => new Date(ms).toISOString();
   const calm = (over) => ({ done: [], notes: {}, status: 'running', reason: '', mode: 'full', transcript: null, lastAt: iso(now - 20000), quiet: false, push: null, ci: { fixes: 0, rounds: 2 }, held: null, ...over });
@@ -219,7 +219,7 @@ export function instructions({ dir, project, mod, lang = 'en', lanes = 1, self =
     '     option ★ in the accent colour, Other… on its own row; then what comes next (the build steps ahead, to phase',
     '     33) and when you are needed (green when nothing is), the phase steps (done dim with a green ✓, the current one',
     '     bold, the rest dim), the latest changes counted by kind with the age of the last, and the supervisor, dim:',
-    ...(lanes === 3 ? ['     With three lanes the verdict comes first, then one line for the run (lanes, questions, the next phase and', '     why it waits), then a block per lane: lane 1, where the question is, open; lanes 2 and 3, calm, one line each:'] : []),
+    ...(lanes === 3 ? ['     With three lanes the verdict comes first, then one line for the run (lanes, questions, the next phase and', '     why it waits), then a block per lane: lane 1, where the question is, open, its steps on one line over its bar;', '     lanes 2 and 3, calm: lane 2 its line and its steps, lane 3, a prep, its line alone. No list of steps, and what', '     comes next says only when you are needed:'] : []),
     ...pane,
     `  2. The band above the prompt reads "${bandLine(first)}", in amber.`,
     '  3. Over the next 40 s, these toasts; from read 7 an amber line says CI is red and the phase fixes it itself; at',

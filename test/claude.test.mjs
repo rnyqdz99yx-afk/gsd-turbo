@@ -113,6 +113,15 @@ test('parseAgents skips interactive sessions and keeps the background ones (live
 
 // A running background session carries both words and a pid (seen live, Claude Code 2.1.354; #52 reports the pair
 // working + idle from 2.1.333). The state stays the state field; the status is kept next to it for lib/run-status.mjs.
+test('openSessions names the interactive sessions, which list leaves out; an answer that is no list throws', () => {
+  const calls = [];
+  const says = [{ pid: 7, kind: 'interactive', sessionId: 'abc', status: 'busy' }, { id: 'b1', kind: 'background', sessionId: 'def', state: 'working' }, null];
+  const c = (answer) => createClaude({ bin: { cmd: 'claude', shell: false }, exec: (cmd, args) => { calls.push(args); return answer; } });
+  assert.deepEqual(c(JSON.stringify(says)).openSessions(), ['abc']);
+  assert.deepEqual(calls, [['agents', '--json', '--all']]);
+  assert.throws(() => c('{"agents":[]}').openSessions());
+});
+
 test('parseAgents keeps the status next to the state of a background session', () => {
   const entry = (state, status) => ({ kind: 'background', id: `b-${state}-${status}`, name: 'turbo-app-1a2b3c-p1', cwd: '/w/app', startedAt: 1, sessionId: 'c0ffee01', pid: 4242, state, status });
   const a = parseAgents(JSON.stringify([entry('working', 'busy'), entry('working', 'idle'), entry('done', 'busy')]));

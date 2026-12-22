@@ -37,11 +37,14 @@ function writeSup(p, record) {
   fs.writeFileSync(path.join(dir, 'supervisor.json'), JSON.stringify(record));
 }
 
-test('init without new flags writes exactly the defaults: no way of working, no new key', () => {
+test('init of a new project writes the defaults and, on top, the way full with GitHub off and no leave to deploy; the defaults themselves know no way', () => {
   const p = project(null);
   const r = spawnSync(process.execPath, [CLI, 'init'], { cwd: p.root, env: { ...p.env, HOME: p.env.CLAUDE_CONFIG_DIR, USERPROFILE: p.env.CLAUDE_CONFIG_DIR }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(p.text(), `${JSON.stringify(DEFAULTS, null, 2)}\n`);
+  const { way, way_toggles: toggles, ...rest } = p.json();
+  assert.deepEqual([way, toggles], ['full', { github: false, build: true, prep: true, decide: false }]);
+  assert.deepEqual(rest, deepMerge(structuredClone(DEFAULTS), { lead: true, owner: { auto_answer_minutes: 10 }, prep: { lookahead: 3 } }));
+  assert.deepEqual([rest.push.mode, 'way_deploy' in p.json(), DEFAULTS.lead], ['off', false, false]);
   assert.deepEqual(['way', 'way_toggles'].filter((k) => k in DEFAULTS), []);
 });
 
@@ -54,7 +57,7 @@ test('config show: a project just set up is standard and not chosen; an own set-
   const own = project({ max_lanes: 2, way: 'careful', push: { mode: 'after-wave' } });
   assert.match(own.run(['show']).out, /^way of working: your own settings \(.*\)\nchosen: careful \(the settings were changed since\)\n/);
   const j = JSON.parse(own.run(['show', '--json']).out);
-  assert.deepEqual([j.configured, j.way, j.chosen, j.changedSince, j.toggles.github, j.busy, j.telegram.state, j.topics.length], [true, 'custom', 'careful', true, null, null, 'off', 7]);
+  assert.deepEqual([j.configured, j.way, j.chosen, j.changedSince, j.toggles.github, j.busy, j.telegram.state, j.topics.length], [true, 'custom', 'careful', true, null, null, 'off', 8]);
   assert.deepEqual(j.topics.find((t) => t.id === 'push').settings, { 'push.mode': 'after-wave', 'push.remote': 'origin', 'push.ci': 'github' });
   // a toggle switched by hand after the choice is a change too
   const flipped = project({ way: 'standard', way_toggles: WAYS.standard.toggles, prep: { lookahead: 3 } });
@@ -77,15 +80,16 @@ test('config show: a project just set up is standard and not chosen; an own set-
   assert.ok(!fs.existsSync(none.file), 'show writes nothing');
 });
 
-test('config ways lists the three ways and the toggles with what decide means, outside a project too', () => {
+test('config ways lists the ways and the toggles with what decide means, outside a project too', () => {
   const p = project();
   const r = p.run(['ways']);
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /^orchestrator: .*\n {2}toggles: github on, build on, prep on, decide off\n {2}owner\.auto_answer_minutes: 60 → 10\n/);
+  assert.match(r.out, /^full: .*\n {2}toggles: github on, build on, prep on, decide off\n {2}lead: false → true\n/);
+  assert.match(r.out, /\norchestrator: .*\n {2}toggles: github on, build on, prep on, decide off\n {2}owner\.auto_answer_minutes: 60 → 10\n/);
   assert.match(r.out, /\nstandard: .*\n.*\n {2}the same as the defaults\n/);
   assert.match(r.out, /\n {2}decide: .*\n(?: {4}- .*\n){3}/);
   const j = JSON.parse(p.run(['ways', '--json']).out);
-  assert.deepEqual([j.ways.map((w) => w.name), j.toggles.map((t) => t.name), j.toggles.at(-1).means.length], [['orchestrator', 'standard', 'careful'], ['github', 'build', 'prep', 'decide'], 3]);
+  assert.deepEqual([j.ways.map((w) => w.name), j.toggles.map((t) => t.name), j.toggles.at(-1).means.length], [['full', 'orchestrator', 'standard', 'careful'], ['github', 'build', 'prep', 'decide'], 3]);
   const lines = [];
   assert.equal(runConfigCommand(['ways'], { root: null, out: (l) => lines.push(l) }), 0);
   assert.ok(lines.length > 5);
@@ -366,7 +370,7 @@ test('projectChecks: ok, missing and could-not-tell for git, the branch, the rem
   assert.deepEqual(how, { timeout: 15000, askpass: false });
 
   const none = at({ url: null });
-  is(none.remote, 'missing', 'stops', /no git remote origin.*fix: make an empty repository on GitHub, then git remote add origin <its address> and git push origin HEAD/);
+  is(none.remote, 'missing', 'stops', /no git remote origin.*fix: make an empty PRIVATE repository on GitHub, then git remote add origin <its address> and git push origin HEAD/);
   assert.equal(none[REMOTE], undefined);
   is(none.gh, 'unsure', null, /login was not asked/);
   is(at({ url: SILENT }).remote, 'unsure', null, /git did not say whether this project has a remote origin/);

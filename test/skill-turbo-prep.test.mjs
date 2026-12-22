@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { PREP_STEPS } from '../lib/phase-progress.mjs';
+import { ownerAnswersRule } from '../lib/lane-prompt.mjs';
 
 const prep = () => fs.readFileSync('skills/turbo-prep/SKILL.md', 'utf8');
 const phase = () => fs.readFileSync('skills/turbo-phase/SKILL.md', 'utf8');
@@ -19,7 +20,10 @@ test('turbo-prep: frontmatter, /turbo-phase\'s three steps by reference, its own
   for (const n of needles) assert.ok(s.includes(n), n);
   // journal 2026-12-14 13:10Z: a stop for the owner is no failure: its own section, owner-needed, every question kept
   const own = s.slice(s.indexOf('\n## Stop for the owner\n'), s.indexOf('\n## Stop\n'));
-  for (const n of ['turbo-run lane-status N owner-needed --job prep', '--questions <the full path of that file>', 'Write tool', 'not only the first', 'its options', 'turbo-run gates docs-restore N']) assert.ok(own.includes(n), n);
+  for (const n of ['turbo-run lane-status N owner-needed --job prep', '--questions <the full path of that file>', 'Write tool', 'not only the first', 'its options', 'turbo-run gates docs-restore N', 'point 1 of **Finish**']) assert.ok(own.includes(n), n);
+  // the prep that runs again on the owner's answers: named by the paragraph its rules carry (lib/lane-prompt.mjs)
+  for (const n of ['`turbo-run prep-answer`, which is never yours to run', '`The owner\'s answers:`']) assert.ok(own.includes(n), n);
+  assert.ok(ownerAnswersRule('5', '/x').startsWith('The owner\'s answers:'));
   assert.ok(s.includes('goes to **Stop for the owner** below'), 'Changes for prep point 4 sends the stops for the owner there');
   assert.ok(s.includes(PREP_STEPS.map((x) => `**${x}**`).join(', ').replace(/, (\*\*[a-z]+\*\*)$/, ' and $1')), 'names the three steps in order');
   for (const banned of ['args="N --chunked"', 'gsd-execute-phase', 'turbo-run ask N', 'needs-owner --job', 'git push', 'gsd-turbo-']) assert.ok(!s.includes(banned), banned);

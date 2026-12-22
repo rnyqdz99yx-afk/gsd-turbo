@@ -26,7 +26,8 @@ The order every release follows. Each step was learned from a release that skipp
   the golden alone).
 - The version bump touches exactly four files: `package.json`, `mod/.claude-plugin/plugin.json`,
   `test/install-stage2.test.mjs` (its pinned version) and the «This is v<ver>» line of `docs/reference.md`; run
-  `node --test test/install-stage2.test.mjs`.
+  `node --test test/install-stage2.test.mjs test/docs.test.mjs` (the second keeps the README, AGENTS.md and the
+  reference equal to the code: commands, settings, versions, links).
 
 ## 3. Commits
 

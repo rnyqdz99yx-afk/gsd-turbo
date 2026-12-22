@@ -175,6 +175,10 @@ function actMain({ argv, stdin, cwd, resume }) {
     if (!doc.waitActs.every((r) => begun().includes(`"role":"${r}"`))) fs.writeFileSync(path.join(dir, 'capped'), role);
   };
   if (role === 'slicer') {
+    // slicers: what each slicer call does besides, in order: { delayMs, answer (instead of writing the plans) }
+    const doc = (script.slicers || []).length ? shift('slicers') : null;
+    hold(doc);
+    if (doc?.answer) return answer(doc.answer);
     writeAll(script.plans);
     return answer({ result: 'plans written' });
   }
@@ -262,7 +266,8 @@ function actMain({ argv, stdin, cwd, resume }) {
 // again on every call. Each call appends { role, plan, resume, at } to <dir>/acts.jsonl; new sessions are numbered
 // b4000000-0000-4000-8000-<12-digit counter>, and a resumed session keeps the role it had. The role: --agent, else the
 // prompt's start (slicer, builder with its plan, fixer, discuss, verify-work, integrate), else other. script:
-//   plans { rel: text } (the slicer writes them); slices { <id>: { files { rel: text } committed as feat(<id>): build,
+//   plans { rel: text } (the slicer writes them); slicers [{ delayMs, answer }] (each slicer call's turn: the time it
+//   takes, and what it answers instead of writing the plans); slices { <id>: { files { rel: text } committed as feat(<id>): build,
 //   ask (the result of the first call, nothing written), delayMs (before every call's work), firstDelayMs (the first only), fail (the first n calls end with exit 1; true = 1),
 //   limit (the first n calls end as an account stop: limitText, else the usage limit resetting at limitResets),
 //   waitFor (an absolute path: every call waits until that file is there, at most waitCapMs, then writes <path>.capped),
@@ -348,10 +353,11 @@ export function claudeHome() {
 // A build project, a scripted act and the fake claude running it, with the build deps that use them.
 // -> { root, phaseDir, rel, git, write, commit, a, f, deps, lines (what ctx.log wrote), notified (the owner's
 // notifications the build sent: { key, vars, lang }; never a real one in a test) }
-export async function buildRig({ project = {}, script = {}, deps = {} } = {}) {
+// made: a project buildProject made already, instead of a new one
+export async function buildRig({ project = {}, script = {}, deps = {}, made = null } = {}) {
   const { runSession, resumeSession } = await import('../../lib/headless.mjs');
   const { fakeClaude } = await import('./fake-claude.mjs');
-  const p = buildProject(project);
+  const p = made ?? buildProject(project);
   const dir = tmpDir('act');
   const a = buildAct(dir, script);
   const f = fakeClaude(dir, { act: a.act });

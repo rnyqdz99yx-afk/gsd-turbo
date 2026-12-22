@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { gitIn, mainProject, slotFixture } from './helpers/slots.mjs';
+import { ISOLATED, gitIn, mainProject, slotFixture } from './helpers/slots.mjs';
 import { controlRoot, dirKey, localRemotePath } from '../lib/paths.mjs';
-import { SlotRefused, installBash, listSlots, maskRegExp, prepareSlot, readSlotRecord, runInstall, setupSlots, slotPath, slotsDir } from '../lib/slots.mjs';
+import { SlotRefused, copiesMissing, copyPlan, installBash, listSlots, maskRegExp, prepareSlot, readSlotRecord, runInstall, setupSlots, slotGit, slotPath, slotsDir } from '../lib/slots.mjs';
 import { setupLines } from '../lib/lanes-state.mjs';
 import { trustLine, trustState } from '../lib/trust.mjs';
 
@@ -19,6 +19,63 @@ test('lanes.copy masks: * and ? within one path segment, ** across segments', ()
     ['.env.?', '.env.1', true], ['.env.?', '.env.12', false], ['a+b/(x).env', 'a+b/(x).env', true],
   ];
   for (const [mask, p, want] of cases) assert.equal(maskRegExp(mask).test(p), want, `${mask} ${p}`);
+});
+
+// git names a folder that is ignored whole as one line (private/), never the files in it, so a mask that named one of
+// them copied nothing.
+test('copyPlan: a file a mask names inside a folder that is ignored whole; a folder no mask\'s fixed segments lead into is never opened', () => {
+  const p = mainProject({ ignore: ['.env', 'node_modules', 'private/', 'keys/', 'data/'] });
+  for (const f of ['.env', 'private/terms.txt', 'private/deep/a.key', 'private/deep/b.txt', 'node_modules/dep/.env', 'node_modules/terms.txt', 'api/.env', 'api/node_modules/dep/.env', 'api/keys/k.pem', 'api/keys/other.txt', 'api/web/keys/k.pem', 'data/one/x.json', 'data/two.json']) p.write(f, 'x\n');
+  const asked = [];
+  const git = (dir, args, o) => {
+    asked.push(...args.slice(args.indexOf('--') < 0 ? args.length : args.indexOf('--') + 1));
+    return slotGit(ISOLATED)(dir, args, o);
+  };
+  const plan = (...copy) => {
+    asked.length = 0;
+    const r = copyPlan(p.root, { lanes: { copy } }, { git });
+    assert.deepEqual(r.notIgnored, []);
+    return r.files;
+  };
+  assert.deepEqual(plan('private/terms.txt'), ['private/terms.txt']);
+  assert.deepEqual(asked, [':(literal)private/terms.txt'], 'asked for that file alone');
+  assert.deepEqual(plan('private/deep/*.key', '.env', 'private/terms.txt'), ['.env', 'private/deep/a.key', 'private/terms.txt']);
+  assert.deepEqual(plan('private/**'), ['private/deep/a.key', 'private/deep/b.txt', 'private/terms.txt']);
+  assert.deepEqual(plan('api/keys/k.pem'), ['api/keys/k.pem']);
+  assert.deepEqual(plan('api/*/keys/k.pem'), ['api/web/keys/k.pem'], 'a * on the way to a folder the mask names');
+  assert.deepEqual(plan('data/one/*.json'), ['data/one/x.json']);
+  // as before, and nothing asked inside any ignored folder: the masks that start with a wildcard, one whose folder is
+  // another, a folder named with no file in it, a folder only a wildcard matches
+  for (const [masks, files] of [[['**/.env'], ['.env', 'api/.env']], [['*/.env', '.env'], ['.env', 'api/.env']], [['api/**/.env'], ['api/.env']], [['api/*/dep/.env'], []], [['secret/terms.txt'], []], [['private'], []], [['*.env'], ['.env']], [['*/keys/k.pem'], []]]) {
+    assert.deepEqual(plan(...masks), files, masks.join(' '));
+    assert.deepEqual(asked, [], `${masks.join(' ')}: no ignored folder opened`);
+  }
+  assert.deepEqual(plan('node_modules/dep/.env'), ['node_modules/dep/.env'], 'named outright');
+  assert.deepEqual(asked, [':(literal)node_modules/dep/.env']);
+  assert.deepEqual(plan('private/none.txt'), []);
+});
+
+test('copiesMissing: the project\'s own masks without wildcards that find no file; turbo\'s default masks are no news', () => {
+  const p = mainProject({ ignore: ['.env', 'private/'] });
+  p.write('private/terms.txt', 'x\n');
+  const missing = (copy) => copiesMissing(p.root, { lanes: { copy } }, { env: ISOLATED });
+  assert.deepEqual(missing(['.env', '.env.local', '*/.env', 'private/terms.txt', 'private/gone.txt', 'private', 'private/*.key', 'gone.txt', 'api/index.js']), ['private/gone.txt', 'private', 'gone.txt'], 'a file git does not ignore is there: lanes setup refuses it by name');
+  assert.deepEqual(copiesMissing(p.root, {}, { env: ISOLATED }), []);
+});
+
+test('setup copies a file out of a folder that is ignored whole, and the next job keeps it', () => {
+  const p = mainProject({ ignore: ['.env', 'private/'] });
+  p.write('private/terms.txt', 'one\n');
+  p.write('private/other.txt', 'not named\n');
+  const t = slotFixture(p.root, { max: 1, lanes: { copy: ['private/terms.txt'] } });
+  setupSlots(p.root, t.config, t.deps);
+  const s = slotPath(p.root, t.config, 1);
+  const terms = path.join(s, 'private', 'terms.txt');
+  assert.equal(fs.readFileSync(terms, 'utf8'), 'one\n');
+  p.write('private/terms.txt', 'two\n');
+  prepareSlot(p.root, 1, { kind: 'phase', phase: '3' }, t.deps);
+  assert.equal(fs.readFileSync(terms, 'utf8'), 'two\n');
+  assert.deepEqual([fs.readdirSync(path.join(s, 'private')), gitIn(s, 'status', '--porcelain', '--untracked-files=all')], [['terms.txt'], '']);
 });
 
 test('setup clones each slot next to the project, copies the ignored files lanes.copy names, sets baseRef head and trusts it', () => {

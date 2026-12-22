@@ -46,11 +46,11 @@ Repeat:
 
 ## Stop for the owner
 
-A decision only the owner takes is no failure. The phase's own lane asks the owner when it runs discuss, and turbo shows your questions to the owner's session now, so they can be answered ahead; turbo does not prepare this phase again.
+A decision only the owner takes is no failure. The phase's own lane asks the owner when it runs discuss, and turbo shows your questions to the owner's session now, so they can be answered ahead. Turbo prepares this phase again only when the owner's answers are in (`turbo-run prep-answer`, which is never yours to run); that prep starts from the main branch, and its rules hold a paragraph that starts with `The owner's answers:`.
 
-1. Wait until every subagent you started has finished and its result has arrived. List every decision of the phase that needs the owner, not only the first one you met.
+1. Wait until every subagent you started has finished and its result has arrived. List every decision of the phase that needs the owner, not only the first one you met, and none that the file of the owner's answers settles (when your rules name one).
 2. With the Write tool, write the file `owner-questions.md` into your temporary directory (the lane rules name it; when you run by hand, the system's temporary directory): plain text, one block per question, each with the decision it settles (its D-NN when the discussion numbered it), what the requirements, the design and the code already say about it, and its options as you found them, the one you recommend first and marked so.
-3. Run `turbo-run gates docs-restore N`, then `turbo-run lane-status N owner-needed --job prep --reason "<one line: the decisions that need the owner>" --questions <the full path of that file>`, and end your turn. Exit 1 with `refused: …`: correct what it names and run it once more; refused again → **Stop** with its line.
+3. Run `turbo-run gates docs-restore N` and do point 1 of **Finish**, so that this slot can take its next job (turbo keeps your commits aside), then run `turbo-run lane-status N owner-needed --job prep --reason "<one line: the decisions that need the owner>" --questions <the full path of that file>`, and end your turn. Exit 1 with `refused: …`: correct what it names and run it once more; refused again → **Stop** with its line.
 
 ## Stop
 

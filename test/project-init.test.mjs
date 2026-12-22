@@ -33,6 +33,26 @@ test('initChanges on a fresh project lists the turbo config, the test command an
   assert.equal(fs.existsSync(path.join(root, '.planning', 'config.json')), false);
 });
 
+// v0.13.0: a new project works the way full from its set-up; one that has its config is never changed by a set-up run again
+const WAY_LINE = 'way of working: full, without GitHub: Claude leads the project; it sends nothing to GitHub and puts nothing on a server by itself until the user says yes';
+test('initProject gives a new project the way full, nothing leaving the machine; an existing config keeps every byte', () => {
+  const { root, core } = project();
+  assert.equal(initChanges(root, { core }).find((c) => c.kind === 'turbo-config').value, 'full');
+  initProject(root, { core, inherit: false, autonomy: 'max', lang: 'ru' });
+  const file = path.join(root, '.planning', 'turbo', 'config.json');
+  const c = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual([c.lead, c.way, c.push.mode, c.way_deploy, c.autonomy, c.way_toggles.decide, c.lang], [true, 'full', 'off', undefined, 'max', true, 'ru']);
+  const old = project();
+  fs.mkdirSync(path.join(old.root, '.planning', 'turbo'), { recursive: true });
+  const before = '{"max_lanes":2,"test":{"full":"npm test"}}';
+  fs.writeFileSync(path.join(old.root, '.planning', 'turbo', 'config.json'), before);
+  assert.equal(initChanges(old.root, { core: old.core }).find((c2) => c2.kind === 'turbo-config').value, null, 'only the .gitignore is missing');
+  const lines = [];
+  initProject(old.root, { core: old.core, out: (l) => lines.push(l), inherit: false });
+  assert.equal(fs.readFileSync(path.join(old.root, '.planning', 'turbo', 'config.json'), 'utf8'), before);
+  assert.ok(!lines.includes(WAY_LINE));
+});
+
 test('after initProject, initChanges lists nothing', () => {
   const { root, core } = project();
   assert.equal(initProject(root, { core, inherit: false }), 0);
@@ -61,6 +81,7 @@ test('initProject prints the lines of turbo-run init: the previous test command 
     `kept previous workflow.test_command as test.full: ${prev}`,
     `workflow.test_command set to turbo-run test-changed (full test command: ${prev})`,
     'context_window set to 1000000 in .planning/config.json (GSD had none; its default is 200000)',
+    WAY_LINE,
     `created ${path.join(root, '.planning', 'turbo', 'config.json')}`,
   ]);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, '.planning', 'turbo', 'config.json'), 'utf8')).test.full, prev);
@@ -115,7 +136,7 @@ test('initProject calls the lean function after its own setup when lean.enabled,
   // after init's own config-set calls
   assert.equal(calls[0].gsd.workflow.test_command, TURBO_TEST_CMD);
   assert.equal(calls[0].gsd.context_window, 1000000);
-  assert.deepEqual(lines.slice(-3), ['lean: workflow.nyquist_validation absent → false', 'lean: previous values in .planning/turbo/lean-prev.json', `created ${path.join(root, '.planning', 'turbo', 'config.json')}`]);
+  assert.deepEqual(lines.slice(-4), ['lean: workflow.nyquist_validation absent → false', 'lean: previous values in .planning/turbo/lean-prev.json', WAY_LINE, `created ${path.join(root, '.planning', 'turbo', 'config.json')}`]);
   // lean off in the turbo config: not called
   const off = project();
   fs.mkdirSync(path.join(off.root, '.planning', 'turbo'), { recursive: true });

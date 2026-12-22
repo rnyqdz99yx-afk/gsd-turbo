@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { claudeHome, findProjectRoot, gsdCoreDir, runDir, logsDir, locksDir, dirKey, isSlot, stateRoot } from '../lib/paths.mjs';
 import { cwdInside, laneSessionIds, ownSessionId } from '../lib/transcripts.mjs';
-import { DEFAULTS, loadConfig, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, pushSettings, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight, testLists } from '../lib/config.mjs';
+import { DEFAULTS, loadConfig, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, pushSettings, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight, leadSetting, testLists } from '../lib/config.mjs';
 import { LEAN_USAGE, effortApply, effortOffHint, leanApply, leanBoundary, runLeanCommand } from '../lib/lean.mjs';
 import { acquireGate, gateDeclaredBy, releaseGate } from '../lib/gate-locks.mjs';
 import { InitAborted, initProject } from '../lib/project-init.mjs';
@@ -17,7 +17,7 @@ import { createGh } from '../lib/ci.mjs';
 import { readLaneStatus, writeLaneStatus, isAgentAlive, LANE_STATUSES, ownerNeededPreps } from '../lib/run-status.mjs';
 import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv } from '../lib/claude.mjs';
 import { loadPhases, normalizePhaseId, readVersion, versionClass } from '../lib/gsd.mjs';
-import { NOT_READ_AT_START, SESSION_START_HEAD, briefText, capPage, phasesKey, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
+import { NOT_READ_AT_START, PAGE_BREAK, SESSION_START_HEAD, briefText, capPage, leadPages, phasesKey, slotsFolderLine, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
 import { closeRefused, heldAfterMerge, mergeSettled, mergeState } from '../lib/merge.mjs';
 import { asideAllowed } from '../lib/prep.mjs';
@@ -39,7 +39,7 @@ import { ANSWERS_IGNORE_REL, answersRel, deliveryState, readQuestions } from '..
 import { commitAnswerPaths } from '../lib/answers.mjs';
 import { attendFile, attendGates, attendedPhases, sweepLateLanes, clearResumeRequest, handBack, openPlans, releaseStops, requestResume, resumeRequests, writeAttend } from '../lib/attend.mjs';
 import { LANES_USAGE, runLanesCommand } from '../lib/cli-lanes.mjs';
-import { listSlots, maxLanes, prepareSlot, releasePhaseDone, releaseSlot, setupSlots, slotForPhase, slotPath, slotPaths, slotsDir } from '../lib/slots.mjs';
+import { listSlots, maxLanes, prepareSlot, releasePhaseDone, releaseSlot, setupSlots, slotForPhase, slotPath, slotPaths, slotsDir, SETTINGS_LOCAL } from '../lib/slots.mjs';
 import { clearInstallFailures, failedInstallFor, installState, launchInstall, stopInstalls } from '../lib/slot-install.mjs';
 import { runInstallHost } from '../lib/install-host.mjs';
 import { trustLine, trustState } from '../lib/trust.mjs';
@@ -49,7 +49,7 @@ import { findStrays, strayWatch } from '../lib/strays.mjs';
 import { IntegrateRefused, droppedLine, readyRecord } from '../lib/integrate.mjs';
 import { readParked, startParkedWarning } from '../lib/park.mjs';
 import { ANNOTATE_USAGE, JOB_USAGE, jobLaneStatus, runAnnotateCommand } from '../lib/cli-jobs.mjs';
-import { KNOWN_PREFIXES, knownAhead, knownLine, runAwayCommand } from '../lib/away.mjs';
+import { KNOWN_PREFIXES, answersInLine, knownAhead, knownLine, runAwayCommand } from '../lib/away.mjs';
 import { autoAnswers, readAway } from '../lib/away-state.mjs';
 import { USAGE as AUTOSTART_USAGE, beatBeforeBoot, clearOwnerStop, logonSkip, readOwnerStop, runAutostart, writeOwnerStop } from '../lib/autostart.mjs';
 import { WORKTREES_USAGE, runWorktreesCommand } from '../lib/worktrees.mjs';
@@ -61,19 +61,26 @@ import { gitRunner } from '../lib/staleness.mjs';
 import { COST_USAGE, runCostCommand, spawnCostLog } from '../lib/cost.mjs';
 import { buildLaneDeps, doctorRunAlive, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
 import { loadBuildState } from '../lib/build-queue.mjs';
-import { buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
+import { aheadWords, buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
 import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
 import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from '../lib/update.mjs';
 import { CONFIG_USAGE, runConfigCommand } from '../lib/cli-config.mjs';
+import { leavePlan } from '../lib/claude-settings.mjs';
+import { NEW_WAY } from '../lib/lead-offer.mjs';
+import { asksHere, deploysItself, journalText, leads, leadsAt, slotsFolderOf, toldOfFull, untoldOfFull, withoutCommands } from '../lib/lead.mjs';
+import { statusWords } from '../lib/status-words.mjs';
 import { chosenWay } from '../lib/workflow-config.mjs';
 import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
+import { JOURNAL_USAGE, runJournalCommand } from '../lib/journal.mjs';
+import { WAIT_USAGE, quietMinutes, runWait } from '../lib/wait.mjs';
+import { aheadNow, aheadRecords, aheadWorking, dropAhead, launchAhead } from '../lib/slice-ahead.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config> [args]';
+const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|prep-answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config|wait|journal> [args]';
 const SUPERVISOR_LOG = '.planning/turbo/logs/supervisor.log';
-const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', '--with', '--without', ...WHATIF_VALUE_FLAGS]);
+const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', '--with', '--without', '--quiet-min', '--by', ...WHATIF_VALUE_FLAGS]);
 // D12: commands of the owner's that act on the run; typed in a slot (an attend sitting) they act on the control root
-const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 'limit-reset', 'resume', 'attend', 'away', 'back', 'autostart', 'lean', 'update', 'config']);
+const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 'limit-reset', 'resume', 'attend', 'away', 'back', 'autostart', 'lean', 'update', 'config', 'wait']);
 // No path separators: a phase id only ever names p<id>.json inside the run directory.
 const PHASE_ID = /^[A-Za-z0-9._-]+$/;
 const START_USAGE = 'usage: turbo-run start [--from <phase>] [--to <phase>] | start --only <phase> | start --all';
@@ -82,6 +89,7 @@ const LANE_STATUS_USAGE = `lane-status <phase> <${LANE_STATUSES.join('|')}> [--r
 const RESUME_USAGE = 'resume <phase> [--start]';
 const ATTEND_USAGE = 'attend <phase> [--done]';
 const INSTALL_HOST_USAGE = 'install-host <k> --project <root>';
+const SLICE_AHEAD_USAGE = 'slice-ahead <phase> --project <root>';
 const LOCK_USAGE = 'usage: turbo-run lock <gate> <phase> [--wait-seconds <s>] | turbo-run unlock <gate> <phase>';
 const CONTEXT_USAGE = 'usage: turbo-run context [<phase>] [--json]';
 const TEST_ONLY_USAGE = 'test-changed [--only <test file>]...';
@@ -113,7 +121,10 @@ const COMMAND_USAGE = {
   update: UPDATE_USAGE,
   config: CONFIG_USAGE,
   'install-host': INSTALL_HOST_USAGE,
+  'slice-ahead': SLICE_AHEAD_USAGE,
   'limit-reset': LIMIT_RESET_USAGE,
+  wait: WAIT_USAGE,
+  journal: JOURNAL_USAGE,
   ...PHASE_USAGE,
 };
 const usageLine = (u) => (u.startsWith('usage: ') ? u : `usage: turbo-run ${u}`);
@@ -166,11 +177,11 @@ function helpAsked(cmd, args) {
 // v0.11.10 (live run 2026-12-04: a probe of the usage ran the commands): start and stop take no argument of their own
 // and only these flags; anything else is refused with the usage before the command does anything (start's lane check,
 // stop's owner-stop mark). daemon, which start spawns, keeps its own reading (rangeFlags).
-const STOP_USAGE = 'usage: turbo-run stop [--project <root>]';
+const STOP_USAGE = 'usage: turbo-run stop [--by agent] [--project <root>]';
 // #35: limit-reset too (no phase: the limit is the account's). #42: doctor too, since a mistyped --full-test ran plain
 // doctor and exited 0, which read as green (every caller in turbo runs it bare)
-const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--project'], 'limit-reset': ['--project'], doctor: ['--json', '--full-test', '--project'] };
-const OWN_USAGE = { start: START_USAGE, stop: STOP_USAGE, 'limit-reset': LIMIT_RESET_USAGE, doctor: usageLine(DOCTOR_USAGE) };
+const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--by', '--project'], 'limit-reset': ['--project'], doctor: ['--json', '--full-test', '--project'], wait: ['--once', '--quiet-min', '--project'] };
+const OWN_USAGE = { start: START_USAGE, stop: STOP_USAGE, 'limit-reset': LIMIT_RESET_USAGE, doctor: usageLine(DOCTOR_USAGE), wait: usageLine(WAIT_USAGE) };
 function refuseStrays(cmd, args) {
   const own = OWN_FLAGS[cmd];
   for (let i = 0; i < args.length; i++) {
@@ -233,7 +244,7 @@ function runtimeConfig(config) {
   };
   laneGates(c);
   maxPrep(c, maxLanes(c));
-  // Stage 6 §6.10: lean.*, prep.lookahead, lanes.effort and build.* the same way
+  // Stage 6 §6.10: lean.*, prep.*, lanes.effort and build.* the same way
   leanSettings(c);
   prepSettings(c);
   laneEffort(c);
@@ -242,6 +253,7 @@ function runtimeConfig(config) {
   laneEnv(c);
   lanePreflight(c);
   testLists(c);
+  leadSetting(c);
   return c;
 }
 // stop/resume must work even when the config is broken.
@@ -330,7 +342,9 @@ function clearDaemonPid(root, state) {
 function runsHere(root) {
   if (supAlive(readJson(supPath(root), null), pollOf(root))) return 'the supervisor of this project is running';
   const builds = runningBuilds(root);
-  return builds.length ? `the build of phase ${builds.map((b) => b.phase).join(', ')} is running` : null;
+  if (builds.length) return `the build of phase ${builds.map((b) => b.phase).join(', ')} is running`;
+  const ahead = aheadNow(root);
+  return ahead ? `the work plan of phase ${ahead.phase} is being made ahead` : null;
 }
 
 // The watchdog's look (lib/watchdog.mjs): a supervisor that died without a word is told to the owner once. root: the
@@ -393,12 +407,9 @@ function recoverDamaged(root, config, { mode = 'safe', range = null } = {}) {
   return true;
 }
 
-// What status prints of a damaged supervisor.json, and what to do.
-const damagedLine = (d) => `supervisor: state damaged (supervisor.json: ${d.why}${d.at ? `, last changed ${d.at}` : ''}), most likely by a machine crash; nothing runs the lanes. turbo-run start keeps the file aside and rebuilds the lanes from the slots and the lane sessions`;
-
 // What status prints next to the lanes: the attended phases, the open questions, the owner's language.
 function statusOpts(root, config) {
-  return { root, attended: attendedPhases(root), questions: openQuestions(root).length, lang: config?.lang === 'ru' ? 'ru' : 'en', resumes: resumeRequests(root) };
+  return { root, attended: attendedPhases(root), questions: openQuestions(root).length, lang: config?.lang === 'ru' ? 'ru' : 'en', lead: leads(config), resumes: resumeRequests(root) };
 }
 
 // rangeLine false: the caller printed the range line already. attended: attendedPhases; a mark holds every lane, so
@@ -407,34 +418,35 @@ function statusOpts(root, config) {
 // Stage 6 B4 (spec §6.7): a build lane's step and slices (lib/view.mjs buildRows), under its lane line
 // v0.8.1: the pid of a build that is over is no process any more: status does not name it as one
 const buildPidWords = (root, lane) => (root && buildOver(root, lane, laneRecordStatus(root, lane)) ? 'build not running' : `build pid ${lane.pid}`);
-function printBuildRows(root, lane, lang) {
+function printBuildRows(root, lane, lang, lead) {
   if (!root) return;
   // v0.8.1: a build that is over (the lane record, or its runner's dead record) is worded so, as in the pane
   const build = withOver(buildOf(root, lane, { home: claudeHome() }), buildOver(root, lane, laneRecordStatus(root, lane)));
-  for (const row of buildRows(build, lang)) out(`  ${row}`);
+  for (const row of buildRows(build, lang, { lead })) out(`  ${row}`);
 }
 
-function printStatus(sup, running, { root = null, rangeLine = true, attended = [], questions = 0, lang = 'en', resumes = [], closed = null } = {}) {
+function printStatus(sup, running, { root = null, rangeLine = true, attended = [], questions = 0, lang = 'en', lead = false, resumes = [], closed = null } = {}) {
+  const w = statusWords(lead);
   const finished = sup.range ? ' · range finished' : ' · milestone finished';
   out(`supervisor: ${running ? `running pid ${sup.pid}` : 'not running'}${sup.planOnly ? ' · plan only' : ''}${sup.finished ? finished : ''}${sup.halted ? ' · halted' : ''}`);
   if (closed) out(closed);
   if (sup.range && rangeLine) out(`range: phases ${rangeLabel(sup.range)}`);
   if (sup.failingSince) out(`failing since ${sup.failingSince} · log: ${SUPERVISOR_LOG}`);
-  if (sup.lanes) return printLanes(sup, { root, attended, questions, lang, resumes, running });
+  if (sup.lanes) return printLanes(sup, { root, attended, questions, lang, lead, resumes, running });
   // F5: a resume handed to a slots supervisor that a supervisor of this mode has not taken yet
-  for (const p of resumes) out(`resume asked: phase ${p} · ${running ? 'the running supervisor takes it at its next check' : 'taken when the supervisor starts (turbo-run start)'}`);
+  for (const p of resumes) out(`resume asked: phase ${p} · ${running ? 'the running supervisor takes it at its next check' : w.whenStarted}`);
   if (sup.lane?.forceRelaunch) {
     // a resumed lane: its recorded session belongs to the run before the resume and is replaced at the next check
-    const when = running ? "at the supervisor's next check" : 'once a supervisor runs: turbo-run start';
+    const when = running ? "at the supervisor's next check" : w.onceRuns;
     out(`lane: phase ${sup.lane.phase} · relaunch pending (resume) · replaces session ${sup.lane.sessionId} ${when} · mode ${sup.lane.mode || 'safe'}`);
   } else if (sup.lane?.path === 'build') {
     out(`lane: phase ${sup.lane.phase} · ${buildPidWords(root, sup.lane)} · restarts ${sup.lane.restarts ?? 0} · since ${sup.lane.launchedAt}`);
-    printBuildRows(root, sup.lane, lang);
+    printBuildRows(root, sup.lane, lang, lead);
   } else if (sup.lane) {
     const held = attended.map((a) => a.phase).join(', ');
-    const next = held ? `held: phase ${held} attended in the owner's session; no lane runs until turbo-run attend <phase> --done` : `watch: claude attach ${sup.lane.sessionId}`;
-    out(`lane: phase ${sup.lane.phase} · session ${sup.lane.sessionId} · restarts ${sup.lane.restarts} · mode ${sup.lane.mode || 'safe'} · since ${sup.lane.launchedAt}\n  ${next}`);
-    const limit = limitLine(sup.lane, running);
+    const next = held ? w.held(held) : w.watch(sup.lane.sessionId);
+    out(`lane: phase ${sup.lane.phase} · session ${sup.lane.sessionId} · restarts ${sup.lane.restarts} · mode ${sup.lane.mode || 'safe'} · since ${sup.lane.launchedAt}${next ? `\n  ${next}` : ''}`);
+    const limit = limitLine(sup.lane, running, w);
     if (limit) out(limit);
   }
 }
@@ -442,74 +454,65 @@ function printStatus(sup, running, { root = null, rangeLine = true, attended = [
 // #8: a lane whose session waits for the account's usage limit to reset (lib/supervisor.mjs limitStep): the reset as
 // Claude Code named it and when the supervisor resumes the session; null when it does not wait. #35: with the command
 // for a limit renewed sooner; nothing waits while no supervisor runs (a start relaunches a session the stop ended).
-function limitLine(lane, running) {
+function limitLine(lane, running, w) {
   const lim = lane?.limit;
   if (!running || !lim || typeof lim !== 'object' || !lane.sessionId || lim.id !== lane.sessionId || !(Date.parse(lim.until) > Date.now())) return null;
-  return `  waits for the account's usage limit to reset (resets ${lim.resets || 'at a time it did not name'}): the supervisor resumes session ${lane.sessionId} after ${lim.until}; renewed sooner: turbo-run limit-reset`;
+  return `  ${w.limit(lim.resets || 'at a time it did not name', lane.sessionId, lim.until)}`;
 }
 
-// v0.11.5: a phase lane whose merge went into main and waits because GSD would not complete the phase (lib/merge.mjs
-// closeRefused): what happened and the next step in plain words, in the owner's language; a resume asked or armed for
-// it redoes the end of the merge (#12), it relaunches nothing. null for any other lane.
-const CLOSE_WAITS = {
-  en: {
-    held: (n, why) => `  merged into the main branch, but GSD refused to complete phase ${n}: ${why}. Fix that in the main branch, then run turbo-run resume ${n}; the other phases go on`,
-    resumed: (running) => `  resume asked: ${running ? 'the running supervisor' : 'the supervisor, once started (turbo-run start),'} checks GSD's verification again and completes the merge when it passes; the lane is not relaunched`,
-  },
-  ru: {
-    held: (n, why) => `  влита в основную ветку, но GSD отказался завершить фазу ${n}: ${why}. Исправьте это в основной ветке, затем запустите turbo-run resume ${n}; остальные фазы идут дальше`,
-    resumed: (running) => `  возобновление запрошено: ${running ? 'работающий супервизор' : 'супервизор после запуска (turbo-run start)'} снова проверит верификацию GSD и завершит слияние, когда она пройдёт; полоса не перезапускается`,
-  },
-};
-function closeWaitsLine(root, l, { lang, asked, running }) {
+// v0.11.5: what a phase lane whose merge waits for its close says (lib/status-words.mjs closeHeld, closeResumed); null for
+// any other lane.
+function closeWaitsLine(root, l, { lang, asked, running, w }) {
   if (!root || l.job !== 'phase') return null;
   const why = closeRefused(mergeState(root, l.phase));
   if (!why) return null;
-  const t = CLOSE_WAITS[lang === 'ru' ? 'ru' : 'en'];
-  return asked.has(l.phase) || l.forceRelaunch ? t.resumed(running) : t.held(l.phase, why);
+  const at = lang === 'ru' ? 'ru' : 'en';
+  return `  ${asked.has(l.phase) || l.forceRelaunch ? w.closeResumed[at](running) : w.closeHeld[at](l.phase, why)}`;
 }
 
 // spec §8 (D16): the summary line, then one block per lane: what it runs, where, and what to do next.
-function printLanes(sup, { root = null, attended, questions, lang, resumes = [], running = false }) {
+function printLanes(sup, { root = null, attended, questions, lang, lead = false, resumes = [], running = false }) {
+  const w = statusWords(lead);
   const held = new Set(attended.map((a) => a.phase));
   const asked = new Set(resumes);
   const lanes = supervisorLanes(sup);
   out(lanesSummary({ lanes: lanes.length, questions, next: sup.next || null }, lang));
   for (const l of lanes) {
-    const closeWaits = closeWaitsLine(root, l, { lang, asked, running });
+    const closeWaits = closeWaitsLine(root, l, { lang, asked, running, w });
     // #50: what the phase's integrates took from its own edits of the shared planning files
     const dropped = root && l.job === 'phase' && l.phase != null ? droppedLine(root, l.phase) : null;
     if (l.path === 'build') {
       // Stage 6 B4: a build lane runs turbo-run build N, no session
       out(`lane ${l.key}: ${laneLabel(l)} · slot ${l.slot} ${l.slotPath} · ${buildPidWords(root, l)} · restarts ${l.restarts ?? 0} · since ${l.launchedAt || '-'}`);
-      printBuildRows(root, l, lang);
+      printBuildRows(root, l, lang, lead);
       if (closeWaits) out(closeWaits);
       if (dropped) out(dropped);
       continue;
     }
     out(`lane ${l.key}: ${laneLabel(l)} · slot ${l.slot} ${l.slotPath} · session ${l.sessionId || 'none yet'} · restarts ${l.restarts ?? 0} · since ${l.launchedAt || '-'}`);
-    const limit = limitLine(l, running);
+    const limit = limitLine(l, running, w);
     if (limit) out(limit);
     if (closeWaits) out(closeWaits);
     // F5: a resume handed to the running supervisor that it has not taken yet
-    else if (l.job === 'phase' && asked.has(l.phase)) out(`  resume asked: ${running ? 'the running supervisor relaunches it at its next check' : 'taken when the supervisor starts (turbo-run start)'}`);
-    else if (l.job === 'phase' && held.has(l.phase)) out(`  attended in the owner's session: cd "${l.slotPath}" && claude (hand it back: turbo-run attend ${l.phase} --done)`);
-    else if (l.halted) out(`  stopped (${l.halted.why}): try again with turbo-run resume ${l.phase}`);
+    else if (l.job === 'phase' && asked.has(l.phase)) out(`  resume asked: ${running ? 'the running supervisor relaunches it at its next check' : w.whenStarted}`);
+    else if (l.job === 'phase' && held.has(l.phase)) out(`  ${w.attendedLane(l.phase, l.slotPath)}`);
+    else if (l.halted) out(`  ${w.halted(l.phase, l.halted.why)}`);
     else if (l.forceRelaunch) out('  relaunch pending (resume)');
     else if (l.installing) out(`  installing dependencies (${(l.installing.dirs || []).map((d) => d || 'the project root').join(', ')}; pid ${l.installing.pid}) since ${l.installing.since}; the session starts after it`);
     else if (!l.sessionId) out('  launch pending');
-    else out(`  watch: claude attach ${l.sessionId}`);
+    else if (w.watch(l.sessionId)) out(`  ${w.watch(l.sessionId)}`);
     if (dropped) out(dropped);
   }
   // Seen live 2026-12-02: a slot the supervisor refused at its last preparation (supervisor.json slotRefused): why fewer lanes run
   for (const [k, r] of Object.entries(sup.slotRefused && typeof sup.slotRefused === 'object' ? sup.slotRefused : {})) {
-    out(`slot ${k} not used (refused at ${r?.at || '-'}): ${String(r?.why ?? '').replace(/\s+/g, ' ').slice(0, 400)}`);
+    const why = String(r?.why ?? '').replace(/\s+/g, ' ');
+    out(`slot ${k} not used (refused at ${r?.at || '-'}): ${(lead ? withoutCommands(why) : why).slice(0, 400)}`);
   }
 }
 
 // spec §8 (S4): the phases the owner runs in their own session; while any is marked, no lane runs.
-function printAttended(attended) {
-  for (const a of attended) out(`attended: phase ${a.phase}${a.at ? ` since ${a.at}` : ''} in the owner's session (hand it back: turbo-run attend ${a.phase} --done)`);
+function printAttended(attended, w) {
+  for (const a of attended) out(w.attended(a));
 }
 
 // v0.11.14: start's warning when every unfinished phase of its range is parked (lib/park.mjs startParkedWarning).
@@ -539,28 +542,29 @@ function printParked(root, config, sup) {
   } catch { /* unreadable: the supervisor's log says so */ }
   for (const [phase, mark] of Object.entries(parked).sort(([a], [b]) => comparePhase(a, b))) {
     if (mergeState(root, phase)?.completed) continue;
-    out(`parked: phase ${phase}${mark.at ? ` since ${mark.at}` : ''}: turbo never starts it while it is parked, and the phases after it do not wait for it (take it back: turbo-run park ${phase} --undo)`);
+    out(statusWords(leads(config)).parked(phase, mark.at));
   }
 }
 
 // Journal 2026-12-14 13:10Z: a prep that stopped for the owner is no failure and its lane is gone once its slot is
 // released: its outcome owner-needed, its reason and its questions file, in the owner's language (lib/away.mjs
-// knownLine); a phase whose merge closed it is left out.
+// knownLine), or that the owner's answers are in and it runs again; a phase whose merge closed it is left out.
 function printOwnerNeeded(root, config) {
   for (const p of ownerNeededPreps(root)) {
     if (mergeState(root, p.phase)?.completed) continue;
-    out(knownLine({ ...p, kind: 'prep' }, config.lang));
+    const line = p.answers ? answersInLine(p, config.lang) : knownLine({ ...p, kind: 'prep' }, config.lang);
+    out(leads(config) ? withoutCommands(line) : line);
   }
 }
 
 // v0.4.0: away mode and the answers turbo took itself since the owner last came back, each with its undo command
 function printAway(root, config) {
   const away = readAway(root);
-  const ru = config.lang === 'ru';
-  if (away.since) out(ru ? `режим «ушёл»: с ${away.since}; когда вернётесь: turbo-run back` : `away: since ${away.since}; when you are back: turbo-run back`);
+  const w = statusWords(leads(config));
+  const at = config.lang === 'ru' ? 'ru' : 'en';
+  if (away.since) out(w.away[at](away.since));
   for (const a of autoAnswers(root, { after: away.ackAt })) {
-    const q = clean(String(a.question)).replace(/\s+/g, ' ');
-    out(ru ? `принято автоматически: фаза ${a.phase} — ${q} → ${clean(a.option)} (отменить: ${a.undo})` : `auto-answered: phase ${a.phase} — ${q} → ${clean(a.option)} (undo: ${a.undo})`);
+    out(w.auto[at]({ phase: a.phase, question: clean(String(a.question)).replace(/\s+/g, ' '), option: clean(a.option), undo: a.undo }));
   }
 }
 
@@ -609,7 +613,7 @@ async function makeCtx(root, mode = 'safe') {
       fingerprint: fingerprint(root),
       // Stage 4 (D11): while two or more lanes run, every notification ends with the run's summary line
       // (a phaseDone tells of a lane still in supervisor.json: its line leaves that lane out, review I5)
-      notify: (key, vars) => notify(config, withRunLine(msg(config.lang, key, vars), runLineFor(root, config, { leaving: key === 'phaseDone' ? vars?.phase : null }))),
+      notify: (key, vars) => notify(config, withRunLine(msg(config.lang, key, vars, { lead: leads(config) }), runLineFor(root, config, { leaving: key === 'phaseDone' ? vars?.phase : null }))),
       now: () => new Date(),
       log,
       // Stage 6 M (spec §7): the closed phase's cost line, from a detached turbo-run cost <N> --log; a job's session ids
@@ -624,6 +628,8 @@ async function makeCtx(root, mode = 'safe') {
       leanBoundary: (phase) => leanBoundary({ root, phase, core, log: (l) => ctx.deps.log(l), effort: () => effortApply({ root, env: process.env }) }),
       // Stage 6 B4 (spec §6.1): eligible phases run turbo-run build N as a detached lane (lib/build-lane.mjs)
       build: buildLaneDeps(root, config),
+      // prep.slice_ahead: the next phase's plans are written in a detached process (lib/slice-ahead.mjs)
+      ahead: { launch: launchAhead },
       // v0.8 (lib/report.mjs): a check that fails with a programming error, or keeps failing, is recorded as a failure
       // report (nothing is sent); the log names a new one once
       report: (input) => {
@@ -729,6 +735,8 @@ function logTail(root, lines = 10) {
 // requested: rangeFlags' result (undefined keeps the range of a run that has not finished).
 async function start(root, requested = undefined, { planOnly = false, logon = false } = {}) {
   const config = runtimeConfig(loadConfig(root)); // a corrupt config fails here, not inside the detached daemon
+  // v0.13.0: a clone, another person's computer: the yes to what turbo does here is asked of the person here
+  if (asksHere(root)) die('nothing was started: this project is set up for Claude to lead it, and nobody has agreed to that on this computer yet. Show the user the screen first (the turbo-config skill, turbo-run config offer), then start');
   // reconcile R10: /turbo-plan-milestone runs start --plan-only: prep and lane markup jobs in slots, no phase
   if (planOnly && lanesSettings(config.lanes).mode !== 'slots') die(`start --plan-only needs lanes.mode slots (this project runs lanes.mode ${lanesSettings(config.lanes).mode}); nothing was started`);
   fullEntries(config.test?.full, root); // an invalid test.full list too, not at every test gate of the lanes
@@ -749,7 +757,7 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
     out(`already running (pid ${sup.pid})`);
     const opts = statusOpts(root, config);
     printStatus(sup, true, opts);
-    printAttended(opts.attended);
+    printAttended(opts.attended, statusWords(opts.lead));
     return 0;
   };
   let sup = running();
@@ -791,7 +799,7 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
   // nothing is started; at logon, where nobody reads this output, you are notified too
   if (!planOnly && lanePreflight(config)) {
     const [{ preflight }, { startPreflight }] = await Promise.all([import('../lib/test-changed.mjs'), import('../lib/lane-env.mjs')]);
-    const words = await startPreflight({ root, config, logon, out, run: preflight, tell: (why) => notify(config, msg(config.lang, 'preflightFailed', { why })) });
+    const words = await startPreflight({ root, config, logon, out, run: preflight, tell: (why) => notify(config, msg(config.lang, 'preflightFailed', { why }, { lead: leads(config) })) });
     if (words) die(words);
   }
   // a supervisor.json a crash damaged: kept aside, the lanes rebuilt before the daemon reads them
@@ -800,7 +808,7 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
   const range = kept || requested || null;
   if (range) out(`range: phases ${rangeLabel(range)}${kept ? ' (kept from the previous run)' : ''}`);
   // a forgotten sitting holds every lane of the daemon about to start: say so, never let it look like a run
-  printAttended(attendedPhases(root));
+  printAttended(attendedPhases(root), statusWords(leads(config)));
   // v0.11.14: so does a forgotten park of every phase the run has left, where parking holds: a slots-mode run, which
   // needs doctor's full mode (on safe mode one lane runs in this checkout and launches a parked phase)
   if (!planOnly && r.mode === 'full' && lanesSettings(config.lanes).mode === 'slots') warnAllParked(root, range);
@@ -813,7 +821,7 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
   }
   if (planOnly) out('plan only: prep and lane markup jobs run in the slots; no phase runs');
   // Stage 5 §4.10: the closed phases with a stale verification are skipped; said until the owner decides in /turbo-adopt
-  const closed = closedLineFor(root, config.lang);
+  const closed = closedLineFor(root, config.lang, { lead: leads(config) });
   if (closed) out(closed);
   // the run goes on: a start at logon takes it up again after a reboot (Gap 2)
   clearOwnerStop(root);
@@ -895,10 +903,10 @@ async function startAtLogon(root) {
 // Gap 1: how the owner comes back to their controlling session after a crash, printed by status in that session (the
 // skill's own Bash knows its id as CLAUDE_CODE_SESSION_ID); never in a lane. Bare claude -c may open a lane's
 // conversation: in checkout mode the lanes run in this directory too.
-function backToChat(env, lang) {
+function backToChat(env, words) {
   const id = String(env.CLAUDE_CODE_SESSION_ID ?? '');
   if (env.TURBO_LANE || !/^[A-Za-z0-9_-]{8,80}$/.test(id)) return null;
-  return lang === 'ru' ? `вернуться в этот чат: claude -r (выбрать по названию) или claude --resume ${id}` : `back to this chat: claude -r (pick it by its title) or claude --resume ${id}`;
+  return words(id);
 }
 
 // The daemon's lease, checked after every sleep. After a long sleep (hibernate, a stopped VM) the
@@ -1022,9 +1030,9 @@ function projectLaneAgents(agents, root, where = { dirs: new Set([dirKey(root)])
 
 // A phase stopped by the owner or a crashed lane can leave GSD's gates or docs commits off; they stay off until
 // restored by hand, so status and stop name them with the command. Never restored here.
-function printLeftovers({ gates, docs }) {
-  for (const p of gates) out(`gates off: phase ${p} (run: turbo-run gates restore ${p})`);
-  for (const p of docs) out(`docs commits off: phase ${p} (run: turbo-run gates docs-restore ${p})`);
+function printLeftovers({ gates, docs }, w) {
+  for (const p of gates) out(w.gatesOff(p));
+  for (const p of docs) out(w.docsOff(p));
 }
 
 // The claude of the owner's commands that stop lane sessions (stop, attend): stop and rm bring Claude Code's idle-exited
@@ -1077,6 +1085,15 @@ function stopLanes(root, before, { prevStop = null } = {}) {
       buildCode = 1;
     }
   }
+  // a slicing ahead has nothing to finish: it ends at once; the next start may begin it anew, unless the owner answered
+  // a question of it: then that answer waits for the phase's own slicer
+  for (const rec of aheadRecords(root).filter(aheadWorking)) {
+    try {
+      dropAhead(root, rec.phase, 'the run was stopped', { keep: rec.asked.length > 0, log: (l) => (l.startsWith('warn: ') ? warn(l.slice(6)) : out(l)) });
+    } catch (e) {
+      warn(`phase ${rec.phase}: its slicing ahead was not thrown away: ${String(e?.message ?? e).split(/\r?\n/)[0]}`);
+    }
+  }
   const claude = ownerClaude(root);
   const list = () => { try { return claude.list(); } catch (e) { return e; } };
   let ok = true;
@@ -1113,6 +1130,14 @@ function stopLanes(root, before, { prevStop = null } = {}) {
   return 0;
 }
 
+// How long one of wait's looks at GitHub may take, and how often it reads turbo's records: 15 s, or TURBO_WAIT_POLL_MS
+// (50 to 60000; the tests').
+const WAIT_GH_MS = 20000;
+function waitPoll() {
+  const v = Number(process.env.TURBO_WAIT_POLL_MS ?? '');
+  return Number.isInteger(v) && v >= 50 && v <= 60000 ? { pollMs: v } : {};
+}
+
 // The view of the project, read fresh: what view prints and status --watch redraws.
 function readView(root) {
   const config = runtimeConfig(loadConfig(root));
@@ -1120,7 +1145,7 @@ function readView(root) {
   // a file that cannot be read now (not damaged content) draws no red state: the next read decides
   const view = buildView({ root, sup, damaged: damaged?.unreadable ? null : damaged, running: supAlive(sup, config.poll_seconds), config });
   // a newer turbo, as the last daily look left it (lib/update.mjs); a view makes no look of its own
-  return { ...view, update: updateNotice(config.lang) };
+  return { ...view, update: updateNotice(config.lang, { lead: leads(config) }) };
 }
 
 // The owner's resume, and attend N --done (spec §8): clears the phase's lane record and its attend mark (the owner
@@ -1230,9 +1255,17 @@ function cancelResume(root, id) {
 // spec §8: the owner's session this attend runs in (CLAUDE_CODE_SESSION_ID), recorded in the mark: the view reads the
 // sitting's progress from its transcript. dir: the checkout the sitting runs in; an attend run from elsewhere (slots
 // mode: the skill then runs attend again in the slot) names no session. null when none is known (the view then shows
-// the phase without its progress).
-function sittingSession(dir) {
-  return cwdInside(process.cwd(), dir) ? ownSessionId({ env: process.env }) : null;
+// the phase without its progress). lead (lib/lead.mjs): the leading session conducts it from where it is.
+function sittingSession(dir, lead = false) {
+  return lead || cwdInside(process.cwd(), dir) ? ownSessionId({ env: process.env }) : null;
+}
+// Where a slot's sitting runs: in a session opened in the slot, or, where Claude leads the project, in this one, with
+// whether Claude Code's settings of the project give it that folder (lib/claude-settings.mjs; the skill's fallback).
+function sittingPlace(root, slotPath) {
+  const config = loadConfig(root);
+  if (!leads(config)) return [`open: cd "${slotPath}" && claude`];
+  const leave = leavePlan(root, config);
+  return [`work in: ${slotPath}`, `leave: ${SETTINGS_LOCAL} ${leave.state === 'has' ? 'names the folder' : `does not name the folder ${leave.dir}${leave.state === 'invalid' ? ` (${leave.why})` : ''}: Claude Code may ask the user before the work there`}`];
 }
 
 // How long attend watches for a lane session that a killed supervisor's claude child registers late: 5 s, or
@@ -1262,7 +1295,7 @@ async function attendBuild(root, id, { plans, owner, slotPath = null }) {
   }
   const released = releaseStops(root, id, slotPath ? { phaseRoot: slotPath } : {});
   out(`phase ${id}: attended in this session; no lane starts, relaunches or wakes until turbo-run attend ${id} --done`);
-  if (slotPath) out(`open: cd "${slotPath}" && claude`);
+  if (slotPath) for (const l of sittingPlace(root, slotPath)) out(l);
   out(`open plans: ${plans.join(', ')}`);
   out(`gates: keep on (the build path reviews and verifies after attend ${id} --done)`);
   printReleased(root, id, released);
@@ -1326,10 +1359,10 @@ async function attendLane(root, id, sup) {
   if (plans === null) die(`no single phase directory for phase ${id} under ${path.join(lane.slotPath, '.planning', 'phases')}: nothing to attend`);
   if (!plans.length) die(`phase ${id} has no plan without a summary: nothing to attend. For owner-only UAT items run /gsd-verify-work ${id} in ${lane.slotPath}, then /turbo-autonomous resume ${id}`);
   // Stage 6 B4 (spec §6.7): a build lane pauses on its own; the daemon and the other lanes go on
-  if (lane.path === 'build') return attendBuild(root, id, { plans, owner: sittingSession(lane.slotPath), slotPath: lane.slotPath });
+  if (lane.path === 'build') return attendBuild(root, id, { plans, owner: sittingSession(lane.slotPath, leadsAt(root)), slotPath: lane.slotPath });
   const gates = attendGates({ mode: lane.mode, next: nextStep(readProgress(root, id)) });
   if (gates.refuse) die(`phase ${id} is not ready to attend: ${gates.refuse}; nothing was stopped`);
-  writeAttend(root, id, { sessionId: lane.sessionId || null, owner: sittingSession(lane.slotPath) });
+  writeAttend(root, id, { sessionId: lane.sessionId || null, owner: sittingSession(lane.slotPath, leadsAt(root)) });
   cancelResume(root, id);
   const warn = (line) => process.stderr.write(`warn: ${line}\n`);
   const claude = ownerClaude(root);
@@ -1356,7 +1389,7 @@ async function attendLane(root, id, sup) {
   }
   const released = releaseStops(root, id, { phaseRoot: lane.slotPath });
   out(`phase ${id}: attended in the owner's session; the other lanes keep running; nothing starts, relaunches or wakes phase ${id} until turbo-run attend ${id} --done`);
-  out(`open: cd "${lane.slotPath}" && claude`);
+  for (const l of sittingPlace(root, lane.slotPath)) out(l);
   out(`open plans: ${plans.join(', ')}`);
   out(`gates: ${gates.gates === 'off' ? 'turn off' : 'keep on'} (${gates.why})`);
   printReleased(root, id, released);
@@ -1375,10 +1408,12 @@ function briefAtStart(root) {
   if (!fs.existsSync(path.join(root, '.planning', 'turbo'))) return false;
   let ran = false;
   try {
-    ran = fs.readdirSync(runDir(root)).length > 0;
+    ran = fs.readdirSync(runDir(root)).some((n) => !['lead.json', 'full-told.json'].includes(n));
   } catch { /* no run directory: turbo never ran here */ }
-  if (!ran) return false;
-  return loadConfig(root).brief?.session_start !== false;
+  const config = loadConfig(root);
+  // v0.13.0: a led project gets it from its first session on: that session leads it
+  if (!ran && !leads(config)) return false;
+  return config.brief?.session_start !== false;
 }
 
 async function main() {
@@ -1486,29 +1521,36 @@ async function main() {
       const attended = attendedPhases(root); // spec §8: phases the owner runs in their session; no lane runs meanwhile
       if (args.includes('--json')) { out(JSON.stringify({ running, ...sup, ...(damaged ? { damaged } : {}), ownerRequests, gatesOff: leftovers.gates, attended }, null, 2)); return 0; }
       // Stage 5 §4.10: the closed phases turbo skips, until the owner decides in /turbo-adopt
-      const closed = closedLineFor(root, config.lang, { running });
+      const lead = leads(config);
+      const w = statusWords(lead);
+      const closed = closedLineFor(root, config.lang, { running, lead });
       if (damaged?.unreadable) out(`supervisor: state cannot be read now (supervisor.json: ${damaged.why}); look again in a moment; if it stays so, check the file and the disk`);
-      else if (damaged) out(damagedLine(damaged));
+      else if (damaged) out(w.damaged(damaged));
       else if (!sup) out(`supervisor: not running (never started)${closed ? `\n${closed}` : ''}`);
       else printStatus(sup, running, { ...statusOpts(root, config), attended, closed });
+      const ahead = aheadWords(aheadNow(root), config.lang);
+      if (ahead) out(ahead);
+      const stop = !running && sup && !sup.finished ? readOwnerStop(root) : null;
+      const stopped = stop ? w.stopped[config.lang === 'ru' ? 'ru' : 'en'](stop) : null;
+      if (stopped) out(stopped);
       for (const f of ownerRequests) out(`owner request: ${f}`);
       // the rulings on the read of #43: a refused push stands until it is pushed, its card answered or not
-      for (const r of standingRefusals(root)) out(refusalLine(r, config.lang));
+      for (const r of standingRefusals(root)) out(refusalLine(r, config.lang, { lead }));
       // v0.3.3: the questions a phase stopped for, in the owner's words
-      const said = config.lang === 'ru' ? ['вопрос к вам: фаза', 'ответить'] : ['owner question: phase', 'answer'];
-      for (const q of openQuestions(root).filter((x) => x.stopped)) out(`${said[0]} ${q.phase} — ${String(q.question).replace(/\s+/g, ' ')} (${said[1]}: /turbo-autonomous answer)`);
-      printAttended(attended);
+      const at = config.lang === 'ru' ? 'ru' : 'en';
+      for (const q of openQuestions(root).filter((x) => x.stopped)) out(w.question[at]({ phase: q.phase, text: String(q.question).replace(/\s+/g, ' ') }));
+      printAttended(attended, w);
       printParked(root, config, sup);
       printOwnerNeeded(root, config);
       printAway(root, config);
-      printLeftovers(leftovers);
+      printLeftovers(leftovers, w);
       // v0.8: turbo's own failures that wait for the owner's yes (lib/report.mjs)
-      const reports = reportsLine(config.lang, { root });
+      const reports = reportsLine(config.lang, { root, lead });
       if (reports) out(reports);
       // v0.8: a newer turbo, known from the daily look (lib/update.mjs)
-      const newerTurbo = updateNotice(config.lang, { script: SELF });
+      const newerTurbo = updateNotice(config.lang, { lead, script: SELF });
       if (newerTurbo) out(newerTurbo);
-      const back = backToChat(process.env, config.lang);
+      const back = backToChat(process.env, w.back[at]);
       if (back) out(back);
       return 0;
     }
@@ -1528,7 +1570,10 @@ async function main() {
       try {
         prevStop = readOwnerStop(root);
       } catch { /* none */ }
-      if (fs.existsSync(path.dirname(runDir(root)))) writeOwnerStop(root);
+      // --by agent: the session that leads the project stops it for its own work, never at the user's word
+      const by = flag(args, '--by');
+      if (by && by !== 'agent') die(`${STOP_USAGE}; nothing was done`, 2);
+      if (fs.existsSync(path.dirname(runDir(root)))) writeOwnerStop(root, undefined, by ? { by } : {});
       const sup = readJson(supPath(root), null);
       stopDaemon(root, sup);
       // supervisor.json may be missing (never started) or unreadable for any reason: this
@@ -1540,7 +1585,7 @@ async function main() {
       } catch (e) {
         process.stderr.write(`warn: dependency installs not stopped: ${String(e?.message ?? e).split(/\r?\n/)[0]}\n`);
       }
-      printLeftovers(gatesLeftovers(root));
+      printLeftovers(gatesLeftovers(root), statusWords(leadsAt(root)));
       const damaged = readSupervisor(root).damaged;
       if (damaged) out(damaged.unreadable ? `supervisor.json cannot be read (${damaged.why}): kept as it is` : `supervisor.json is damaged (${damaged.why}): kept as it is; turbo-run start keeps it aside and rebuilds the lanes`);
       return code;
@@ -1607,9 +1652,24 @@ async function main() {
       // never a failure of the session start (exit 0 always)
       if (args.includes('--session-start')) {
         try {
-          if (!briefAtStart(root)) return 0;
+          if (!briefAtStart(root)) {
+            // v0.13.0: a session opened in the folder of a led project's slots: one line, where to open it instead
+            const dir = root ?? process.cwd();
+            const control = process.env.TURBO_LANE || process.env.TURBO_BUILD_LANE || fs.existsSync(path.join(dir, '.planning')) ? null : slotsFolderOf(dir);
+            if (control) out(slotsFolderLine(control));
+            return 0;
+          }
           const page = spawnSync(process.execPath, [SELF, 'brief', '--cached-only'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 60000 });
-          if (page.status === 0 && String(page.stdout ?? '').trim()) process.stdout.write(`${SESSION_START_HEAD}\n\n${capPage(page.stdout)}`);
+          const state = page.status === 0 ? String(page.stdout ?? '') : '';
+          const config = loadConfig(root);
+          if (leads(config)) {
+            const pages = leadPages({ state, journal: journalText(root, 'show'), turboRun: `node "${SELF.replace(/\\/g, '/')}"`, deploys: deploysItself(config), github: config.push?.mode !== 'off', attended: attendedPhases(root).map((a) => a.phase) });
+            process.stdout.write(pages.join(PAGE_BREAK));
+          } else if (state.trim()) {
+            const untold = untoldOfFull(root);
+            process.stdout.write(`${SESSION_START_HEAD}\n\n${untold ? `${NEW_WAY}\n\n` : ''}${capPage(state)}`);
+            if (untold) toldOfFull(root);
+          }
         } catch { /* nothing at all: a session start never fails for turbo */ }
         return 0;
       }
@@ -1664,8 +1724,10 @@ async function main() {
         update: updateNotice('en', { script: SELF }),
         // v0.12.0: no way of working chosen yet (lib/brief.mjs NO_WAY_LINE); the choice is the owner's: a lane or a build
         // session that asks for the page reads nothing about it
-        noWay: chosenWay(config) === null && !process.env.TURBO_LANE && !process.env.TURBO_BUILD_LANE && !isSlot(root) && fs.existsSync(path.join(root, '.planning', 'turbo', 'config.json')),
+        noWay: chosenWay(config) === null && !leads(config) && !process.env.TURBO_LANE && !process.env.TURBO_BUILD_LANE && !isSlot(root) && fs.existsSync(path.join(root, '.planning', 'turbo', 'config.json')),
         supervisor: { running: supAlive(sup, config.poll_seconds), damaged: Boolean(damaged) },
+        // v0.13.0: a led project whose run the user stopped: its session starts none before their word
+        ...(leads(config) && [readOwnerStop(root)].some((x) => x && x.by !== 'agent') ? { stoppedByUser: true } : {}),
         milestone,
         phases,
         phasesError,
@@ -1722,8 +1784,33 @@ async function main() {
     }
     case 'config': {
       // v0.12.0 (lib/cli-config.mjs, /turbo-config): the ways of working; a lane may look, never write
-      if (['apply', 'keep'].includes(pos[0])) refuseInLane(`config ${pos[0]}`);
+      if (['apply', 'keep', 'folder', 'told'].includes(pos[0])) {
+        refuseInLane(`config ${pos[0]}`);
+        if (process.env.TURBO_BUILD_LANE) die(`refused: config ${pos[0]} is the owner's: a build role never runs it`);
+      }
       return runConfigCommand(args, { root, out, deps: { busy: () => runsHere(root), validate: runtimeConfig } });
+    }
+    case 'wait': {
+      // the quiet watch of the session that leads the project (lib/wait.mjs): it ends at the first thing that needs it
+      if (!root) die('no .planning directory found');
+      if (process.env.TURBO_LANE || process.env.TURBO_BUILD_LANE) die('refused: wait is for the session that leads the project: a lane never runs it');
+      if (!fs.existsSync(path.dirname(runDir(root)))) die('no .planning/turbo/ in this project: run /turbo-autonomous here first');
+      const minutes = args.includes('--quiet-min') ? quietMinutes(flag(args, '--quiet-min')) : undefined;
+      if (minutes === null) die(`--quiet-min takes a whole number of minutes from 1 to 1440\n${usageLine(WAIT_USAGE)}`);
+      return runWait(root, { once: args.includes('--once'), ...(minutes ? { quietMin: minutes } : {}) }, {
+        alive: (sup) => supAlive(sup, pollOf(root)),
+        // resolved once the text left this process; with nobody to read it, quietOnClosedPipe ends the command
+        say: (text) => new Promise((resolve) => { process.stdout.write(`${text}\n`, (e) => { if (!e) resolve(); }); }),
+        git: createGit(root),
+        gh: createGh(root, { timeout: WAIT_GH_MS }),
+        openSessions: () => createClaude({ root }).openSessions(),
+        session: ownSessionId({ env: process.env }),
+        ...waitPoll(),
+      });
+    }
+    case 'journal': {
+      // the resume point of that session (lib/journal.mjs); it works in a folder without .planning/ too
+      return runJournalCommand(args, { start: args.includes('--project') ? path.resolve(flag(args, '--project')) : process.cwd(), out, err: (l) => process.stderr.write(`${l}\n`) });
     }
     case 'cost': {
       // Stage 6 M (spec §7): a phase's time and tokens by step and role; --log appends its line to supervisor.log
@@ -1845,6 +1932,13 @@ async function main() {
       if (process.env.TURBO_LANE) die("refused: install-host is the supervisor's: a lane never runs it");
       return runInstallHost(root, Number(k));
     }
+    case 'slice-ahead': {
+      // the supervisor's detached child that writes the next phase's plans (lib/build.mjs runSliceAhead)
+      if (!root) die('no .planning directory found');
+      if (process.env.TURBO_LANE) die("refused: slice-ahead is the supervisor's: a lane never runs it");
+      const { runAheadCommand } = await import('../lib/build.mjs');
+      return runAheadCommand(args, { root, out, err: (l) => process.stderr.write(`${l}\n`) });
+    }
     case 'lock':
     case 'unlock': {
       // spec §5 (Stage 4 L1, D13): one-off locks on shared resources; a lane runs them from its slot, and the lock
@@ -1877,7 +1971,7 @@ async function main() {
       const h = r.holder;
       process.stderr.write(`gate ${gate} is held by phase ${h.phase ?? 'unknown'} since ${h.at ?? 'unknown'} (${h.by === 'lane' ? 'declared by its lane' : 'lock'}); waited ${seconds} s\n`);
       try {
-        await notify(config, msg(config.lang, 'gateWait', { phase: id, gate, holder: h.phase ?? '?', minutes: Math.round(seconds / 60) }));
+        await notify(config, msg(config.lang, 'gateWait', { phase: id, gate, holder: h.phase ?? '?', minutes: Math.round(seconds / 60) }, { lead: leadsAt(root) }));
       } catch { /* best-effort: the lane sees exit 3 */ }
       return 3;
     }

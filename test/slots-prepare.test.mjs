@@ -7,6 +7,7 @@ import { ISOLATED, gitIn, mainProject, slotFixture } from './helpers/slots.mjs';
 import { SlotRefused, slotGit, depsFile, freeSlot, jobBranch, listSlots, prepareSlot, readSlotRecord, releasePhaseDone, releaseSlot, removeSlot, setupSlots, slotForPhase, slotPath, sweepRemoving } from '../lib/slots.mjs';
 import { trustState, untrustSlot } from '../lib/trust.mjs';
 import { asideAllowed } from '../lib/prep.mjs';
+import { completePrepStep, nextPrepStep, readPrepProgress } from '../lib/phase-progress.mjs';
 
 const refused = (fn, code, re) => assert.throws(fn, (e) => e instanceof SlotRefused && e.code === code && (!re || re.test(e.message)), `${code} ${re ?? ''}`);
 const LOCK = { 'package.json': '{"name":"app","private":true}\n', 'package-lock.json': '{"lockfileVersion":3,"packages":{}}\n' };
@@ -246,6 +247,28 @@ test('#40: a failed prep or annotate job\'s commits that touch only its own plan
   assert.equal(prepareSlot(p.root, 1, { kind: 'annotate' }, keep).kept.ref, `${ref}-2`);
   assert.deepEqual(keptRefs(s1), [`refs/turbo/kept/annotate-20261013T120000Z ${markup}`, `${ref} ${prep}`, `${ref}-2 ${second}`]);
   assert.equal(gitIn(s1, 'status', '--porcelain'), '');
+});
+
+// A prep that stopped for the owner runs again on the owner's answers (lib/prep.mjs pendingJobs), its slot released
+// failed (lib/supervisor.mjs ownerJob): in that same slot too it starts from the main branch as it is by then, on a clean
+// checkout, with none of the stopped prep's steps counted as done and its commits kept aside.
+test('the same prep again in the slot it stopped in: from the new main, a clean checkout, its first step; the stopped one\'s commits kept aside', () => {
+  const { p, t, s1 } = ready();
+  const keep = { ...t.deps, jobAllowed: asideAllowed };
+  prepareSlot(p.root, 1, { kind: 'prep', phase: '4' }, keep);
+  const old = commitIn(s1, { '.planning/phases/04-setup/04-NOTES.md': '# half a discussion\n' }, 'docs(04): notes');
+  completePrepStep(s1, '4', 'freshness');
+  assert.equal(nextPrepStep(readPrepProgress(s1, '4')), 'discuss');
+  releaseSlot(p.root, 1, { outcome: 'failed', config: t.config });
+  p.write('src/next.js', 'export const x = 1;\n');
+  p.git('add', 'src/next.js');
+  p.git('commit', '-q', '-m', 'next');
+  const r = prepareSlot(p.root, 1, { kind: 'prep', phase: '4' }, keep);
+  assert.deepEqual([r.branch, branchOf(s1), head(s1), r.base.sha], ['turbo/prep-4', 'turbo/prep-4', head(p.root), head(p.root)]);
+  assert.equal(gitIn(s1, 'status', '--porcelain', '--untracked-files=all'), '');
+  assert.ok(!fs.existsSync(path.join(s1, '.planning', 'phases', '04-setup')));
+  assert.equal(nextPrepStep(readPrepProgress(s1, '4')), 'freshness');
+  assert.deepEqual(keptRefs(s1), [`${r.kept.ref} ${old}`]);
 });
 
 // #40 (v0.11.24): GSD's discuss (discuss-phase-assumptions) commits the context, then records its session in STATE.md

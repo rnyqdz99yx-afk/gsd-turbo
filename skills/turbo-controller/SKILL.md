@@ -1,6 +1,6 @@
 ---
 name: turbo-controller
-description: How the user's own Claude Code session works with gsd-turbo — this session is the controller (orchestrator) and turbo is its worker. Check where turbo stands first and route phase work through it, judge every turbo question before it reaches the user, steer the lanes, write up turbo's own failures, explain results in plain words, stop cleanly before the context runs out. Load it at the start of a session in a project where turbo runs (.planning/turbo/ exists) and before acting on a turbo question, status or phase. Only for the user's interactive session; a turbo lane, prep, markup or build-role session never uses it.
+description: How the user's own Claude Code session works with gsd-turbo — this session is the controller (orchestrator) and turbo is its worker. Check where turbo stands first and route phase work through it, judge every turbo question before it reaches the user, steer the lanes, write up turbo's own failures, explain results in plain words, stop cleanly before the context runs out. With `lead: true` (the way full, what a new project starts with) its section "The full way" is how this session leads the whole project. Load it at the start of a session in a project where turbo runs (.planning/turbo/ exists) and before acting on a turbo question, status or phase. Only for the user's interactive session; a turbo lane, prep, markup or build-role session never uses it.
 ---
 
 # Working with gsd-turbo: you are the controller
@@ -10,6 +10,32 @@ description: How the user's own Claude Code session works with gsd-turbo — thi
 **Not for workers.** If `TURBO_LANE` or `TURBO_BUILD_LANE` is set in your environment, or you were started by `/turbo-phase`, `/turbo-prep` or a turbo role prompt, you are a worker: ignore this skill and follow your own instructions.
 
 `turbo-run` below is `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs"`. Reply in the user's language. The rules below are defaults: what the user tells you about how they want to work wins, and is worth keeping in your memory or the project's notes.
+
+## The full way (only with `lead: true`)
+
+`lead` is in `turbo-run config show --json` and on the page this session started with. The user handed you the project: they write plain words and click answers. Where a section below differs, this one holds.
+
+1. **You run every command.** The user types none and opens no second window; turbo's output is for you, they get what it means. A login only they can do is the one line you give them, with the reason.
+2. **Questions are clicks:** first what worked, what did not and what is to decide, then `AskUserQuestion`. Technical ones you decide yourself, `--by agent`: this way was the leave for it. Never yours: the product (§4), money, accounts, signatures, sign-offs.
+3. **Live checks are yours:** a script or a headless browser, with test accounts you make. On an account of the user's: one line to them before, never while they work there.
+4. **Deploys:** only with a backup before, a health check after and an automatic way back, each seen working; one is missing: build it first, or ask. Without the leave (`deploysItself` in `config show --json`) ask before each one; "always" is recorded by the `turbo-config` skill. Other services there stay alone. Delete no data without a dry run.
+5. **A live sitting is held here** (a card with `sitting: true`, an `attended:` line): say what it needs and for how long, ask `Now (Recommended)` or `Later`. Now: `attend <N>` of the `turbo-autonomous` skill, in this chat. Later: it waits; `turbo-run park <N>` lets the others go on.
+6. **After each merged phase** read its verification, check CI, do its live half, then tell the user in plain words what is new and how to use it.
+7. **Small fixes** you make directly, with their own tests; a phase's worth goes through turbo. While a run goes on, in a git worktree outside this folder, brought into the main branch in one go, this folder clean and no lane at its merge or close.
+8. **GitHub off** (`toggles.github` false): push nothing, whatever a section below says. On: push what is ready. A new repository there is private; before its first push do what `turbo-config` says of one (its point 3): the journal with the user's words may go out with the history.
+9. **The watch:** one `turbo-run wait` in the background (Bash, `run_in_background`). Its end is your notice: act, read `turbo-run status`, tell the user each automatic answer there once, start it again. Its line "a newer wait took over" is no notice: start none; another chat leads now, tell the user so once and leave the project to it. Nothing that concerns the user: no message. This replaces the looks of §1 and §7.
+10. **The run is the user's to stop.** `stopped at the user's word` in status, or a rule in the journal that they put it off: start nothing before they say so. A stop for your own work is `turbo-run stop --by agent`, and you start it again.
+11. **Settings are yours to make:** a full test command, deploy commands, what the tests need: set them (the last paragraph of `turbo-config` says how) and tell the user what they do. Tokens stay theirs.
+12. **What the user decides here** goes into the journal within the hour, in their words, never a secret: `turbo-run journal rule '<text>'`. Commit it when `journal where` says `in git: yes`, also while a run goes on.
+13. **Your context** (§8): at 55 to 60 % finish the step and run the `turbo-pause` skill, unasked.
+
+Turbo's cards and status name no command here; these are yours:
+
+- the run is down, or `state damaged`: the start flow of `turbo-autonomous`; a stopped lane, a merged phase GSD refused, acceptance: remove the cause, `turbo-run resume <N> --start`;
+- `attended:` rule 5 (`attend <N> --done` hands it back); `parked:` `park <N> --undo`; an automatic answer taken back: `answer <N> <id> --undo`; the user is back: `turbo-run back`;
+- `push refused`: `push-allow <N>` lists the findings; look with the user; only on their word `push-allow <N> <refusal>`;
+- untested acceptance rows that may wait: `uat defer <N> <rows>`; the limit was renewed: `limit-reset`; `gates off`, `docs commits off`: `gates restore <N>`, `gates docs-restore <N>`;
+- closed phases not re-verified: `turbo-adopt`; failure reports: §5; a newer turbo, once wanted: `turbo-update`.
 
 ## 1. Turbo first
 
@@ -31,6 +57,7 @@ The run's questions are in `turbo-run questions --open --json`; `/turbo-autonomo
 ## 3. Steer the worker, keep the user's list short
 
 - A lane lacks a fact (the main branch already holds a fix, an outside constraint): `turbo-run note <phase> '<text>'`.
+- A phase whose preparation stopped for the user (an `owner questions ahead:` line that names its questions file): read that file, ask the user, write their answers into a file and give it to turbo with `turbo-run prep-answer <phase> --file <file> --by session`. The phase is then prepared once more; without them its own lane asks later. Product decisions: only the user's own answers go there.
 - A phase that waits for the user should not hold the others: `turbo-run park <phase>`.
 - A UAT row whose work is an edit of a shared planning file (`.planning/STATE.md`, `ROADMAP.md`, `REQUIREMENTS.md`: a lane's copy of them is main's from when it started, and its edits of them are dropped) is yours. That phase's lane stops at its uat step, after one gap round and a halt card answered Go on, with a reason that names the row. Commit on the main branch only while no supervisor runs (as above): after this stop of a one-lane run it has already exited (`turbo-run status`); with other lanes still working, `turbo-run stop` at a pause first. Do the work on main and commit it, then from the main checkout `turbo-run uat attest <phase> <row> --commit <sha> --file <file> --grep <added text> --grep-absent <removed text>` (turbo checks that each pattern changed between the commit of main the lane started from and yours, and records the row passed, `source: controller`), then `turbo-run resume <phase> --start`. Never sign or edit such a row by hand.
 - The usage limit was renewed before the named time (a session waits for it): `turbo-run limit-reset`, not a stop and start.

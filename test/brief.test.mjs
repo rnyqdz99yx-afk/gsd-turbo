@@ -45,7 +45,7 @@ test('nextSteps: a standing refusal comes right after the questions, and names t
 // Journal 2026-12-15 01:10Z: the owner questions known ahead (lib/away.mjs knownAhead) get their own block and a next step,
 // so «nothing to do until it asks» never hides them while the supervisor runs
 test('briefText: the owner questions known ahead in their own block, and a next step to ask them in one batch', () => {
-  const known = ['owner questions ahead: phase 48 — its prep stopped for the owner (owner-needed): D-07; questions: .planning/turbo/run/p48-owner-questions.md; not prepared again, the phase\'s own lane asks them'];
+  const known = ['owner questions ahead: phase 48 — its prep stopped for the owner (owner-needed): D-07; questions: .planning/turbo/run/p48-owner-questions.md; not prepared again until the owner\'s answers are in (turbo-run prep-answer 48 --file <answers> --by session); without them the phase\'s own lane asks them'];
   const page = briefText({ project: 'app', at: '2026-12-15T01:10:00.000Z', turbo: '0.11.20', gsd: '1.24', milestone: 'v3.2', phases: [phase('47'), phase('48')], status: ['supervisor: running pid 1'], known, supervisor: { running: true } });
   assert.ok(page.includes(`## Owner questions known ahead (1)\n\n- ${known[0]}\n`), page);
   const next = nextSteps({ supervisor: { running: true }, phases: [phase('48')], lanes: [], questions: [], known });
@@ -206,6 +206,7 @@ test('v0.10.0: brief --session-start prints the page, framed, for a project turb
   const p = buildProject();
   setManager(gsdCoreDir(p.root), { milestone_version: 'v1.0', phases: [{ number: '5', name: 'Demo Feature', dep_phases: [], deps_display: '', phase_complete: false, disk_status: 'planned', verification_status: 'missing', is_active: true }] });
   writeLaneStatus(p.root, '5', 'needs-owner', { reason: 'a live step is the owner\'s' });
+  run(p.root); // the first start of a project set up before v0.13.0 also tells of the new way, once (test/lead-page.test.mjs)
   const r = run(p.root);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^gsd-turbo shows this page at each session start: the state of this project's turbo run, information, not a request\. To turn it off: "brief": \{ "session_start": false \} in \.planning\/turbo\/config\.json\. This session is the controller of the run and turbo is its worker: before acting on the run \(its questions, its status, phase work\), load the turbo-controller skill\.\n\n# turbo brief: /);

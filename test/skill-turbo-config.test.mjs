@@ -20,8 +20,8 @@ test('turbo-config: frontmatter; it looks, asks the way, previews, confirms once
   assert.match(s, /^---\nname: turbo-config\ndescription: .+\nargument-hint: "\[first-run\]"\nallowed-tools: \[Bash, Read, AskUserQuestion\]\n---\n/);
   assert.ok(s.includes('`turbo-run` means `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs"`; always run that full form'));
   inOrder(s, ['1. **Look.**', 'config show --json', 'config ways --json', '2. **The way.**', '`(Recommended)`', '3. **The preview.**', '--dry-run --json`', '`noStart: true`', '4. **Confirm.**', '`stops: true`', '`Apply without GitHub for now`', '5. **The switches**', 'which of these should be ON?', '6. **Apply.**', '--yes --json`', '`nothing to change`', 'Exit 3', '7. **Commit**', '8. **Report, briefly:**', 'Then **end**.', '**Stop and start again.**', '`plan only`', 'Never run a second `stop` without asking', 'never with a bare `turbo-run start`', '`/turbo-plan-milestone`']);
-  // turbo running is said before any question; the first run can put the choice off, elsewhere keeping is recorded
-  inOrder(s, ['`busy` is not null', '2. **The way.**', '`Decide later`', '`Keep it as it is`', 'turbo-run config keep --yes']);
+  // turbo running is said before any question; the first run has a way already, elsewhere keeping is recorded
+  inOrder(s, ['`busy` is not null', '2. **The way.**', 'With `first-run` ask nothing here', '`Keep it as it is`', 'turbo-run config keep --yes']);
   assert.ok(s.includes('"Other" (the user\'s own words) is never a choice'));
   const point = (n) => s.slice(s.indexOf(`\n${n}. **`), s.indexOf(`\n${n + 1}. **`));
   // the switches can be reached when the picked way changes nothing, and by asking for one in one's own words

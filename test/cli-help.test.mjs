@@ -115,7 +115,7 @@ function gitProject() {
 const COMMANDS = () => {
   const general = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8', windowsHide: true, timeout: 30000 }).stdout;
   const listed = /<([a-z|-]+)>/.exec(general)[1].split('|');
-  return [...new Set([...listed, ...PHASE_COMMANDS, 'daemon', 'build', 'install-host'])].sort();
+  return [...new Set([...listed, ...PHASE_COMMANDS, 'daemon', 'build', 'install-host', 'slice-ahead'])].sort();
 };
 
 test('every command answers --help with a usage line and changes nothing in a git project: stop and start included', () => {
@@ -140,7 +140,7 @@ test('an unknown flag or a stray argument on stop, start or doctor is an error: 
   const s = gitProject();
   const before = [tree(s.root), tree(s.home), s.state()];
   const cases = [
-    [['stop', '--force'], /^turbo-run stop: unknown flag --force; nothing was done\nusage: turbo-run stop \[--project <root>\]\n$/],
+    [['stop', '--force'], /^turbo-run stop: unknown flag --force; nothing was done\nusage: turbo-run stop \[--by agent\] \[--project <root>\]\n$/],
     [['stop', '12.3'], /^turbo-run stop: it takes no argument \(got "12\.3"\); nothing was done\nusage: turbo-run stop/],
     [['stop', '--project', s.root, '--now'], /^turbo-run stop: unknown flag --now; nothing was done/],
     [['start', '--frm', '3'], /^turbo-run start: unknown flag --frm; nothing was done\nusage: turbo-run start \[--from <phase>\] \[--to <phase>\] \| start --only <phase> \| start --all\n$/],

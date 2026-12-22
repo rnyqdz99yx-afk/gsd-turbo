@@ -233,7 +233,7 @@ function runtimeConfig(config) {
   };
   laneGates(c);
   maxPrep(c, maxLanes(c));
-  // Stage 6 §6.10: lean.*, prep.lookahead, lanes.effort and build.* the same way
+  // Stage 6 §6.10: lean.*, prep.*, lanes.effort and build.* the same way
   leanSettings(c);
   prepSettings(c);
   laneEffort(c);

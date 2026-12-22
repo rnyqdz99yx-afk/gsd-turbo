@@ -67,10 +67,11 @@ import { UPDATE_USAGE, registerSupervisor, runUpdateCommand, updateNotice } from
 import { CONFIG_USAGE, runConfigCommand } from '../lib/cli-config.mjs';
 import { chosenWay } from '../lib/workflow-config.mjs';
 import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
+import { JOURNAL_USAGE, runJournalCommand } from '../lib/journal.mjs';
 import { WAIT_USAGE, quietMinutes, runWait } from '../lib/wait.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config|wait> [args]';
+const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config|wait|journal> [args]';
 const SUPERVISOR_LOG = '.planning/turbo/logs/supervisor.log';
 const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', '--with', '--without', '--quiet-min', ...WHATIF_VALUE_FLAGS]);
 // D12: commands of the owner's that act on the run; typed in a slot (an attend sitting) they act on the control root
@@ -116,6 +117,7 @@ const COMMAND_USAGE = {
   'install-host': INSTALL_HOST_USAGE,
   'limit-reset': LIMIT_RESET_USAGE,
   wait: WAIT_USAGE,
+  journal: JOURNAL_USAGE,
   ...PHASE_USAGE,
 };
 const usageLine = (u) => (u.startsWith('usage: ') ? u : `usage: turbo-run ${u}`);
@@ -1752,6 +1754,10 @@ async function main() {
         session: ownSessionId({ env: process.env }),
         ...waitPoll(),
       });
+    }
+    case 'journal': {
+      // the resume point of that session (lib/journal.mjs); it works in a folder without .planning/ too
+      return runJournalCommand(args, { start: args.includes('--project') ? path.resolve(flag(args, '--project')) : process.cwd(), out, err: (l) => process.stderr.write(`${l}\n`) });
     }
     case 'cost': {
       // Stage 6 M (spec §7): a phase's time and tokens by step and role; --log appends its line to supervisor.log

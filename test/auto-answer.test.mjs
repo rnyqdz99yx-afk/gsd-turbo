@@ -252,7 +252,7 @@ const HELD = {
     'Привязать номер телефона к профилю?',
   ],
   deploy: [
-    'Upload it to the server now', 'Ship it today', 'Roll out the new version to the server?', 'Upload the build to the server now?', 'Go online with the new site tonight?',
+    'Upload it to the server now', 'Ship it today', 'Release the memory game to the players today?', 'Release the resource pack now?', 'Roll out the new version to the server?', 'Upload the build to the server now?', 'Go online with the new site tonight?',
     'Switch all users over to the new version?', 'Put it on the host?', 'Copy the files to the VPS?', 'Launch the site on Monday?', 'Enable the feature for everyone?',
     'Submit the app to the store?', 'Roll it out to 10% of the users first', 'Restart the server after the update?', 'Make the repository public?',
     'Point the DNS at the new machine?', 'Cut over to the new backend tonight?', 'Merge it and let the pipeline put it on staging?', 'Выгрузить на сервер сейчас',

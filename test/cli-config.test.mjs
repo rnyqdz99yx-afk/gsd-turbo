@@ -355,7 +355,7 @@ test('projectChecks: ok, missing and could-not-tell for git, the branch, the rem
   for (const heads of [[], ['other/main'], ['main-2']]) is(at({ heads })[REMOTE], 'missing', 'stops', /main is not on origin yet: .*fix: git push origin HEAD \(this sends the branch there now\)/);
   is(at({ heads: [], from: 'https://github.com/upstream/app.git' })[REMOTE], 'missing', 'stops', /at the address origin is read from, and git push sends to another one/);
   // the last commit of the branch there is not in this folder: turbo would refuse to send (lib/push.mjs diverged)
-  for (const tip of ['lacks', 'apart']) is(at({ tip })[REMOTE], 'missing', 'stops', /origin has commits on main that this folder lacks: .*fix: git pull origin main$/);
+  for (const tip of ['lacks', 'apart']) is(at({ tip })[REMOTE], 'missing', 'stops', /origin has commits on main that this folder lacks: .*fix: git pull --no-rebase origin main$/);
   is(at({ tip: SILENT })[REMOTE], 'unsure', null, /git did not say whether everything on it is in this folder too/);
   is(at({ heads: SILENT })[REMOTE], 'unsure', null, /origin did not answer/);
   is(at({ heads: 'login' })[REMOTE], 'unsure', null, /^could not look without a login: origin asks for one/);

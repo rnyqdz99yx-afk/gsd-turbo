@@ -81,6 +81,30 @@ test('a ready lane goes to L2\'s merge only once its turn ended; wait, reintegra
   assert.equal(s.finished, true);
 });
 
+// #52 (v0.11.26): Claude Code 2.1.333 listed a session whose turn had ended as state "working", status "idle". Its lane
+// had recorded ready and was never merged, and no line said why.
+test('#52: a ready lane whose session is listed working with an idle status goes to the merge; one still busy waits, and a long wait is said once', async () => {
+  const h = lanesHarness({ phases: [P('1')], merge: mergeFrom([{ outcome: 'wait', reason: 'main is dirty' }]) });
+  let s = await tick(freshLanes(), h.ctx);
+  writeLaneStatus(h.root, '1', 'ready', { at: h.at() });
+  Object.assign(h.agentOf('1'), { state: 'working', status: 'busy', pid: 4242 });
+  const waits = () => h.logs.filter((l) => l.startsWith('phase 1 recorded ready '));
+  h.advance(9);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([h.merges, waits()], [[], []], 'a busy session may still be writing its last words');
+  h.advance(2);
+  s = await tick(s, h.ctx);
+  h.advance(5);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(waits(), ['phase 1 recorded ready 11 min ago and its session s1 is still listed as "working, status busy": turbo takes its work once that turn ends (claude stop s1 ends it)']);
+  assert.deepEqual(h.merges, []);
+  h.agentOf('1').status = 'idle';
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.merges, ['1'], 'an idle status under the state working is a finished turn');
+  assert.deepEqual([h.removed, h.launched.length], [[], 1], 'the session still exists: not removed, nothing started beside it');
+  assert.ok(s.lanes['1']);
+});
+
 test('without L2\'s merge a ready lane waits, logged once (D14)', async () => {
   const h = lanesHarness({ phases: [P('1')] });
   let s = await tick(freshLanes(), h.ctx);

@@ -370,7 +370,7 @@ test('projectChecks: ok, missing and could-not-tell for git, the branch, the rem
   assert.deepEqual(how, { timeout: 15000, askpass: false });
 
   const none = at({ url: null });
-  is(none.remote, 'missing', 'stops', /no git remote origin.*fix: make an empty repository on GitHub, then git remote add origin <its address> and git push origin HEAD/);
+  is(none.remote, 'missing', 'stops', /no git remote origin.*fix: make an empty PRIVATE repository on GitHub, then git remote add origin <its address> and git push origin HEAD/);
   assert.equal(none[REMOTE], undefined);
   is(none.gh, 'unsure', null, /login was not asked/);
   is(at({ url: SILENT }).remote, 'unsure', null, /git did not say whether this project has a remote origin/);

@@ -327,6 +327,42 @@ test('v0.11.7: a full run red only on tests that pass when run again alone count
   assert.ok(red.lines.some((l) => l.endsWith('build: the 1 red test of the full run stays red when run again alone')), red.lines.join('\n'));
 });
 
+// (its red tests are the fake run's; the run alone is the project's own two files: a passes there, b stays red)
+test('a part of the full run\'s red tests passes when run again alone: the fixer is told which are its own, the card names only those, the others are kept as flakes', async (t) => {
+  const r = await closeRig(t, {
+    turbo: { 'test-changed': [dbRed([A_DB, B_NEW])] },
+    setup: (x) => {
+      x.write('test/a.test.js', "const test = require('node:test');\ntest('a', () => {});\n");
+      x.write('test/b.test.js', redSpec('b', 'expected 2, got 1'));
+      x.commit('test: a and b');
+    },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+  });
+  const seen = answerNext(t, r.root, '5', 2);
+  assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
+  const [fixer] = fullFixers(r);
+  assert.ok(fixer.stdin.includes("Make this red test of the full run pass: test/b.test.js > b. The log also names test/a.test.js > a: green when run again alone, so that red was not the code's and is not yours."), fixer.stdin);
+  assert.match(seen[0].context, /^Red tests now: 1\./);
+  assert.ok(seen[0].details.includes('red now (1): test/b.test.js > b'), seen[0].details.join('\n'));
+  assert.deepEqual(r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['full', 'tests', ['test/a.test.js > a']]]);
+  assert.match(r.lines.join('\n'), /: of the 2 red tests of the full run, 1 stays red when run again alone: test\/b\.test\.js > b; the fixer goes on$/m);
+});
+
+test('a full run red in a test red at the phase base and in one that passes when run again alone: nothing of this phase is red, so the base card, no fixer', async (t) => {
+  const r = await closeRig(t, {
+    turbo: { 'test-changed': [dbRed([A_DB, B_NEW])] },
+    setup: (x) => {
+      x.write('test/a.test.js', redSpec('a', 'needs the database'));
+      x.write('test/b.test.js', "const test = require('node:test');\ntest('b', () => {});\n");
+      x.commit('test: a and b');
+    },
+  });
+  setBaseRed(r, [A_DB]);
+  const seen = answerNext(t, r.root, '5', 1);
+  assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
+  assert.deepEqual([fullFixers(r).length, seen[0].question, seen[0].context], [0, BASE_Q.en, BASE_CONTEXT.en(1)]);
+});
+
 // --- #42: a full run red only in tests red at the phase base ---------------------------------------------------------
 
 // #42 (a full run red in 105 files, each one red at the phase base the same way: suites that need a disposable database
@@ -379,8 +415,14 @@ const BASE_Q = {
 // review of #42: lanes.env is named only in a lane slot, the one place it is applied (the main checkout keeps its own
 // environment); lanes.preflight everywhere
 const BASE_CONTEXT = {
-  en: (n, slot = false) => `${n === 1 ? 'This test was' : `These ${n} tests were`} red before this phase started and ${n === 1 ? 'fails' : 'fail'} the same way now: nothing of this phase is red, so there is nothing for a fixer to fix. The phase's full test run ${n === 1 ? 'does not excuse it' : 'excuses none of them'}, so as the tests stand here it cannot be green. The ways out: give the tests what they need on this machine (\`lanes.preflight\` starts their services${slot ? ', `lanes.env` sets their values' : ''}), or set a \`test.full\` that can be green here. Try again is for after that change.`,
-  ru: (n, slot = false) => `${n === 1 ? 'Этот тест был красным' : `Эти тесты (${n}) были красными`} ещё до начала этой фазы и ${n === 1 ? 'падает' : 'падают'} так же: красного от этой фазы нет, поэтому исправляющему здесь нечего чинить. Полный прогон тестов фазы ${n === 1 ? 'его не прощает' : 'не прощает ни одного из них'}, поэтому, пока тесты здесь такие, зелёным он не станет. Выход: дать тестам то, что им нужно на этом компьютере (\`lanes.preflight\` запускает их службы${slot ? ', `lanes.env` задаёт их значения' : ''}), или задать \`test.full\`, который здесь может быть зелёным. «Ещё раз» — после такого изменения.`,
+  en: (n, slot = false) => `${n === 1 ? 'This test was' : `These ${n} tests were`} red before this phase started and ${n === 1 ? 'fails' : 'fail'} the same way now: nothing of this phase is red, so there is nothing for a fixer to fix. The phase's full test run ${n === 1 ? 'does not excuse it' : 'excuses none of them'}, so as the tests stand here it cannot be green. The ways out: give the tests what they need on this machine (\`lanes.preflight\` starts their services${slot ? ', `lanes.env` sets their values' : ''}), or set a \`test.full\` that can be green here${slot ? ', or mend them on the main branch (this lane takes it in before its next run)' : ''}. Try again is for after that change.`,
+  ru: (n, slot = false) => `${n === 1 ? 'Этот тест был красным' : `Эти тесты (${n}) были красными`} ещё до начала этой фазы и ${n === 1 ? 'падает' : 'падают'} так же: красного от этой фазы нет, поэтому исправляющему здесь нечего чинить. Полный прогон тестов фазы ${n === 1 ? 'его не прощает' : 'не прощает ни одного из них'}, поэтому, пока тесты здесь такие, зелёным он не станет. Выход: дать тестам то, что им нужно на этом компьютере (\`lanes.preflight\` запускает их службы${slot ? ', `lanes.env` задаёт их значения' : ''}), или задать \`test.full\`, который здесь может быть зелёным${slot ? ', или починить их в основной ветке (перед следующим прогоном полоса возьмёт её к себе)' : ''}. «Ещё раз» — после такого изменения.`,
+};
+// the same card once the main branch was taken in and its own tests are red the same way (variant main); in a slot a
+// third way out: the lane takes the main branch in before its next run
+const MAIN_Q = {
+  en: "Phase 5: the phase's full test run is red only in tests that are red on the main branch too. What should the build do?",
+  ru: 'Фаза 5: полный прогон тестов фазы красный только в тестах, которые красные и в основной ветке. Что делать сборке?',
 };
 // review of #42: in a lane slot a change of the slot's turbo config must be committed there (the close step's integrate
 // refuses an uncommitted change); the card's details say so, only there
@@ -927,6 +969,192 @@ test('close in a slot: integrate, full tests, verification, then ready', async (
     assert.equal(out.outcome, 'closed', kind);
     assert.equal(readLaneStatus(e.p.root, '5').status, 'ready', kind);
     if (kind === 'ci-red') assert.ok(e.turbo.args().some((x) => x[0] === 'test-changed'));
+  }
+});
+
+// --- a full run red only in tests red at the phase base, and a main branch that moved since -------------------------
+
+// A lane slot of phase 5 at its tests step, its base red in A_DB alone; runs: the full runs in turn (a function runs
+// first, as a change of the main branch during that run), then green. baseRed(sha): the tests red at a base run at sha.
+async function movedRig(t, { runs = [dbRed([A_DB])], baseRed = () => [], ...o } = {}) {
+  const bases = [];
+  const baseTests = async (root, dir, phase, { sha }) => {
+    bases.push(sha);
+    const red = baseRed(sha);
+    const out = red.length ? dbRed(red).out : '';
+    return { green: !red.length, code: red.length ? 1 : 0, log: null, tests: failingTests(out, { roots: [root] }), signs: failureSigns(out, { roots: [root] }), whole: null, leftover: null };
+  };
+  const a = await slotRig(t, { files: { 'src/a.js': 'export const a = 1;\n' }, turbo: { 'test-changed': [...runs] }, ...o, deps: { baseTests, ...o.deps } });
+  a.ctx.state.base = a.p.inSlot('rev-parse', 'HEAD');
+  a.ctx.settings.flakeRerun = false;
+  setBaseRed({ ctx: a.ctx, root: a.p.slot }, [A_DB]);
+  a.ctx.state.baseRedTold = a.ctx.state.base; // the build step told the owner of it
+  a.bases = bases;
+  a.full = () => a.turbo.calls.filter((c) => c.args[0] === 'test-changed').length;
+  a.fix = (text = 'export const a = 2;\n', message = 'fix: a') => {
+    a.p.writeMain('src/a.js', text);
+    return a.p.commitMain(message);
+  };
+  a.log = () => a.r.lines.join('\n');
+  return a;
+}
+
+test('a full run red only in tests red at the phase base: code the main branch got since is taken in and the full run runs again before any card; the close reports that base', async (t) => {
+  const a = await movedRig(t);
+  const old = a.ctx.state.base;
+  const tip = a.fix();
+  assert.equal(await runStep(a.ctx, 'tests'), 'done', a.log());
+  assert.deepEqual([a.full(), readQuestions(a.p.slot, '5'), fullFixers(a.r).length, a.bases], [2, [], 0, []], 'one more full run, no card, no fixer, no base run');
+  assert.equal(fs.readFileSync(path.join(a.p.slot, 'src', 'a.js'), 'utf8'), 'export const a = 2;\n');
+  assert.equal(a.p.inSlot('log', '-1', '--format=%s'), 'Merge main into turbo/p5 (turbo integrate)');
+  assert.match(a.log(), new RegExp(`: the main branch has code this lane lacks \\(${tip.slice(0, 7)}\\): it is taken in and the full test run runs again before anything is asked$`, 'm'));
+  // the base moved with it: what the phase changed is told from there, and the old base's red tests excuse nothing
+  assert.deepEqual([a.ctx.state.base, a.ctx.state.baseRed.sha, a.ctx.state.steps.tests.taking], [tip, old, undefined]);
+  assert.equal(await runStep(a.ctx, 'close'), 'done', a.log());
+  assert.deepEqual([readLaneStatus(a.p.root, '5').status, readLaneStatus(a.p.root, '5').base], ['ready', tip]);
+});
+
+test('nothing new on the main branch, planning files alone, or a main branch that cannot be read: the base card at once, as before', async (t) => {
+  for (const what of ['nothing', 'planning', 'unreadable']) {
+    const a = await movedRig(t, what === 'unreadable' ? { deps: { codeAhead: () => { throw new Error('git fetch failed: no such repository'); } } } : {});
+    const before = a.p.inSlot('rev-parse', 'HEAD');
+    if (what === 'planning') {
+      a.p.writeMain('.planning/notes.md', 'a note\n');
+      a.p.commitMain('docs: a note');
+    }
+    const seen = answerNext(t, a.p.slot, '5', 1);
+    assert.equal(await runStep(a.ctx, 'tests'), 'stopped', what);
+    assert.deepEqual([a.full(), seen.map((q) => q.question), seen[0].context, a.bases], [1, [BASE_Q.en], BASE_CONTEXT.en(1, true), []], what);
+    assert.equal(a.p.inSlot('rev-parse', 'HEAD'), before, `${what}: nothing taken in`);
+    assert.equal(/warn: whether the main branch has new code cannot be told \(git fetch failed: no such repository\)/.test(a.log()), what === 'unreadable', a.log());
+  }
+});
+
+test('a red of this phase beside the base\'s takes nothing in: its fixer first; what the fixer leaves, red at the base alone, does', async (t) => {
+  const a = await movedRig(t, { runs: [dbRed([A_DB, B_NEW]), dbRed([A_DB])], script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
+  const tip = a.fix();
+  assert.equal(await runStep(a.ctx, 'tests'), 'done', a.log());
+  assert.deepEqual([a.full(), fullFixers(a.r).length, readQuestions(a.p.slot, '5'), a.ctx.state.base], [3, 1, [], tip]);
+  assert.ok(a.log().indexOf('the full test run is red (exit 1)') < a.log().indexOf('the main branch has code this lane lacks'));
+});
+
+test('still red after the main branch was taken in: its own tests run once; red there the same way, the card says so and nothing is taken in twice; Try again takes in what the main branch got since', async (t) => {
+  const a = await movedRig(t, { runs: [dbRed([A_DB]), dbRed([A_DB]), dbRed([A_DB])], baseRed: () => [A_DB] });
+  const tip = a.fix('export const a = 3;\n', 'feat: another phase');
+  let mended;
+  const seen = [];
+  every(t, () => {
+    const q = readQuestions(a.p.slot, '5').find((x) => x.state === 'open' && !seen.some((y) => y.id === x.id));
+    if (!q) return false;
+    seen.push(q);
+    // the card's Try again is its option 2 (Stop here first); before the second one the main branch is mended
+    if (seen.length === 2) mended = a.fix();
+    answerQuestion({ root: a.p.slot, phase: '5', id: q.id, option: 2, by: 'pane', laneRunning: true });
+    return seen.length === 2;
+  });
+  assert.equal(await runStep(a.ctx, 'tests'), 'done', a.log());
+  assert.deepEqual(seen.map((q) => q.question), [MAIN_Q.en, MAIN_Q.en]);
+  assert.match(seen[0].context, /^This test is red on the main branch too, which this phase has taken in, and fails the same way there: nothing of this phase is red, so there is nothing for a fixer to fix\. .*mend them on the main branch \(this lane takes it in before its next run\)\. Try again is for after that change\.$/);
+  assert.ok(seen[0].details.some((d) => d.startsWith(`red at the phase base ${tip.slice(0, 7)} too, failing there the same way: all 1`)), seen[0].details.join('\n'));
+  // run 1 red, taken in, run 2 red (card), run 3 after Try again red (card: nothing new), then the mended main and run 4
+  assert.deepEqual([a.full(), fullFixers(a.r).length, a.bases], [4, 0, [tip]], a.log());
+  assert.equal(a.p.inSlot('rev-list', '--count', '--merges', 'HEAD'), '2');
+  assert.equal(a.ctx.state.base, mended);
+  assert.deepEqual(a.r.notified, [], 'the card says it; no notification beside it');
+});
+
+test('red after the main branch was taken in, in a test green there: the phase\'s own red, so its fixer', async (t) => {
+  const a = await movedRig(t, { runs: [dbRed([A_DB]), dbRed([A_DB])], script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } });
+  const tip = a.fix();
+  assert.equal(await runStep(a.ctx, 'tests'), 'done', a.log());
+  assert.deepEqual([a.full(), fullFixers(a.r).length, readQuestions(a.p.slot, '5'), a.bases], [3, 1, [], [tip]]);
+  assert.equal(a.ctx.state.baseRed.green, true);
+});
+
+test('taking the main branch in at the tests step: a conflict gets its resolver, then the owner; a build that ended in that merge goes on with it before any test run', async (t) => {
+  const holder = {};
+  let answered = false;
+  // unresolved until the owner answered the card
+  const stuck = (root, phase, o) => (answered ? integrateMain(root, phase, { git: holder.git, ...o }) : { state: 'conflicts', conflicts: ['src/a.js'] });
+  const a = await movedRig(t, { integrate: stuck });
+  holder.git = a.git;
+  for (const s of BUILD_STEPS.slice(0, BUILD_STEPS.indexOf('tests'))) setStep(a.ctx.state, s, { state: 'done' });
+  a.ctx.state.step = 'tests';
+  a.ctx.save();
+  const tip = a.fix();
+  // the owner's stop while the card waits: the build pauses in the middle of that merge
+  a.ctx.deps.checkpoint = (c) => {
+    if (c.startsWith('owner:')) writeOwnerStop(a.ctx.control);
+  };
+  assert.equal(await runStep(a.ctx, 'tests'), 'paused', a.log());
+  const resolvers = () => a.r.f.calls().filter((c) => c.stdin.startsWith("The merge of the main branch into this phase's branch stopped with conflicts in: src/a.js."));
+  const [q] = readQuestions(a.p.slot, '5');
+  assert.deepEqual([resolvers().length, a.full(), a.ctx.state.steps.tests.taking], [1, 1, true]);
+  assert.match(q.question, /the main branch changed the same places/);
+  a.ctx.release();
+  const order = [];
+  // the relaunch meets the conflict again, as the close step does: one more resolver, then the card that waits
+  every(t, () => {
+    if (resolvers().length < 2) return false;
+    answerQuestion({ root: a.p.slot, phase: '5', id: q.id, option: 1, by: 'pane', laneRunning: true });
+    return (answered = true);
+  });
+  const deps = { ...a.ctx.deps, checkpoint: () => {}, integrate: (...x) => { order.push('integrate'); return stuck(...x); }, turbo: async (args, o) => { if (args[0] === 'test-changed') order.push('tests'); return a.turbo.fn(args, o); } };
+  const out = await runBuild({ root: a.p.slot, phase: '5', resume: true, deps });
+  assert.equal(out.outcome, 'closed', a.log());
+  assert.ok(answered && order.indexOf('tests') === order.filter((x, i) => x === 'integrate' && i < order.indexOf('tests')).length && order[0] === 'integrate', order.join(' '));
+  assert.equal(readQuestions(a.p.slot, '5').filter((x) => x.state === 'open').length, 0, 'one card, answered');
+  assert.deepEqual([readLaneStatus(a.p.root, '5').status, readLaneStatus(a.p.root, '5').base], ['ready', tip]);
+});
+
+test('taking the main branch in at the tests step is refused: the owner\'s card, and a relaunch waits on it before it integrates again', async (t) => {
+  let refusals = 0;
+  const holder = {};
+  const refusedOnce = (root, phase) => {
+    if (!refusals++) throw new IntegrateRefused('uncommitted changes: src/a.js; commit or discard them first');
+    return integrateMain(root, phase, { git: holder.git });
+  };
+  const a = await movedRig(t, { integrate: refusedOnce });
+  holder.git = a.git;
+  for (const s of BUILD_STEPS.slice(0, BUILD_STEPS.indexOf('tests'))) setStep(a.ctx.state, s, { state: 'done' });
+  a.ctx.state.step = 'tests';
+  a.ctx.save();
+  a.fix();
+  a.ctx.deps.checkpoint = (c) => {
+    if (c.startsWith('owner:')) writeOwnerStop(a.ctx.control);
+  };
+  assert.equal(await runStep(a.ctx, 'tests'), 'paused', a.log());
+  const [q] = readQuestions(a.p.slot, '5');
+  assert.match(q.question, /^Phase 5: taking in the main branch was refused/);
+  a.ctx.release();
+  const seen = answerNext(t, a.p.slot, '5', 1);
+  const out = await runBuild({ root: a.p.slot, phase: '5', resume: true, deps: { ...a.ctx.deps, checkpoint: () => {} } });
+  assert.equal(out.outcome, 'closed', a.log());
+  assert.deepEqual(seen.map((x) => x.id), [q.id], 'one card');
+  assert.equal(a.full(), 3, 'the red run, the run after the merge, and the close\'s (this run keeps no green one)');
+});
+
+test('close in a slot: the main branch moves during its full run, red only in tests red at the phase base: taken in once more, and ready names the new base', async (t) => {
+  const box = {};
+  const a = await movedRig(t, { runs: [() => { box.tip = box.fix(); return dbRed([A_DB]); }] });
+  box.fix = a.fix;
+  const was = a.p.inMain('rev-parse', 'HEAD');
+  assert.equal(await runStep(a.ctx, 'close'), 'done', a.log());
+  assert.notEqual(box.tip, was);
+  assert.deepEqual([a.full(), readQuestions(a.p.slot, '5')], [2, []]);
+  assert.deepEqual([readLaneStatus(a.p.root, '5').status, readLaneStatus(a.p.root, '5').base], ['ready', box.tip]);
+});
+
+test('the card of a full run red only in tests red on the main branch too: plain words in both languages', () => {
+  for (const [lang, n] of [['en', 1], ['en', 7], ['ru', 1], ['ru', 7]]) {
+    const now = Array.from({ length: n }, (_, i) => `test/db${i}.test.js > reads row ${i}`);
+    const h = haltQuestion('red', { phase: '5', lang, facts: { variant: 'main', whole: false, now, line: '', step: 'tests', base: { sha: 'abc1234def5678', log: null }, config: 'D:\\app\\config.json', slot: true } });
+    assert.equal(h.question, MAIN_Q[lang]);
+    const lead = lang === 'en' ? `${n === 1 ? 'This test is' : 'These 7 tests are'} red on the main branch too, which this phase has taken in, and ${n === 1 ? 'fails' : 'fail'} the same way there: ` : `${n === 1 ? 'Этот тест красный' : 'Эти тесты (7) красные'} и в основной ветке, которую фаза уже взяла к себе, и ${n === 1 ? 'падает' : 'падают'} там так же: `;
+    // from there on the base card's own words
+    assert.equal(h.context, `${lead}${BASE_CONTEXT[lang](n, true).slice(BASE_CONTEXT[lang](n, true).indexOf(lang === 'en' ? 'nothing of this phase' : 'красного от этой фазы'))}`);
+    assert.equal(h.recommended, 2, 'Stop here');
+    assert.ok(laneQuestion({ ...h, phase: '5', id: 'ask-1', lang }).context === h.context, 'the card keeps the context whole');
   }
 });
 

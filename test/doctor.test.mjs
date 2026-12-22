@@ -416,6 +416,14 @@ test('doctor: lane slots, their trust and dependencies, and GSD\'s branching str
   assert.deepEqual([check(r, 'lane-slots').ok, check(r, 'lane-slots').detail], [true, `2 slot(s) in ${t.dir}`]);
   assert.deepEqual([check(r, 'lane-trust').ok, check(r, 'lane-trust').detail], [true, '2 slot(s) trusted']);
   assert.deepEqual([check(r, 'lane-deps').ok, check(r, 'lane-deps').warn, check(r, 'lane-deps').detail], [true, true, 'installs at the next job: lane-1 ., lane-2 .']);
+  // lanes.copy names a file that is not there: a warning with its name, never part of the mode
+  assert.equal(check(r, 'lane-copy'), undefined, 'the default masks find nothing here, and that is no news');
+  const config = (lanes) => fs.writeFileSync(path.join(p.root, '.planning', 'turbo', 'config.json'), JSON.stringify({ max_lanes: 2, lanes: { dir: t.dir, ...lanes } }));
+  p.write('.env', 'A=1\n');
+  config({ copy: ['.env', 'private/terms.txt', 'private/*.key'] });
+  r = run();
+  assert.deepEqual([check(r, 'lane-copy').ok, check(r, 'lane-copy').warn, check(r, 'lane-copy').detail, r.mode], [true, true, 'lanes.copy names 1 file that is not in this checkout, so no lane gets it: private/terms.txt (a whole folder is named with /**)', 'full']);
+  config({});
   r = run('phase');
   assert.equal(check(r, 'git-branching').ok, false);
   assert.match(check(r, 'git-branching').detail, /^git\.branching_strategy is phase: .*gsd-tools config-set git\.branching_strategy none$/);

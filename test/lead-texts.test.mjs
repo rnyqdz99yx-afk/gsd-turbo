@@ -167,6 +167,12 @@ test('the build\'s and the push card, the acceptance request, the way back from 
       for (const t of [q.question, q.context ?? '', ...q.options.flatMap((o) => [o.label, o.description])]) clean(t, `halt ${kind}`);
     }
     assert.match(haltQuestion('red', { phase: '93', lang }).options.at(-1).description, /turbo-run resume 93/);
+    // a change left in the phase's folder: Claude clears it, the user is told no command
+    for (const kind of ['checkout', 'slice']) {
+      const q = haltQuestion(kind, { phase: '93', lang, lead: true, facts: { left: ['docs/a.md'], variant: 'checkout' } });
+      assert.match(q.context, /`docs\/a\.md`.*Claude/, kind);
+      assert.doesNotMatch(q.context, /git |команд|command/, kind);
+    }
     for (const hits of [[{ file: 'a.log', kind: 'forbidden name *.log', hash: 'h1' }], [{ file: '.env', kind: 'forbidden name .env', hash: 'h2' }, { file: 'a.js', line: 3, kind: 'credential assignment', hash: 'h3' }]]) {
       const root = tmpDir('push');
       initConfig(root, { lead: true, lang });

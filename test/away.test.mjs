@@ -164,7 +164,7 @@ test('knownAhead and turbo-run away: preps stopped for the owner (with their que
     { phase: '33', kind: 'checkpoints', decisions: ['D-30', 'D-31', 'D-32'], context: '.planning/phases/33-dash/33-CONTEXT.md' },
   ], 'phase 34 is outside the run\'s range');
   assert.equal(knownAhead({ root, phases: [], sup: null }).map((x) => x.phase).join(), '31,32', 'no phase list: every prep stop, no CONTEXT read');
-  assert.equal(knownLine(k[0], 'en'), "owner questions ahead: phase 32 — its prep stopped for the owner (owner-needed): D-07 and D-08 need the owner; questions: .planning/turbo/run/p32-owner-questions.md; not prepared again, the phase's own lane asks them");
+  assert.equal(knownLine(k[0], 'en'), "owner questions ahead: phase 32 — its prep stopped for the owner (owner-needed): D-07 and D-08 need the owner; questions: .planning/turbo/run/p32-owner-questions.md; not prepared again until the owner's answers are in (turbo-run prep-answer 32 --file <answers> --by session); without them the phase's own lane asks them");
   assert.equal(knownLine(k[1], 'ru'), 'вопросы владельцу наперёд: фаза 33 — в .planning/phases/33-dash/33-CONTEXT.md раздел «Owner checkpoints» без ответа владельца: D-30, D-31, D-32');
   const lines = [];
   const deps = { loadPhases: () => PHASES, sup: null, config: { lang: 'en' }, now: () => T0 };
@@ -183,7 +183,7 @@ test('knownAhead and turbo-run away: preps stopped for the owner (with their que
 test('bin: turbo-run status names a prep that stopped for the owner, in the owner\'s language, never as failed', async () => {
   const { spawnSync } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
-  const { ownerQuestionsFile, writeJobStatus } = await import('../lib/run-status.mjs');
+  const { ownerQuestionsFile, takeOwnerAnswers, writeJobStatus } = await import('../lib/run-status.mjs');
   const cli = fileURLToPath(new URL('../bin/turbo-run.mjs', import.meta.url));
   const root = project();
   writeJobStatus(root, { kind: 'prep', phase: '33' }, 'owner-needed', { reason: 'D-04 needs the owner' });
@@ -191,11 +191,21 @@ test('bin: turbo-run status names a prep that stopped for the owner, in the owne
   const run = (...a) => spawnSync(process.execPath, [cli, ...a], { cwd: root, encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(root, 'no-claude') } });
   let r = run('status');
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^owner questions ahead: phase 33 — its prep stopped for the owner \(owner-needed\): D-04 needs the owner; questions: \.planning\/turbo\/run\/p33-owner-questions\.md; not prepared again, the phase's own lane asks them$/m);
+  assert.match(r.stdout, /^owner questions ahead: phase 33 — its prep stopped for the owner \(owner-needed\): D-04 needs the owner; questions: \.planning\/turbo\/run\/p33-owner-questions\.md; not prepared again until the owner's answers are in \(turbo-run prep-answer 33 --file <answers> --by session\); without them the phase's own lane asks them$/m);
   fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), JSON.stringify({ lang: 'ru' }));
   r = run('status');
-  assert.match(r.stdout, /^вопросы владельцу наперёд: фаза 33 — подготовка остановилась ради владельца \(owner-needed\): D-04 needs the owner; вопросы: \.planning\/turbo\/run\/p33-owner-questions\.md; заново не готовится, их задаст полоса самой фазы$/m);
+  assert.match(r.stdout, /^вопросы владельцу наперёд: фаза 33 — подготовка остановилась ради владельца \(owner-needed\): D-04 needs the owner; вопросы: \.planning\/turbo\/run\/p33-owner-questions\.md; заново не готовится, пока нет ответов владельца \(turbo-run prep-answer 33 --file <ответы> --by session\); без них вопросы задаст полоса самой фазы$/m);
   assert.doesNotMatch(r.stdout, /failed/);
+  // the owner's answers are in: no question waits, and the status says what comes next
+  takeOwnerAnswers(root, '33', { text: 'D-04: everybody', by: 'session', now: T0 });
+  const { knownAhead } = await import('../lib/away.mjs');
+  assert.deepEqual(knownAhead({ root, phases: PHASES, sup: null }).filter((k) => k.kind === 'prep'), []);
+  r = run('status');
+  assert.match(r.stdout, new RegExp(`^ответы владельца приняты: фаза 33 — на вопросы, из-за которых остановилась подготовка \\(session, ${T0.toISOString()}\\); они в \\.planning/turbo/run/p33-owner-answers\\.md, подготовка пойдёт снова в свою очередь$`, 'm'));
+  assert.doesNotMatch(r.stdout, /вопросы владельцу наперёд/);
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), JSON.stringify({ lang: 'en' }));
+  r = run('status');
+  assert.match(r.stdout, new RegExp(`^owner's answers in: phase 33 — to what its prep stopped for \\(session, ${T0.toISOString()}\\); they are in \\.planning/turbo/run/p33-owner-answers\\.md, and the phase is prepared again in its turn$`, 'm'));
 });
 
 test('review I5: the summary counts a lane the supervisor stopped alone, never a lane waiting for an answer; not away, only the news', () => {

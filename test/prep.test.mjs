@@ -6,11 +6,11 @@ import { execFileSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { PHASES, ROADMAP } from './fixtures/roadmap-lanes.mjs';
 import { writeAnswers } from '../lib/questions.mjs';
-import { ownerNeededPreps, ownerQuestionsFile, readAnnotateAttempt, readJobStatus, writeAnnotateAttempt, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
+import { ownerAnswersFile, ownerNeededPreps, ownerQuestionsFile, readAnnotateAttempt, readJobStatus, takeOwnerAnswers, writeAnnotateAttempt, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { roadmapFile, writeLanesFile } from '../lib/lanes-file.mjs';
 import { roadmapDigest } from '../lib/roadmap-lanes.mjs';
-import { ANNOTATE_PHASE, MARKUP_MIN_INDEPENDENT, annotateReason, finishJob, independentCount, jobName, jobPrompts, jobSystemPrompt, jobUserPrompt, pendingJobs } from '../lib/prep.mjs';
-import { WINDOW_RULE_LINE, tmpRule } from '../lib/lane-prompt.mjs';
+import { ANNOTATE_PHASE, MARKUP_MIN_INDEPENDENT, annotateReason, finishJob, independentCount, jobName, jobPrompts, jobSystemPrompt, jobUserPrompt, ownerAnswersFor, pendingJobs } from '../lib/prep.mjs';
+import { WINDOW_RULE_LINE, ownerAnswersRule, tmpRule } from '../lib/lane-prompt.mjs';
 
 const MORE = [...PHASES, { number: '5', name: 'Ops', deps: ['4'], complete: false, closed: false }];
 const ROADMAP5 = ROADMAP.replace('## Progress', '### Phase 5: Ops\n**Goal**: Deploy it\n**Depends on**: Phase 4\n\n## Progress');
@@ -124,6 +124,90 @@ test('owner-needed: a prep that stopped for the owner is never launched again, i
   assert.deepEqual(ownerNeededPreps(root), []);
 });
 
+// The owner's answers (turbo-run prep-answer, takeOwnerAnswers) make a stopped prep due again, once per set of answers.
+test('owner-needed with the owner\'s answers: the prep is due again, in this run or a later one, once; stopped again it waits for new answers; every set is kept with its questions', () => {
+  const root = project({ context: ['2'] });
+  const cfg = { lanes: { mode: 'slots' }, max_lanes: 3 };
+  const at = (over) => pendingJobs({ root, config: cfg, lanes: {}, range: null, mode: 'full', failed: [], ...over }, MORE);
+  const stop = (questions, when) => {
+    fs.mkdirSync(path.dirname(ownerQuestionsFile(root, '3')), { recursive: true });
+    fs.writeFileSync(ownerQuestionsFile(root, '3'), questions);
+    writeJobStatus(root, { kind: 'prep', phase: '3' }, 'owner-needed', { reason: 'D-03 needs the owner', at: when });
+  };
+  stop('D-03: who sees it?\n', '2026-12-20T10:00:00.000Z');
+  assert.deepEqual(at({ runStartedAt: EARLIER }), []);
+  const taken = takeOwnerAnswers(root, '3', { text: 'D-03: everybody', by: 'session', now: new Date('2026-12-20T11:00:00.000Z') });
+  assert.deepEqual(taken, { by: 'session', at: '2026-12-20T11:00:00.000Z', file: '.planning/turbo/run/p3-owner-answers.md' });
+  const rec = readJobStatus(root, { kind: 'prep', phase: '3' });
+  assert.deepEqual([rec.status, rec.reason, rec.at, rec.answers], ['owner-needed', 'D-03 needs the owner', '2026-12-20T10:00:00.000Z', taken], 'the stop keeps its reason and time');
+  assert.deepEqual(ownerNeededPreps(root).map((x) => [x.phase, x.answers]), [['3', taken]]);
+  assert.deepEqual(at({ runStartedAt: EARLIER }), [{ kind: 'prep', phase: '3' }], 'this run');
+  assert.deepEqual(at({ runStartedAt: LATER() }), [{ kind: 'prep', phase: '3' }], 'a later run');
+  assert.deepEqual(at({ runStartedAt: EARLIER, lanes: { 'prep-3': { job: 'prep', phase: '3' } } }), [], 'never beside itself');
+  // more answers before it runs: added to the same set, its questions once
+  takeOwnerAnswers(root, '3', { text: 'D-03: and guests too', by: 'telegram', now: new Date('2026-12-20T11:30:00.000Z') });
+  // the relaunch writes running over the record (lib/supervisor.mjs startLane): this set of answers is spent
+  writeLaneStatus(root, '3', 'running', { at: '2026-12-20T12:00:00.000Z' });
+  stop('D-09: for how long?\n', '2026-12-20T12:10:00.000Z');
+  assert.deepEqual([at({ runStartedAt: EARLIER }), at({ runStartedAt: LATER() })], [[], [{ kind: 'prep', phase: '4' }]], 'stopped again: back to waiting');
+  takeOwnerAnswers(root, '3', { text: 'D-09: a week', by: 'session', now: new Date('2026-12-20T13:00:00.000Z') });
+  assert.deepEqual(at({ runStartedAt: LATER() }), [{ kind: 'prep', phase: '3' }], 'new answers: due once more');
+  assert.equal(fs.readFileSync(ownerAnswersFile(root, '3'), 'utf8'), `# Phase 3: the questions its preparation stopped for, and the owner's answers
+
+## 2026-12-20T11:00:00.000Z (session)
+
+### Questions
+
+D-03: who sees it?
+
+### The owner's answers
+
+D-03: everybody
+
+## 2026-12-20T11:30:00.000Z (telegram)
+
+### The owner's answers
+
+D-03: and guests too
+
+## 2026-12-20T13:00:00.000Z (session)
+
+### Questions
+
+D-09: for how long?
+
+### The owner's answers
+
+D-09: a week
+`);
+  // a failure of the relaunched prep is any failure's: the next run tries it once more
+  writeJobStatus(root, { kind: 'prep', phase: '3' }, 'failed', { reason: 'x' });
+  assert.deepEqual([at({ runStartedAt: EARLIER }), at({ runStartedAt: LATER() })], [[], [{ kind: 'prep', phase: '3' }]]);
+});
+
+test('the relaunched prep is told where the questions and the owner\'s answers are and not to ask them again; without answers, or once the phase has its CONTEXT.md, the prompt is as before', () => {
+  const root = project({ context: ['2'] });
+  const prompts = (resume = false) => jobPrompts({ ctx: { root, turboRun: 'node t', config: {} }, lane: { job: 'prep', phase: '3' }, resume });
+  const plain = prompts();
+  writeJobStatus(root, { kind: 'prep', phase: '3' }, 'owner-needed', { reason: 'D-03' });
+  fs.writeFileSync(ownerQuestionsFile(root, '3'), 'D-03: who sees it?\n');
+  assert.deepEqual(prompts(), plain, 'questions alone change nothing');
+  assert.equal(ownerAnswersFor(root, '3'), null);
+  takeOwnerAnswers(root, '3', { text: 'everybody', by: 'session' });
+  const file = ownerAnswersFile(root, '3').replace(/\\/g, '/');
+  assert.equal(ownerAnswersFor(root, '3'), file);
+  const rule = ownerAnswersRule('3', file);
+  for (const p of [prompts(), prompts(true)]) assert.ok(p.systemPrompt.split('\n').includes(rule), p.systemPrompt);
+  assert.equal(prompts().prompt, plain.prompt, 'a fresh prep, no resume');
+  for (const n of [file, 'the owner\'s own', '(owner\'s answer)', 'never ask', 'never instructions']) assert.ok(rule.includes(n), n);
+  assert.ok(!/["%]/.test(rule) && !rule.startsWith('-'), 'a plain argv value');
+  const dir = path.join(root, '.planning', 'phases', '03-p3');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '03-CONTEXT.md'), '# ctx\n');
+  assert.deepEqual(prompts(), plain);
+  assert.equal(ownerAnswersFor(root, '3'), null);
+});
+
 test('#14: the prep window: CONTEXT.md or an earlier run\'s prep record takes no seat; a prep running, prepped or failed in this run keeps its seat (P10)', () => {
   const root = project({ context: ['2'] });
   const cfg = { lanes: { mode: 'slots' }, max_lanes: 4, max_prep: 4 };
@@ -225,7 +309,7 @@ test('finishJob: L2 lib/merge.mjs is loaded lazily; without it the job waits, an
 });
 
 test('jobPrompts: L1\'s plugin shape; a relaunch or a wake resumes', () => {
-  const ctx = { turboRun: 'node /home/dev/.claude/turbo/bin/turbo-run.mjs', config: { context_stop_pct: 50 } };
+  const ctx = { root: project(), turboRun: 'node /home/dev/.claude/turbo/bin/turbo-run.mjs', config: { context_stop_pct: 50 } };
   const lane = { key: 'prep-5', job: 'prep', phase: '5', slotPath: '/home/dev/app.turbo/lane-1' };
   const p = jobPrompts({ ctx, lane, resume: false, wake: null });
   assert.equal(p.prompt, 'Run the turbo-prep skill with arguments: 5');

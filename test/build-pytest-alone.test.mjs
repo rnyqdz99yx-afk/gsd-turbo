@@ -236,6 +236,18 @@ test('#38 round 3: a pytest red that stays red alone goes to its fixer as before
   assert.match(text(r), /: the 1 red test after 05-01 stays red when run again alone$/m);
 });
 
+// a part of the red tests green alone: for a test pytest named that says nothing (one process runs all its files), so it
+// stays with the red ones
+test('a pytest red that passes alone beside one that stays red stays with it: the fixer gets both, no flake', LIMIT, async (t) => {
+  const alone = pyRed([B], { passed: 1 });
+  const { r, ctx } = await pyRig(t, { full: [pyRed([B, C])], alone: [{ ...alone, out: `${C} PASSED\n${alone.out}` }] });
+  assert.equal(await runStep(ctx, 'build'), 'done', text(r));
+  assert.equal(fixers(r).length, 1);
+  for (const id of [B, C]) assert.ok(fixers(r)[0].stdin.includes(id), id);
+  assert.equal(ctx.state.flakes, undefined);
+  assert.ok(text(r).includes(`the 2 red tests after 05-01 stay red when run again alone (${C} passed alone, which tells nothing of a test in a full pytest run)`), text(r));
+});
+
 // --- the tests and close steps' full run (fullTests, redAlone) -----------------------------------------------------
 
 test('#38 round 3 (F1): the full run\'s pytest red that passes alone and is red again in the full run again: its fixer, no flake', LIMIT, async (t) => {

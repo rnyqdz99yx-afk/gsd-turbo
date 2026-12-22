@@ -1,8 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULTS, deepMerge } from '../lib/config.mjs';
-import { laneSystemPrompt } from '../lib/lane-prompt.mjs';
+import { RELAX_KINDS, relaxCard } from '../lib/annotate.mjs';
+import { autoChoice } from '../lib/auto-answer.mjs';
+import { laneSystemPrompt, lockRule } from '../lib/lane-prompt.mjs';
+import { ANNOTATE_PHASE } from '../lib/prep.mjs';
+import { askOwner } from '../lib/questions.mjs';
 import { classifyItem } from '../lib/uat-classify.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 import { DECIDE_MEANS, FULL_RUN, TOGGLES, TOGGLE_NAMES, WAYS, WAY_NAMES, applyChanges, changedSince, chooseToggles, chosenWay, describeConfig, matchWay, notesFor, planChanges, planKeep, runsOnPush, telegramState, toggleWords } from '../lib/workflow-config.mjs';
 
 const cfg = (over = {}) => deepMerge(structuredClone(DEFAULTS), over);
@@ -19,6 +24,10 @@ test('the ways against the defaults: orchestrator, standard (the same as the def
   // a push per wave costs a CI run per wave: no way sets it
   assert.ok(!JSON.stringify(WAY_NAMES.map((w) => planChanges(DEFAULTS, w, { on: ['github'] }))).includes('after-wave'));
   assert.match(WAYS.orchestrator.text, /SENDS your code to GitHub.*your own commits and the planning files too; on a public repository everyone can read them/);
+  // what tells the three apart is said of each
+  assert.match(WAYS.orchestrator.text, /Up to 3 phases .* at the same time and the next 3 are prepared ahead, which uses your Claude limits faster/);
+  assert.match(WAYS.standard.text, /Up to 3 phases .* at the same time, and the next phase is prepared ahead/);
+  assert.match(WAYS.careful.text, /one phase at a time.*a phase can stand still until you come back/);
 });
 
 test('decide: autonomy changes only when the user names the toggle; a project that runs max keeps it and the plan says so', () => {
@@ -35,23 +44,57 @@ test('decide: autonomy changes only when the user names the toggle; a project th
 });
 
 // The three consequences the user is told, held against the code that brings them about.
-test('what decide means is true of the lane prompt and of the UAT classifier', () => {
-  const prompt = (mode, autonomy) => laneSystemPrompt({ phase: '3', turboRun: 'node x', contextPct: 55, autonomy, mode });
+test('what decide means is true of the lane markup, of the lane prompt and of the UAT classifier', () => {
+  // both kinds of wait turbo judges needless: only worded, and written as a dependency
+  assert.deepEqual(RELAX_KINDS, ['prose', 'imaginary']);
+  assert.match(DECIDE_MEANS[0], /only the wording says so, or the two share no files, data or behaviour.*removes that wait without asking.*recorded with the way back/);
+  // the prompt as the supervisor builds it: a full-mode lane works in a slot or, with lanes.mode checkout, in the
+  // project folder; safe mode has no slots
+  const lane = { phase: '3', turboRun: 'node x', contextPct: 55, tmpDir: 'C:/tmp/p3', pushMode: 'after-phase', lean: true };
+  const prompt = (mode, slots, autonomy) => laneSystemPrompt({ ...lane, mode, slots, autonomy });
   const reserved = /deploying to any server or environment outside this machine/;
-  for (const mode of ['full', 'safe']) {
-    assert.match(prompt(mode, 'standard'), reserved, mode);
-    assert.doesNotMatch(prompt(mode, 'max'), reserved, mode);
+  for (const [mode, slots] of [['full', true], ['full', false], ['safe', false]]) {
+    assert.match(prompt(mode, slots, 'standard'), reserved, mode);
+    assert.doesNotMatch(prompt(mode, slots, 'max'), reserved, mode);
   }
-  // the words about a backup, a health check and a rollback reach a session in safe mode only
-  assert.match(prompt('safe', 'max'), /you also deploy yourself .*backup first, health check after, automatic rollback/);
-  assert.doesNotMatch(prompt('full', 'max'), /deploy|rollback|health check/i);
-  assert.doesNotMatch(prompt('safe', 'standard'), /deploy yourself/);
-  assert.match(DECIDE_MEANS[1], /no longer told that deploying is yours alone.*deploy\.\* commands empty.*enforces no backup, no health check and no rollback.*safe mode a session is told to deploy.*in full mode it reads nothing/);
+  // the words about a backup, a health check and a rollback reach a session in safe mode only; in a slot a session is
+  // told to take the lock before a deploy, and nothing else about one
+  assert.match(prompt('safe', false, 'max'), /you also deploy yourself .*backup first, health check after, automatic rollback/);
+  assert.doesNotMatch(prompt('full', false, 'max'), /deploy|rollback|health check|backup/i);
+  const slot = prompt('full', true, 'max');
+  assert.ok(slot.includes(lockRule(lane)));
+  assert.match(lockRule(lane), /a deploy/);
+  assert.doesNotMatch(slot.replace(lockRule(lane), ''), /deploy/i);
+  assert.doesNotMatch(slot, /rollback|health check|backup/i);
+  assert.doesNotMatch(prompt('safe', false, 'standard'), /deploy yourself/);
+  assert.match(DECIDE_MEANS[1], /may put the project on a server by itself, even if you set no deploy commands; turbo does not make sure that there is a backup, that the server works afterwards, or that a bad version is taken back/);
+  assert.doesNotMatch(DECIDE_MEANS[1], /mode/);
   // class D stops the phase for the owner, class C is a follow-up
   const item = 'Deploy the new build to the production server';
   assert.deepEqual([classifyItem(item, { autonomy: 'standard' }).class, classifyItem(item, { autonomy: 'max' }).class], ['D', 'C']);
   assert.match(DECIDE_MEANS[2], /no longer stops the phase for your sign-off; it is written down as a follow-up/);
   assert.equal(TOGGLES.decide.means, DECIDE_MEANS);
+});
+
+test('without decide turbo asks before it removes a wait, and an open card is answered with yes after the waiting time: said wherever it is told', () => {
+  const root = tmpDir('card');
+  for (const kind of RELAX_KINDS) {
+    const { question, context, options } = relaxCard([{ phase: '4', drop: ['3'], kind }]);
+    const { question: card } = askOwner(root, ANNOTATE_PHASE, { question, context, options, recommended: 1, autoOk: true });
+    assert.equal(options[autoChoice(card).option - 1]?.label, 'Remove all', kind);
+  }
+  const why = (c, w, f) => planChanges(c, w, f).changes.find((x) => x.key === 'autonomy').why;
+  const max = cfg({ autonomy: 'max' });
+  assert.match(why(max, 'orchestrator', { off: ['decide'] }), /^turbo asks before it removes a wait between phases \(no answer in 10 minutes counts as yes\), and deploying is yours again$/);
+  assert.match(why(max, 'careful', { off: ['decide'] }), /^turbo asks before it removes a wait between phases, and deploying is yours again$/);
+  assert.match(topic(DEFAULTS, 'decides'), /^turbo asks before it removes a wait between phases \(no answer in 60 minutes counts as yes\), and deploying is yours;/);
+  assert.doesNotMatch(topic(cfg({ owner: { auto_answer_minutes: 0 } }), 'decides'), /counts as yes/);
+});
+
+test('an automatic answer is not promised more than turbo can keep: what it leaves to the user it may miss, and work done stays done', () => {
+  const why = planChanges(DEFAULTS, 'orchestrator').changes.find((x) => x.key === 'owner.auto_answer_minutes').why;
+  assert.match(why, /left open for 10 minutes, gets the recommended answer\. turbo is told to leave questions about money, accounts, signatures, deploys and deleting data to you, .* but it can miss one\. .*a command that takes it back; work already done with it may have to be redone$/);
+  assert.doesNotMatch(why, /never|undo/);
 });
 
 test('chooseToggles: the way\'s own, flipped by the user; an unknown way or toggle and one named both ways are refused; telegram is none', () => {
@@ -109,6 +152,11 @@ test('matchWay reads the settings, not the recorded name: each way with each fli
   assert.equal(matchWay(cfg({ way: 'standard', max_lanes: 2 })).way, 'custom');
   const wave = matchWay(cfg({ push: { mode: 'after-wave' } }));
   assert.deepEqual([wave.way, wave.toggles.github], ['custom', null]);
+  // a value of autonomy turbo does not know runs as standard does
+  for (const autonomy of ['MAX', 5, null]) {
+    const odd = applyChanges(cfg({ autonomy }), planChanges(cfg({ autonomy }), 'standard'));
+    assert.deepEqual([odd.autonomy, matchWay(odd).way, matchWay(odd).toggles.decide, changedSince(odd)], [autonomy, 'standard', false, false], String(autonomy));
+  }
 });
 
 test('chosenWay and changedSince: only a known name is a choice; a toggle changed by hand counts as changed; kept settings never do', () => {
@@ -131,8 +179,14 @@ test('describeConfig: the topics in plain words, for the defaults and a project 
   assert.match(topic(own, 'decides'), /deploys included .*waits until you answer$/);
   assert.match(topic(own, 'lanes'), /in your own project folder/);
   assert.match(topic(own, 'push'), /^turbo sends the code to fork several times in a phase .*without waiting for checks$/);
+  // a lane in its own copy of the repository sends nothing before its phase is merged
+  assert.match(topic(cfg({ push: { mode: 'after-wave' } }), 'push'), /^turbo sends the code to origin at the end of each phase and waits/);
+  for (const id of ['lanes', 'decides', 'notices']) assert.doesNotMatch(topic(cfg({ autonomy: 'max', notify: { desktop: false } }), id), /turbo-run/, id);
+  assert.match(topic(DEFAULTS, 'lanes'), /^up to 3 phases .*only one in turbo's safe mode/);
   assert.match(topic(own, 'notices'), /^off/);
   assert.match(topic(own, 'tests'), /"dir":"api"/);
+  for (const test of [null, 'npm test', { full: '' }, { full: null }]) assert.match(topic(cfg({ test }), 'tests'), /^the full test command is not set; /, JSON.stringify(test));
+  assert.match(describeConfig(DEFAULTS, { noFull: 'no package.json' }).find((t) => t.id === 'tests').text, /^no full test command is known here \(no package\.json\): .*stays on this machine/);
   assert.throws(() => describeConfig(cfg({ push: { mode: 'on' } })), /^Error: invalid turbo config push\.mode/);
 });
 
@@ -143,7 +197,11 @@ test('prepared ahead is promised only where it happens: not in a checkout, not w
   assert.match(topic(cfg({ max_lanes: 1 }), 'prep'), /^the next phase, but only while no phase runs/);
   const why = (c, w, f) => planChanges(c, w, f).changes.find((x) => x.key === 'prep.lookahead').why;
   assert.match(why(cfg(), 'careful', { on: ['prep'] }), /the next 3 phases, but only while no phase runs/);
-  assert.match(why(cfg({ max_prep: 0 }), 'orchestrator'), /nothing: max_prep is 0/);
+  assert.match(why(cfg({ max_prep: 0 }), 'orchestrator'), /nothing: max_prep is 0 in this project$/);
+  assert.match(why(cfg(), 'orchestrator'), /the next 3 phases; this uses your Claude limits faster$/);
+  // the way asks for it, the project already has the number, and nothing in the list of changes says that it does nothing
+  const both = cfg({ max_prep: 0, prep: { lookahead: 3 } });
+  assert.match(notesFor(both, planChanges(both, 'orchestrator').toggles).join('\n'), /max_prep is 0 in this project: nothing is prepared ahead/);
 });
 
 test('notesFor says what has teeth: decide\'s three consequences, the standing yes to deploys, what goes to GitHub, CI minutes; the local full run in every way', () => {
@@ -151,7 +209,9 @@ test('notesFor says what has teeth: decide\'s three consequences, the standing y
   const max = text(cfg({ autonomy: 'max' }));
   for (const m of DECIDE_MEANS) assert.ok(max.includes(`decide is on: ${m}`), m);
   assert.doesNotMatch(max, /standing yes/);
-  assert.match(text(cfg({ autonomy: 'max', deploy: { command: 'a', snapshot: 'b', health: 'c', rollback: 'd' } })), /a standing yes/);
+  assert.match(text(cfg({ autonomy: 'max', deploy: { command: 'a', snapshot: 'b', health: 'c', rollback: 'd' } })), /a standing yes: turbo answers a deploy question itself, at once, and leaves it to the phase session to deploy only when the checks are green/);
+  const send = planChanges(DEFAULTS, 'orchestrator').changes.find((c) => c.key === 'push.mode').why;
+  assert.equal(send, 'turbo sends the code to GitHub at the end of each phase, and once more each time it repairs a failed check');
   const github = text(cfg(), { github: true }, { branch: 'trunk' });
   for (const re of [/sends the branch this project folder is on \(trunk\) to GitHub: everything on it that GitHub does not have yet, your own commits and the planning files \(\.planning\) included; on a public repository everyone can read it/, /first merged into that branch/, /CI minutes/]) assert.match(github, re);
   assert.doesNotMatch(text(cfg({ lanes: { mode: 'checkout' } }), { github: true }), /first merged/);

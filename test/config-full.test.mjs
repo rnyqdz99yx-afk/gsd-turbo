@@ -166,6 +166,7 @@ test('lead: a boolean, off by default; a slot asks its main checkout; the journa
   assert.deepEqual(calls, [['journal', 'where', '--project', '/p']]);
   assert.equal(journalPlace('/p', { run: () => ({ status: 2, stdout: 'usage' }) }), null);
   assert.equal(journalText('/p', 'show', { run: () => { throw new Error('x'); } }), '');
+  assert.equal(journalText('/p', 'show', { run: () => ({ status: 0, stdout: 'journal: none yet (the first turbo-run journal entry creates it)\n' }) }), '');
 });
 
 test('the words about the folder in both languages, each with the way back; writeLeave reads the file again before it writes', () => {
@@ -183,6 +184,20 @@ test('the words about the folder in both languages, each with the way back; writ
   p.write(REL, '{ broken');
   assert.throws(() => writeLeave(p.root, plan, { git: p.git }), /not valid JSON/);
   assert.equal(fs.readFileSync(p.file, 'utf8'), '{ broken');
+});
+
+test('config folder: the leave alone, also while a run goes, for a led project only; refused where the file cannot take it', () => {
+  const p = project({ config: { lead: true, way: 'full', max_lanes: 2 }, settings: '{ "model": "y" }' });
+  const before = JSON.stringify(p.config());
+  assert.deepEqual([p.run(['folder', '--dry-run']).code, p.run(['folder']).code, p.settings()], [0, 1, { model: 'y' }]);
+  const r = JSON.parse(p.run(['folder', '--yes', '--json'], { busy: () => 'turbo runs here' }).out);
+  assert.deepEqual([r.state, r.applied, r.dir, p.settings()], ['add', true, p.dir, { model: 'y', permissions: { additionalDirectories: [p.dir] } }]);
+  assert.match(r.undo, /^To take it back: remove that folder from permissions\.additionalDirectories/);
+  assert.equal(JSON.stringify(p.config()), before, 'no setting of turbo changes');
+  assert.match(p.run(['folder', '--yes']).out, /^nothing to add: .* names .* already$/);
+  p.write(REL, '{ broken');
+  assert.deepEqual([p.run(['folder', '--yes']).code, fs.readFileSync(p.file, 'utf8')], [1, '{ broken']);
+  assert.equal(project().run(['folder', '--yes']).code, 1);
 });
 
 test('config offer: the screen of the first run in the project\'s language, read-only; GitHub is offered only where nothing stops it; the choice applied is what it said', () => {

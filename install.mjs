@@ -168,7 +168,7 @@ export function modNote(claudeVersion) {
 export const SESSION_NOTE = 'open a new Claude Code session to use it: the turbo skills, /turbo-view and the turbo pane load when a session starts (a session open now keeps what it had)';
 
 // v0.12.0: the installer asks nothing (turbo-run update and CI run it), so it only names where the choice is made.
-export const WAYS_NOTE = 'how turbo works in a project (who decides, how many phases at once, push and CI) is chosen there with /turbo-config; a project already set up keeps its settings';
+export const WAYS_NOTE = 'in a new project /turbo-autonomous asks how turbo should work there; /turbo-config changes it later; a project already set up keeps its settings';
 
 function main(args) {
   const unknown = args.filter((a) => a !== '--uninstall' && a !== '--dry-run');

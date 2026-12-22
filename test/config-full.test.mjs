@@ -35,7 +35,7 @@ test('config apply full: the preview says what is agreed to, the folder and the 
   const p = project({ config: { lang: 'ru' } });
   const dry = p.run(['apply', 'full', '--dry-run'], { journal: () => ({ file: '/j/CONTROLLER-JOURNAL.md', inGit: false }) });
   assert.equal(dry.code, 0, dry.err);
-  for (const re of [/lead: false → true/, /все команды turbo Claude выполняет сам/, /Claude каждый раз спрашивает вас/, /\/j\/CONTROLLER-JOURNAL\.md \(в git он не попадает\)/, /добавится одна папка: .*\. В ней лежат рабочие копии turbo/, /Вернуть как было: убрать эту папку из permissions\.additionalDirectories/, /ветка, на которой стоит эта папка \(main\), уходит на GitHub/]) assert.match(dry.out, re);
+  for (const re of [/lead: false → true/, /все команды turbo Claude выполняет сам/, /Claude каждый раз спрашивает вас/, /\/j\/CONTROLLER-JOURNAL\.md \(в git не попадает\)/, /добавится папка с рабочими копиями turbo: .*\. Тогда шаг, которому нужны вы, пройдёт прямо в этом чате/, /Вернуть как было: убрать эту папку из permissions\.additionalDirectories/, /туда уходит ветка этой папки \(main\)/]) assert.match(dry.out, re);
   assert.match(p.run(['apply', 'full', '--deploy', '--dry-run']).out, /резервная копия до выкладки/);
   assert.ok(dry.out.includes(p.dir));
   assert.ok(!fs.existsSync(p.file));

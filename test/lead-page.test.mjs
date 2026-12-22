@@ -29,7 +29,7 @@ function led(over = { lead: true }) {
 test('a led project gets the page from its first session on: the orders, no journal yet, who may deploy; its own sessions, a slot and a page turned off stay silent', () => {
   const root = led();
   const page = start(root);
-  assert.match(page, /^gsd-turbo: YOU LEAD THIS PROJECT, in this session\. .*know no turbo command\. Every command on this page is yours to run, never theirs to type\.\n\n1\. Load the turbo-controller skill now and follow its section "The full way"\.\n2\. Start the quiet watch in the background \(Bash, run_in_background\): `turbo-run wait`/);
+  assert.match(page, /^gsd-turbo: YOU LEAD THIS PROJECT, in this session\. .*knows no turbo command\. Every command on this page is yours to run, never theirs to type\.\n\n1\. Load the turbo-controller skill now and follow its section "The full way"\.\n2\. Start the quiet watch in the background \(Bash, run_in_background\): `turbo-run wait`/);
   assert.match(page, /3\. There is no journal yet: the first pause writes it/);
   assert.match(page, /4\. Ask the owner before each deploy: they have not agreed/);
   assert.match(page, /`turbo-run` here is `node ".*\/bin\/turbo-run\.mjs"`/);

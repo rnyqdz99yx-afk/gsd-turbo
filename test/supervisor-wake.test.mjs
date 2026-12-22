@@ -506,6 +506,30 @@ test('a lane whose turn ended while its subagents work is waiting for them, not 
   assert.equal(h.resumed.length, 0);
 });
 
+// #52 (v0.11.26): the listing of Claude Code 2.1.333 for a session whose turn has ended. Without a record of its own
+// such a lane is read like a blocked one, never as running for good and never as paused-context (a relaunch next to a
+// session that still exists).
+test('#52: a lane listed working with an idle status is a finished turn: it waits for its subagents, then the owner is told as for a blocked one; no relaunch', async () => {
+  const h = harness();
+  let s = await tick(fresh(), h.ctx);
+  Object.assign(h.agents[0], { state: 'working', status: 'idle', pid: 4242 });
+  h.activity = { lastMs: h.now().getTime(), active: 2 };
+  for (let i = 0; i < 4; i++) {
+    h.advance(5);
+    h.activity.lastMs = h.now().getTime();
+    s = await tick(s, h.ctx);
+  }
+  assert.ok(!h.notes.some((x) => x.key === 'laneBlocked'));
+  h.activity.active = 0;
+  for (let i = 0; i < 3; i++) {
+    h.advance(5);
+    h.activity.lastMs = h.now().getTime();
+    s = await tick(s, h.ctx);
+  }
+  assert.ok(h.notes.some((x) => x.key === 'laneBlocked'));
+  assert.deepEqual([h.resumed.length, h.launched.length, h.removed.length], [0, 1, 0], 'the one launch is its own; nothing starts beside it and it is not removed');
+});
+
 test('no lane transcript found is no proof of a stall: never woken; nor is a full lane under a safe-mode supervisor (Review Focus 5)', async () => {
   const h = harness();
   let s = await tick(fresh(), h.ctx);

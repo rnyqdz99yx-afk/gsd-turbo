@@ -111,6 +111,14 @@ test('parseAgents skips interactive sessions and keeps the background ones (live
   assert.throws(() => parseAgents(JSON.stringify([{ kind: 'interactive', pid: 1 }, null])), { message: 'claude agents entry 1 is not an object' });
 });
 
+// A running background session carries both words and a pid (seen live, Claude Code 2.1.354; #52 reports the pair
+// working + idle from 2.1.333). The state stays the state field; the status is kept next to it for lib/run-status.mjs.
+test('parseAgents keeps the status next to the state of a background session', () => {
+  const entry = (state, status) => ({ kind: 'background', id: `b-${state}-${status}`, name: 'turbo-app-1a2b3c-p1', cwd: '/w/app', startedAt: 1, sessionId: 'c0ffee01', pid: 4242, state, status });
+  const a = parseAgents(JSON.stringify([entry('working', 'busy'), entry('working', 'idle'), entry('done', 'busy')]));
+  assert.deepEqual(a.map((x) => [x.state, x.status, x.pid]), [['working', 'busy', 4242], ['working', 'idle', 4242], ['done', 'busy', 4242]]);
+});
+
 // Only `interactive` is skipped: a renamed kind value (say `bg` for `background`) must not make
 // lane sessions vanish (an unlisted lane session counts as ended and is removed).
 test('parseAgents checks every kind other than interactive strictly', () => {

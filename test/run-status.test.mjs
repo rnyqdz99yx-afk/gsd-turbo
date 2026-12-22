@@ -121,6 +121,41 @@ test('isAgentAlive: false only for ended states (done/failed/idle/stopped) and a
   assert.equal(isAgentAlive({}), false);
 });
 
+// #52 (v0.11.26): Claude Code 2.1.333 listed a background session whose turn had ended with the state "working" and
+// the status "idle"; its ready lane was never merged. 2.1.354 (seen live 2026-12-22) lists "working" with "busy" through
+// a turn and while a background subagent runs, and "done" with "busy" while a background shell outlives the turn.
+test('#52: a live state with an idle status is a finished turn of a session that still exists', () => {
+  for (const state of ['working', 'busy']) {
+    const agent = { state, status: 'idle', pid: 4242 };
+    assert.equal(turnEnded(agent), true, state);
+    assert.equal(isAgentAlive(agent), true, `${state}: never ended; claude rm goes first`);
+    assert.equal(unknownAgentState(agent), '', state);
+    for (const mode of ['safe', 'full']) assert.equal(inferStatus({ agent, phase: phase(), launchedAt: T0, mode }), 'blocked', `${state}/${mode}: no record, so it waits as blocked: neither running nor paused-context`);
+    assert.equal(inferStatus({ agent, laneRecord: { status: 'needs-owner', at: later }, phase: phase(), launchedAt: T0 }), 'needs-owner', `${state}: its fresh record is read`);
+    assert.equal(inferStatus({ agent, phase: phase({ complete: true }), launchedAt: T0 }), 'done', `${state}: GSD completed the phase`);
+  }
+});
+
+test('#52: every other pair of state and status reads as before', () => {
+  for (const status of ['busy', '', undefined, 'waiting']) {
+    const agent = { state: 'working', status, pid: 4242 };
+    assert.equal(turnEnded(agent), false, `working/${status}`);
+    assert.equal(isAgentAlive(agent), true, `working/${status}`);
+    assert.equal(inferStatus({ agent, phase: phase({ complete: true }), launchedAt: T0 }), 'running', `working/${status}`);
+  }
+  const blocked = { state: 'blocked', status: 'idle' };
+  assert.deepEqual([isAgentAlive(blocked), turnEnded(blocked), inferStatus({ agent: blocked, phase: phase(), launchedAt: T0 })], [true, true, 'blocked']);
+  // 2.1.354 lists done with the status busy, and a pid, while a background shell outlives the turn: the state decides,
+  // the turn has ended (a lane session is removed before anything starts in its place)
+  const done = { state: 'done', status: 'busy', pid: 4242 };
+  assert.deepEqual([isAgentAlive(done), turnEnded(done), inferStatus({ agent: done, phase: phase(), launchedAt: T0 })], [false, true, 'paused-context']);
+  // an idle status makes no unknown state known
+  const unknown = { state: 'stopping', status: 'idle' };
+  assert.deepEqual([unknownAgentState(unknown), turnEnded(unknown), isAgentAlive(unknown)], ['stopping', false, true]);
+  // an entry with a status only: parseAgents gives the status as its state, and idle there is ended, as before
+  assert.deepEqual([isAgentAlive({ state: 'idle', status: 'idle' }), turnEnded({ state: 'idle', status: 'idle' })], [false, true]);
+});
+
 // An unknown state may be a live session: never treat it as finished (rm kills running
 // sessions) and never relaunch next to it; wait instead.
 test('unknown agent state → blocked, whatever GSD or the lane record say', () => {

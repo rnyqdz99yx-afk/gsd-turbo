@@ -327,6 +327,42 @@ test('v0.11.7: a full run red only on tests that pass when run again alone count
   assert.ok(red.lines.some((l) => l.endsWith('build: the 1 red test of the full run stays red when run again alone')), red.lines.join('\n'));
 });
 
+// (its red tests are the fake run's; the run alone is the project's own two files: a passes there, b stays red)
+test('a part of the full run\'s red tests passes when run again alone: the fixer is told which are its own, the card names only those, the others are kept as flakes', async (t) => {
+  const r = await closeRig(t, {
+    turbo: { 'test-changed': [dbRed([A_DB, B_NEW])] },
+    setup: (x) => {
+      x.write('test/a.test.js', "const test = require('node:test');\ntest('a', () => {});\n");
+      x.write('test/b.test.js', redSpec('b', 'expected 2, got 1'));
+      x.commit('test: a and b');
+    },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+  });
+  const seen = answerNext(t, r.root, '5', 2);
+  assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
+  const [fixer] = fullFixers(r);
+  assert.ok(fixer.stdin.includes("Make this red test of the full run pass: test/b.test.js > b. The log also names test/a.test.js > a: green when run again alone, so that red was not the code's and is not yours."), fixer.stdin);
+  assert.match(seen[0].context, /^Red tests now: 1\./);
+  assert.ok(seen[0].details.includes('red now (1): test/b.test.js > b'), seen[0].details.join('\n'));
+  assert.deepEqual(r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['full', 'tests', ['test/a.test.js > a']]]);
+  assert.match(r.lines.join('\n'), /: of the 2 red tests of the full run, 1 stays red when run again alone: test\/b\.test\.js > b; the fixer goes on$/m);
+});
+
+test('a full run red in a test red at the phase base and in one that passes when run again alone: nothing of this phase is red, so the base card, no fixer', async (t) => {
+  const r = await closeRig(t, {
+    turbo: { 'test-changed': [dbRed([A_DB, B_NEW])] },
+    setup: (x) => {
+      x.write('test/a.test.js', redSpec('a', 'needs the database'));
+      x.write('test/b.test.js', "const test = require('node:test');\ntest('b', () => {});\n");
+      x.commit('test: a and b');
+    },
+  });
+  setBaseRed(r, [A_DB]);
+  const seen = answerNext(t, r.root, '5', 1);
+  assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
+  assert.deepEqual([fullFixers(r).length, seen[0].question, seen[0].context], [0, BASE_Q.en, BASE_CONTEXT.en(1)]);
+});
+
 // --- #42: a full run red only in tests red at the phase base ---------------------------------------------------------
 
 // #42 (a full run red in 105 files, each one red at the phase base the same way: suites that need a disposable database

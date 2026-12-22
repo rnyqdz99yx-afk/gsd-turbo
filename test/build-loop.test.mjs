@@ -1961,6 +1961,27 @@ test('v0.11.7: the rerun alone off (build.flake_rerun: false), or a red that sta
   assert.ok(red.lines.some((l) => l.endsWith('build: the 1 red test after 05-01 stays red when run again alone')), red.lines.join('\n'));
 });
 
+// Some of a merge's red tests pass when run again alone, others stay red (a time bound missed on a busy machine beside a
+// real break): the log said all of them stay red, and the fixer got them all
+test('a part of a merge\'s red tests passes when run again alone: the log names both, the fixer gets only the ones still red, the others are kept as flakes', async (t) => {
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a', { files: ['src/a.js', 'test/a.test.js', 'src/b.js', 'test/b.test.js'] }) },
+    slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': flakySpec(flag), ...files('b', { value: 1, expect: 2 }) } } },
+    script: { fixes: [{ files: src('b', 2), message: 'fix(05): the red test', result: 'fixed' }] },
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([fixerActs(r), readQuestions(r.root, '5')], [1, []]);
+  const [fixer] = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
+  assert.ok(fixer.stdin.includes('test/b.test.js > b') && !fixer.stdin.includes('test/a.test.js > a'), fixer.stdin);
+  assert.deepEqual(r.ctx.state.flakes.map((f) => [f.after, f.run, f.tests]), [['05-01', 'merge', ['test/a.test.js > a']]]);
+  assert.match(r.ctx.state.flakes[0].rerun, /tests-rerun-\d+\.log$/);
+  const log = r.lines.join('\n');
+  assert.match(log, /build: of the 2 red tests after 05-01, 1 stays red when run again alone: test\/b\.test\.js > b; the fixer goes on$/m);
+  assert.match(log, /build: flake: 1 of them passes there \(test\/a\.test\.js > a\): that red was not the code's, and neither the fixer nor a card gets it$/m);
+  assert.ok(!/stay red when run again alone$/m.test(log), log);
+});
+
 // review of 0.11.7: the merge's red was judged while the phase base could not be told; the judge of the run alone took
 // the base, and a test red again there, red at the base too, was logged and kept as a flake that passed alone
 test('v0.11.7: a red test the phase base, taken only at the run alone, has red too: a base red confirmed alone, never a flake', async (t) => {

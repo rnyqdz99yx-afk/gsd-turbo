@@ -176,6 +176,33 @@ test('v0.11.7: a retest after the review fixes red only on tests that pass when 
   assert.ok(r.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone (test/a.test.js > a): that red was not the code's, the retest counts green")), r.lines.join('\n'));
 });
 
+test('a part of the red tests of a retest after the review fixes passes when run again alone: the card names the ones still red, the others are kept as flakes', async (t) => {
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const spec = (name, body) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('${name}', () => {\n${body}});\n`;
+  const r = await gatesRig(t, {
+    script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [{ files: { 'src/a.js': 'module.exports = (n) => `Hello, ${n ?? "you"}`;\n' }, message: 'fix(05): CR-01 null check', result: 'CR-01 — fixed abc1234' }] },
+    deps: { baseTests: async () => ({ green: true, code: 0, log: null, tests: [], whole: null, leftover: null }) },
+    setup: (x) => {
+      x.write('test/a.test.js', spec('a', `  if (!fs.existsSync(${JSON.stringify(flag)})) {\n    fs.writeFileSync(${JSON.stringify(flag)}, '');\n    assert.fail('timed out under load');\n  }\n`));
+      x.write('test/b.test.js', spec('b', "  assert.fail('broken by the fix');\n"));
+      x.commit('test: a and b');
+    },
+  });
+  const seen = [];
+  const timer = setInterval(() => {
+    const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+    if (!q || seen.length) return;
+    seen.push(q);
+    answerQuestion({ root: r.root, phase: '5', id: q.id, option: q.options.findIndex((o) => o.label === 'Stop here') + 1, by: 'pane', laneRunning: true });
+  }, 15);
+  t.after(() => clearInterval(timer));
+  assert.equal(await runStep(r.ctx, 'review'), 'stopped', r.lines.join('\n'));
+  assert.ok(seen[0].details.includes('red now (1): test/b.test.js > b'), seen[0].details.join('\n'));
+  assert.deepEqual(r.ctx.state.steps.review.red.tests, ['test/b.test.js > b'], 'what the fixer after Try again gets');
+  assert.deepEqual(r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['retest', 'review', ['test/a.test.js > a']]]);
+  assert.match(r.lines.join('\n'), /: of the 2 red tests after the review fixes, 1 stays red when run again alone: test\/b\.test\.js > b; the owner is asked$/m);
+});
+
 // review of 0.11.7 (seen twice in live runs): a card the review fixer asked was answered by the owner's assistant
 // (--by agent); the fixer wrote «owner ruling» into a comment and a test name, and the next review raised a finding
 // «against the owner's ruling». The fixer resumed with the answer and the re-reviewer are told who answered.

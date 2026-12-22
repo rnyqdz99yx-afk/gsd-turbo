@@ -2,6 +2,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { OWNER_BLOCK, buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
 import { loadBuildState } from '../lib/build-queue.mjs';
@@ -198,6 +199,52 @@ test('the owner\'s pause while they wait for a seat: neither starts, not when a 
   assert.deepEqual(BOTH.map((x) => roles(r, x).length), [0, 0]);
 });
 
+// The usage limit stopped the goal check; while the same session waits for a seat to go on, the look finds a new critical.
+test('one thrown away while it waited to go on after the usage limit never comes back beside the fixer', { timeout: 110000 }, async (t) => {
+  let free = null;
+  const seat = new Promise((resolve) => { free = resolve; });
+  let verifiers = 0;
+  const slot = async ({ label }) => {
+    if (label.endsWith('verifier') && ++verifiers === 2) await seat;
+    return () => {};
+  };
+  const limit = { result: "You've hit your 5-hour limit", isError: true, exitCode: 1 };
+  const r = await rig(t, {
+    script: { reviews: [review('CR-01'), { ...review('CR-02'), delayMs: 4000 }, review()], fixes: [fix(1), fix(2)], verifications: [{ answer: limit }, report('of the dropped session')], audits: [SECURED] },
+    deps: { slot, limitRetryMs: 50, limitLookMs: 20 },
+  });
+  const timer = setInterval(() => { if (/thrown away/.test(r.log())) free(); }, 20);
+  t.after(() => clearInterval(timer));
+  assert.equal(await runStep(r.ctx, 'review'), 'done');
+  await new Promise((resolve) => { setTimeout(resolve, 500); });
+  assert.equal(verifiers, 2, 'it did wait for its seat');
+  assert.equal(roles(r, 'gsd-verifier').length, 1, 'and never went on');
+  assert.equal(r.has(VERIFICATION), false);
+  assert.equal(r.git('status', '--porcelain'), '');
+});
+
+test('the owner\'s pause once the look is done: one that waits for a seat is dropped, not waited for', { timeout: 60000 }, async (t) => {
+  let free = null;
+  const seat = new Promise((resolve) => { free = resolve; });
+  const slot = async ({ label }) => {
+    if (label.endsWith('verifier')) await seat;
+    return () => {};
+  };
+  const r = await rig(t, { script: { reviews: [review('CR-01'), review()], fixes: [fix(1)], verifications: [report('late')], audits: [SECURED] }, deps: { slot, limitLookMs: 20 } });
+  const timer = setInterval(() => {
+    if (r.git('log', '--format=%s').split('\n').filter((s) => s === 'docs(phase-5): code review').length < 2 || !r.ctx.state.steps.security?.beside?.done) return;
+    clearInterval(timer);
+    writeAttend(r.root, '5');
+  }, 50);
+  t.after(() => clearInterval(timer));
+  assert.equal(await runStep(r.ctx, 'review'), 'done', 'the review itself was over');
+  assert.match(r.log(), /the goal check made beside the review is thrown away: the owner paused the build before it was at work/);
+  assert.equal(r.ctx.state.steps.security.beside.done, true, 'the finished one is kept');
+  free();
+  await new Promise((resolve) => { setTimeout(resolve, 300); });
+  assert.equal(roles(r, 'gsd-verifier').length, 0);
+});
+
 // The steps before the review done: the build goes on at the review.
 const atReview = (r) => {
   for (const s of ['begin', 'discuss', 'research', 'slice', 'build']) setStep(r.ctx.state, s, { state: 'done' });
@@ -244,4 +291,20 @@ test('the owner\'s pause waits for them, and the build that goes on takes what t
   assert.match(d.log(), /the goal check made beside the review is thrown away: the run before stopped while a session was at work/);
   assert.match(d.read(VERIFICATION), /Verification new/);
   assert.deepEqual(BOTH.map((x) => roles(d, x).length), [1, 1]);
+});
+
+test('after a crash a finished goal check is kept although the audit beside it was cut short', { timeout: 110000 }, async (t) => {
+  const d = await rig(t, { script: { reviews: [review()], verifications: [report('again')], audits: [SECURED] } });
+  const code = d.git('rev-parse', 'HEAD');
+  const { text } = report('finished before the crash');
+  d.write(VERIFICATION, text);
+  setStep(d.ctx.state, 'review', { state: 'running', phase: 'rereview', rounds: 1, since: code, open: [], findings: [], seen: [] });
+  setStep(d.ctx.state, 'verify', { beside: { code, before: null, ended: true, done: true, report: createHash('sha256').update(text).digest('hex') } });
+  setStep(d.ctx.state, 'security', { beside: { code, before: null }, session: { id: 'x', key: '5-security', pid: 999999, at: new Date().toISOString() } });
+  atReview(d);
+  attendOnce(t, d.root, () => roles(d, 'gsd-security-auditor').length > 0);
+  await runBuild({ root: d.root, phase: '5', resume: true, deps: d.deps });
+  assert.match(d.log(), /the security audit made beside the review is thrown away: the run before stopped/);
+  assert.deepEqual(BOTH.map((x) => roles(d, x).length), [0, 1]);
+  assert.match(d.read(VERIFICATION), /finished before the crash/);
 });

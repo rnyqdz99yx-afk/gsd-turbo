@@ -85,9 +85,35 @@ test('the tests that may read planning files: by a string of their own or of a f
   r.commit('test: files');
   const config = loadConfig(r.root);
   assert.deepEqual([...planningTests(r.root, config)].sort(), ['test/all.test.js', 'test/docs.test.js', 'test/own.test.js', 'test/through.test.js']);
-  for (const full of ['make check', 'pytest', 'node --test && npm run lint']) assert.equal(planningTests(r.root, { test: { full } }), null, full);
+  for (const full of ['make check', 'pytest', 'node --test && npm run lint', 'node --test checks/all.mjs', 'node --test checks/*.mjs']) assert.equal(planningTests(r.root, { test: { full } }), null, full);
   r.write('package.json', '{"scripts":{"pretest":"node check.js","test":"node --test"}}\n');
   assert.equal(planningTests(r.root, { test: { full: 'npm test' } }), null, 'a pretest script');
+});
+
+test('a test reads planning files through a script it starts, a search of the tree or a package script; starting a program or reading a directory alone says nothing', () => {
+  const r = buildRepo();
+  r.write('scripts/budget.js', "fs.readFileSync('.planning/size.txt');\n");
+  r.write('scripts/other.js', "fs.readFileSync('src/size.txt');\n");
+  const yes = {
+    'script-join': "spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'budget.js')]);",
+    'script-rel': "spawnSync('node', ['scripts/budget.js']);",
+    'script-dot': "spawnSync('node', ['./scripts/budget.js'], { cwd: root });",
+    'package-script': "spawnSync('npm', ['run', 'check:docs']);",
+    'git-grep': "execFileSync('git', ['grep', '-l', 'TODO']);",
+    'ls-tree': "execFileSync('git', ['ls-tree', '-r', 'HEAD']);",
+    'md-regex': 'const docs = list(root).filter((f) => /\\.md$/.test(f));',
+    'md-braces': "globSync('**/*.{md,txt}');",
+    'walk': 'for (const f of fs.readdirSync(root, { recursive: true })) scan(f);',
+  };
+  const no = {
+    'other-script': "spawnSync('node', ['scripts/other.js']);",
+    'program': "import { spawn } from 'node:child_process';\nspawn('node', ['-e', '1']);",
+    'directory': "fs.readdirSync(path.join(root, 'src'));",
+    'made-up-script': "write('lib/none.js');",
+  };
+  for (const [n, text] of Object.entries({ ...yes, ...no })) r.write(`test/${n}.test.js`, `${text}\n`);
+  r.commit('test: files');
+  assert.deepEqual([...planningTests(r.root, loadConfig(r.root))].sort(), Object.keys(yes).map((n) => `test/${n}.test.js`).sort());
 });
 
 // Phase 5 with one slice whose merge turns its own test red, fixed by the first fixer; before it a green full run of
@@ -215,6 +241,19 @@ test('close: the tests that may read a planning file changed since run alone; re
   assert.match(b.log(), /are not green when run alone \(.*\): the full run goes as ever/);
 });
 
+test('close: a test that starts a script which reads the changed planning file is not left out', async (t) => {
+  const a = await closeSlot(t, { files: {
+    'scripts/budget.cjs': "process.exit(require('node:fs').readFileSync('.planning/size.txt', 'utf8').length > 5 ? 1 : 0);\n",
+    'test/budget.test.cjs': "const { test } = require('node:test');\nconst path = require('node:path');\ntest('budget', () => { if (require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'budget.cjs')]).status) throw new Error('long'); });\n",
+    '.planning/size.txt': 'ok',
+  } });
+  a.p.writeMain('.planning/size.txt', 'much too long');
+  a.p.commitMain('docs: size');
+  await a.close();
+  assert.equal(a.full(), 2);
+  assert.match(a.log(), /the 1 tests that may read the planning files changed since are not green when run alone/);
+});
+
 test('close: a second full run as before when the main branch brought code, when the first run is no proof, or when nobody can say what reads a planning file', async (t) => {
   const a = await closeSlot(t);
   a.p.writeMain('src/other.js', 'export const other = 1;\n');
@@ -231,10 +270,13 @@ test('close: a second full run as before when the main branch brought code, when
   assert.equal(u.full(), 2, 'an untracked file');
   assert.match(u.log(), /this green full run stands for no later one: the checkout has files outside \.planning that no commit holds as they are \(notes\.txt\)/);
 
-  const c = await closeSlot(t);
-  c.ctx.config.test.full = 'make check';
+  // the settings are a planning file: the code is the same, yet the suite the main branch added never ran on it
+  const c = await closeSlot(t, { files: { 'backend/package.json': '{"scripts":{"test":"node --test"}}\n' } });
+  c.p.writeMain('.planning/turbo/config.json', `${JSON.stringify({ max_lanes: 1, test: { full: ['node --test', { dir: 'backend', command: 'npm test' }] } })}\n`);
+  c.p.commitMain('chore: the backend suite joins test.full');
   await c.close();
   assert.equal(c.full(), 2, 'another command since');
+  assert.match(c.log(), /this code passed a full run before, but that run does not stand for this one: other test settings/);
 
   // red, then fixed: the run after the fix is the one that counts
   const d = await closeSlot(t, { codes: [1, 0] });

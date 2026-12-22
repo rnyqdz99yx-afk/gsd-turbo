@@ -629,6 +629,13 @@ test('several roles at work: the steps beside the review are marked at work or w
   const one = viewOf(project({ verify: { ended: true, done: true } }));
   assert.deepEqual(steps(one), ['  ▶ code review — now', '  · goal check — its report is ready', '  ▶ security check — now, beside the review', '  · acceptance']);
   assert.equal(buildRows(one.lanes[0].build, 'en').some((r) => r.includes('goal check')), false);
+  // a seat or the usage limit to wait for, a failure, a question: no report, and nobody at work
+  for (const verify of [{ ended: true }, { waits: true }]) {
+    const other = viewOf(project({ verify, pid: verify.waits ? null : 778 }));
+    assert.equal(steps(other)[1], '  · goal check', JSON.stringify(verify));
+    assert.equal(buildRows(other.lanes[0].build, 'en').some((r) => r.includes('goal check')), false);
+    for (const lang of ['en', 'ru']) assert.equal(formatView({ ...other, ui: { ...other.ui, lang } }), pane.paneLines(pane.render({ ...other, ui: { ...other.ui, lang } })).join('\n'));
+  }
   // the look is done, the others are not: the first of them has the label
   const last = project();
   const file = path.join(last.root, '.planning', 'turbo', 'run', 'build-p5.json');

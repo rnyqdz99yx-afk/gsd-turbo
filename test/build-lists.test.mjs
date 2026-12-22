@@ -10,7 +10,7 @@ import { tmpDir } from './helpers/tmp.mjs';
 import { adoptRound, openBuild, refreshLists, runBuild, runStep, setStep } from '../lib/build.mjs';
 import { loadBuildState } from '../lib/build-queue.mjs';
 import { processAlive } from '../lib/merge-lock.mjs';
-import { runDir } from '../lib/paths.mjs';
+import { runDir, slotRecordFile } from '../lib/paths.mjs';
 import { readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 
@@ -261,6 +261,40 @@ test('a build that died in the middle of a refresh: the next start ends the comm
   assert.equal(fixers(r).length, 0);
   assert.equal(r.card.q, null);
   assert.equal(record(), null);
+});
+
+test('a refresh cut short in a slot somebody worked in since: what the command can have written is undone, later work stays and is named', async (t) => {
+  const r = await rig(t, { slices: {}, before: { 'src/gone.js': 'module.exports = 1;\n' } });
+  // a lane slot, as turbo knows one
+  fs.writeFileSync(slotRecordFile(r.root), JSON.stringify({ v: 1, k: 1, path: r.root, control: r.root }));
+  r.git('config', 'remote.origin.url', r.root);
+  for (const s of ['begin', 'discuss', 'research', 'slice']) setStep(r.ctx.state, s, { state: 'done' });
+  const at = Date.now() - 3600000;
+  r.ctx.state.refreshing = { files: [LIST], refresh: 'node tools/pin.cjs', before: [], stem: path.join(tmpDir('copy'), 'c'), at: new Date(at).toISOString(), pid: null };
+  r.ctx.save();
+  r.ctx.release();
+  r.write(LIST, '[ half');
+  r.write('src/stray.js', 'module.exports = 0;\n');
+  fs.utimesSync(path.join(r.root, 'src', 'stray.js'), new Date(at + 1000), new Date(at + 1000));
+  fs.rmSync(path.join(r.root, 'src', 'gone.js'));
+  r.write('src/base.js', 'module.exports = 7;\n');
+  r.write('src/hand.js', 'module.exports = 8;\n');
+  await assert.rejects(runBuild({ root: r.root, phase: '5', resume: true, deps: { ...r.deps, checkpoint: () => { throw new Error('enough'); } } }));
+  assert.deepEqual(r.list(), ['base.js']);
+  const has = (f) => fs.existsSync(path.join(r.root, 'src', f));
+  assert.deepEqual([has('stray.js'), has('gone.js'), has('hand.js')], [false, true, true]);
+  assert.equal(fs.readFileSync(path.join(r.root, 'src', 'base.js'), 'utf8'), 'module.exports = 7;\n');
+  assert.match(r.log(), /uncommitted changes outside the list stay as they are \(src\/base\.js; src\/hand\.js\)/);
+});
+
+test('a list refreshed after the security fixes is shown to the audit that follows them', { timeout: 110000 }, async (t) => {
+  const clean = { path: `${REL}/05-REVIEW.md`, text: '---\nstatus: clean\n---\n\n# Code Review\n\nNo findings.\n' };
+  const OPEN = '## OPEN_THREATS\n**threats_open:** 1\n| T-1 | high | mitigate | OPEN |';
+  const r = await rig(t, { slices: { '05-01': { files: files('a') } }, script: { reviews: [clean], audits: [OPEN, '## SECURED\n**threats_open:** 0'], fixes: [{ files: { 'src/admin.js': 'module.exports = 3;\n' }, message: 'fix(05): T-1', result: 'fixed' }] } });
+  for (const s of ['build', 'review', 'security']) assert.equal(await runStep(r.ctx, s), 'done', r.log());
+  assert.deepEqual(r.list(), ['a.js', 'admin.js', 'base.js']);
+  const audits = r.f.calls().filter((c) => c.argv.includes('gsd-security-auditor')).map((c) => /test\/fixtures\/sources\.json \(refreshed by turbo with its command, read by nobody yet\)/.test(c.stdin));
+  assert.deepEqual(audits, [false, true]);
 });
 
 test('a refresh cut short in the owner\'s own checkout: only the list is undone, another changed file stays and is named', async (t) => {

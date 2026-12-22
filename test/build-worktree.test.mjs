@@ -278,6 +278,19 @@ test('the phase base run has its packages as its own: a test that keeps its look
   assert.equal(fs.readFileSync(path.join(l.out, 'keep.txt'), 'utf8'), 'keep\n');
 });
 
+test('a cache file that goes while the packages are mirrored leaves them the base run\'s own', async () => {
+  const l = confinedRepo();
+  const cache = path.join(l.root, 'node_modules', '.cache');
+  l.write('node_modules/.cache/tmp-1', 'x');
+  const link = (a, b) => {
+    if (a.startsWith(cache)) fs.rmSync(a);
+    return fs.promises.link(a, b);
+  };
+  const r = await runBaseTests(l.root, tmpDir('run'), '33', { sha: l.base }, { link });
+  assert.deepEqual(r.packages, [{ rel: 'node_modules', why: null }]);
+  assert.equal(r.green, true, fs.readFileSync(r.log, 'utf8'));
+});
+
 test('the phase base run on a file system without hard links has the packages as a link, as before', async () => {
   const l = confinedRepo();
   const link = async () => { throw Object.assign(new Error('cross-device link not permitted'), { code: 'EXDEV' }); };

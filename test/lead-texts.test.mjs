@@ -271,6 +271,7 @@ test('withoutCommands takes out what names a command, in brackets or as a part o
     ['npm ci in api failed (exit 1); turbo does not run it again until turbo-run start or resume', 'npm ci in api failed (exit 1)'],
     ['a live step: log in to the shop, then press Go', 'a live step: log in to the shop, then press Go'],
     ['run /turbo-autonomous attend 3', ''],
+    ['items 2, 3 were not tested; test them with /gsd-verify-work 3', 'items 2, 3 were not tested'],
     ['', ''], [null, ''],
   ]) assert.equal(withoutCommands(text), want, String(text));
 });

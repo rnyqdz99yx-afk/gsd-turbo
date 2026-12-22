@@ -1,0 +1,149 @@
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { buildRig, claudeHome, sliceFiles } from './helpers/build-fake.mjs';
+import { buildRepo } from './helpers/build.mjs';
+import { compactPlan } from './helpers/slices.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
+import { adoptRound, openBuild, runStep } from '../lib/build.mjs';
+import { runBaseTests } from '../lib/build-queue.mjs';
+import { loadConfig } from '../lib/config.mjs';
+import { planningTests } from '../lib/test-changed.mjs';
+import { GREEN_RUN_MAX_AGE_MS, codeNow, codeTree, dropGreenRun, greenRunOf, keepGreenRun, planningSince, runConditions } from '../lib/green-runs.mjs';
+
+// The same tests on the same code are not run twice: the phase base's run and the close's full run stand on a green full
+// run of that code (lib/green-runs.mjs), and any doubt runs them as before.
+
+const H = claudeHome();
+after(() => H.restore());
+const REL = '.planning/phases/05-demo';
+const AT = new Date('2026-12-01T10:00:00Z');
+
+test('the code of a commit leaves the planning files out; a checkout with uncommitted code has none', () => {
+  const r = buildRepo();
+  const first = r.git('rev-parse', 'HEAD');
+  r.write('.planning/notes.md', 'x\n');
+  const noted = r.commit('docs: notes');
+  assert.equal(codeTree(r.root, noted), codeTree(r.root, first));
+  r.write('src/a.js', 'export const a = 1;\n');
+  assert.equal(codeNow(r.root), null, 'an untracked file');
+  const coded = r.commit('feat: a');
+  assert.notEqual(codeTree(r.root, coded), codeTree(r.root, first));
+  r.write('.planning/notes.md', 'y\n');
+  assert.deepEqual(codeNow(r.root), { commit: coded, tree: codeTree(r.root, coded) }, 'a changed planning file is no code');
+  r.write('src/a.js', 'export const a = 2;\n');
+  assert.equal(codeNow(r.root), null, 'a changed file');
+  assert.deepEqual(planningSince(r.root, first, coded), ['.planning/notes.md']);
+  assert.deepEqual(planningSince(r.root, coded), ['.planning/notes.md'], 'as the checkout stands');
+  assert.throws(() => codeTree(r.root, 'f'.repeat(40)));
+});
+
+test('a green run stands for one with the same conditions only: another setting, environment, lockfile or copied file, a day, a red run since', () => {
+  const r = buildRepo({ config: { lanes: { copy: ['.env'] } } });
+  const config = loadConfig(r.root);
+  r.write('.env', 'A=1\n');
+  r.write('package-lock.json', '{"v":1}\n');
+  const dir = tmpDir('run');
+  const of = (over = {}, env = { PATH: 'p' }) => runConditions(r.root, { ...config, ...over }, { env });
+  const was = of();
+  keepGreenRun(dir, { tree: 't1', commit: 'c1', conditions: was, phase: '4', step: 'close', log: 'l', at: AT.toISOString() });
+  const ask = (conditions, now = AT) => greenRunOf(dir, { tree: 't1', conditions, now });
+  assert.equal(ask(was).run.commit, 'c1');
+  assert.deepEqual(greenRunOf(dir, { tree: 't2', conditions: was, now: AT }), { run: null, why: null });
+  assert.deepEqual(ask(of({ test: { ...config.test, full: 'node --test test' } })), { run: null, why: 'other test settings' });
+  assert.deepEqual(ask(of({}, { PATH: 'q' })), { run: null, why: 'other environment' });
+  assert.equal(ask(of({}, { PATH: 'p', SHLVL: '3', CLAUDE_CODE_SESSION_ID: 's' })).run.commit, 'c1', 'what a shell or a session says of itself');
+  assert.equal(JSON.stringify(was).includes('PATH'), false, 'no name and no value of the environment is written');
+  r.write('package-lock.json', '{"v":2}\n');
+  assert.deepEqual(ask(of()), { run: null, why: 'other packages' });
+  r.write('package-lock.json', '{"v":1}\n');
+  r.write('.env', 'A=2\n');
+  assert.deepEqual(ask(of()), { run: null, why: 'other copied files' });
+  assert.deepEqual(ask(was, new Date(AT.getTime() + GREEN_RUN_MAX_AGE_MS + 1)), { run: null, why: 'it is more than a day old' });
+  assert.deepEqual(ask(was, new Date(AT.getTime() - 1)).run, null, 'a clock set back');
+  dropGreenRun(dir, 't1');
+  assert.deepEqual(ask(was), { run: null, why: null });
+});
+
+test('the tests that may read planning files: by a string of their own or of a file they load, never by a comment; null where nobody can say', () => {
+  const r = buildRepo();
+  r.write('test/own.test.js', "const f = '.planning/STATE.md';\n");
+  r.write('test/through.test.js', "import '../src/deep.js';\n");
+  r.write('src/deep.js', "export * from './budget.js';\n");
+  r.write('src/budget.js', 'export const f = `${root}/.planning/x`;\n');
+  r.write('test/all.test.js', "git('ls-files');\n");
+  r.write('test/docs.test.js', "glob('**/*.md');\n");
+  r.write('test/comment.test.js', '// see .planning/STATE.md\nconst f = "src/x.js";\n');
+  r.commit('test: files');
+  const config = loadConfig(r.root);
+  assert.deepEqual([...planningTests(r.root, config)].sort(), ['test/all.test.js', 'test/docs.test.js', 'test/own.test.js', 'test/through.test.js']);
+  for (const full of ['make check', 'pytest', 'node --test && npm run lint']) assert.equal(planningTests(r.root, { test: { full } }), null, full);
+  r.write('package.json', '{"scripts":{"pretest":"node check.js","test":"node --test"}}\n');
+  assert.equal(planningTests(r.root, { test: { full: 'npm test' } }), null, 'a pretest script');
+});
+
+// Phase 5 with one slice whose merge turns its own test red, fixed by the first fixer; before it a green full run of
+// phase 4 on `at` (a commit; default the phase base), its conditions over the real ones. base(): how often the base's
+// own tests ran. files: committed before the base; later: committed between the green run and the base.
+async function baseBuild(t, { files = {}, later = {}, over = {}, conditions = {}, slice = sliceFiles('d', { value: 1, expect: 2 }), keep = true, stub = false } = {}) {
+  let runs = 0;
+  const baseTests = async (...a) => {
+    runs++;
+    return stub ? { green: true, code: 0, log: null, tests: [], whole: null, leftover: null } : runBaseTests(...a);
+  };
+  const r = await buildRig({
+    script: { slices: { '05-01': { files: slice } }, fixes: [{ files: { 'src/d.js': 'module.exports = () => 2;\n' }, message: 'fix(05): d', result: 'd — fixed' }] },
+    deps: { baseTests },
+  });
+  for (const [f, text] of Object.entries(files)) r.write(f, text);
+  const at = r.commit('feat: phase 4');
+  r.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: Object.keys(slice) }));
+  for (const [f, text] of Object.entries(later)) r.write(f, text);
+  r.commit('docs: plans');
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => ctx.release());
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  adoptRound(ctx, { round: 0 });
+  if (keep) keepGreenRun(ctx.runDir, { tree: codeTree(r.root, at), commit: at, conditions: { ...runConditions(r.root, ctx.config), ...conditions }, phase: '4', step: 'close', log: 'p4.log', at: new Date().toISOString(), ...over });
+  assert.equal(await runStep(ctx, 'build'), 'done', r.lines.join('\n'));
+  return { r, ctx, at, base: () => runs, log: r.lines.join('\n') };
+}
+
+test('the phase base is the code the last phase\'s full run passed: its tests do not run again, and a red merge is the phase\'s own', async (t) => {
+  const b = await baseBuild(t);
+  assert.equal(b.base(), 0);
+  assert.match(b.log, new RegExp(`the phase base [0-9a-f]{7} is the code the full run of phase 4 \\(step close, ${b.at.slice(0, 7)}, .*; its log: p4\\.log\\) passed: it counts as green and its tests do not run again`));
+  assert.deepEqual([b.ctx.state.baseRed.green, b.ctx.state.baseRed.known, b.ctx.state.baseRed.from.commit], [true, true, b.at]);
+  assert.equal(b.r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer')).length, 1, 'the red goes to its fixer');
+  assert.equal(b.ctx.state.slices['05-01'].tests, 'green');
+});
+
+test('the phase base runs as before on any doubt: no such run, other code since, other conditions, a day', async (t) => {
+  const cases = {
+    'no run': [{ keep: false }, null],
+    'code committed since': [{ later: { 'src/x.js': 'module.exports = 1;\n' } }, null],
+    'another environment': [{ conditions: { environment: 'other' } }, /that run does not stand for it: other environment/],
+    'a day old': [{ over: { at: new Date(Date.now() - GREEN_RUN_MAX_AGE_MS - 1000).toISOString() } }, /that run does not stand for it: it is more than a day old/],
+  };
+  for (const [name, [o, said]] of Object.entries(cases)) {
+    const b = await baseBuild(t, { ...o, stub: true });
+    assert.equal(b.base(), 1, name);
+    assert.equal(b.ctx.state.baseRed.from, undefined, name);
+    assert.match(b.log, /the phase base is green/, name);
+    if (said) assert.match(b.log, said, name);
+  }
+});
+
+test('a red test that may read a planning file changed since that run: the base runs after all, and its red is no merge\'s', { timeout: 110000 }, async (t) => {
+  const reads = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('the plan is short', () => assert.equal(require('node:fs').readFileSync('.planning/size.txt', 'utf8'), 'short'));\n";
+  const b = await baseBuild(t, { files: { 'test/size.test.js': reads, '.planning/size.txt': 'short' }, later: { '.planning/size.txt': 'long' }, slice: sliceFiles('d') });
+  assert.equal(b.base(), 1);
+  assert.match(b.log, /the phase base's planning files are not those of the full run that stands for it, and a red test may read them \(test\/size\.test\.js > the plan is short\): the base's own tests run/);
+  assert.deepEqual(b.ctx.state.baseRed.tests.filter((x) => x.includes(' > ')), ['test/size.test.js > the plan is short']);
+  assert.equal(b.ctx.state.baseRed.from, undefined);
+  assert.equal(b.r.f.calls().some((c) => c.stdin.startsWith('You are the fixer')), false, 'excused as before');
+  // a red that reads none, with the same planning files changed: the run stands
+  const c = await baseBuild(t, { files: { 'test/size.test.js': reads.replace("'.planning/size.txt'", "'size.txt'"), 'size.txt': 'short', '.planning/size.txt': 'short' }, later: { '.planning/size.txt': 'long' } });
+  assert.equal(c.base(), 0);
+});

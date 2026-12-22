@@ -241,7 +241,7 @@ GSD 1.22 marks a requirement Complete at the phase close by the status word its 
 
 Where [Claude leads the project](#claude-leads-the-project-the-way-full) (since v0.13.0) the page is an order instead of information, and a session gets it from the project's first one on, also before turbo ever ran: this session leads, loads the `turbo-controller` skill and follows its section The full way, starts the quiet watch, may or may not deploy by itself, and takes on a live sitting an earlier session began. The state comes below it, then the journal (`turbo-run journal show`) as a string of its own: Claude Code keeps 10,000 characters of each string a hook adds, so a long state is cut and never costs the journal a line, and of a long journal the entry `- NOW (` stays whole while the oldest rules give way. A session opened in the folder that holds a led project's slots gets one line that names the project folder to open instead.
 
-A project set up before v0.13.0 hears once of the way `full` (one sentence on this page, or in `/turbo-update`; the mark is `.planning/turbo/run/full-told.json`). Nothing in it changes by itself.
+A project set up before v0.13.0 hears once of the way `full` (one sentence on this page, or in `/turbo-update`, which notes it with `turbo-run config told`; the mark is `.planning/turbo/run/full-told.json`). Nothing in it changes by itself.
 
 ### The quiet watch (`turbo-run wait`)
 
@@ -746,7 +746,7 @@ node <gsd-turbo checkout>/bin/turbo-run.mjs cost 33 --project <path to the proje
 |---|---|---|
 | `way`, `way_toggles` | none | The way of working chosen with `/turbo-config` and its toggles: a record of the choice. The run reads the keys the way set, never these two; the brief names `/turbo-config` while `way` is absent. |
 | `lead` | `false` | `true`: your own Claude Code session leads the project and you type no turbo command ([Claude leads the project](#claude-leads-the-project-the-way-full)). Set by the way `full`, which a project set up since v0.13.0 starts with; an older project has no such key and stays as it is. |
-| `way_deploy` | none | `true`: you agreed that the leading session puts the project on a server without asking each time. Written beside the way `full` by your yes (`config apply full --deploy`), gone with the way; without `lead` it means nothing. |
+| `way_deploy` | none | `true`: you agreed that the leading session puts the project on a server without asking each time. Written beside the way `full` by your yes (`config apply full --deploy`), gone with the way; without `lead`, or on a computer where nobody gave that yes, it means nothing. |
 | `lang` | `"en"` | Language of notifications, of the UAT owner request and of the live view: `en` or `ru` (`init --lang`). |
 | `max_lanes` | `3` | Phases (and prep and annotate jobs) that run at once, each in its own slot (`lanes.mode: "slots"`). |
 | `max_prep` | `null` | Prep and annotate jobs at once; `null` is `max_lanes`, `0` none. Ready phases always get the slots first. |
@@ -822,13 +822,15 @@ Since v0.12.0. `/turbo-config` first asks who leads the work: Claude (the way `f
 
 You open Claude Code in the project folder and write plain words; Claude runs turbo. It is the `orchestrator` way below plus `lead: true`, the one switch that these read:
 
+- **The yes stays on this computer.** The config travels with git, what you agreed to does not: it is `.planning/turbo/run/lead.json` (`{ "deploy": … }`), written by the set-up and by `config apply full`. In a clone, on another computer or in a git worktree of the project nobody leads: a session start is silent, `turbo-run start` refuses until the person there has seen the screen, and a leave to deploy that somebody gave elsewhere counts for nothing (`config show --json`: `asksHere`).
+- **A run you stopped stays stopped.** `status` says `stopped at the user's word at …`, and the leading session starts it again only when you say so; a stop for its own work is `turbo-run stop --by agent`.
 - **The start page** of each session is an order to lead ([At every session start](#the-resume-page-turbo-run-brief)); the `turbo-controller` skill says how, in its section The full way. The session waits with `turbo-run wait` in the background and keeps its place in a journal (`turbo-run journal`); `/turbo-pause` writes the entry a new chat goes on from (`/clear`, then "go on").
 - **What you read names no command and no second window**: question cards, refusals, desktop and Telegram notifications, the pane, `status` and the live view say what is needed of you and that Claude does the rest in the project's chat. The lanes are told so too.
 - **What Claude decides.** Technical questions, recorded as the assistant's answers (`--by agent`), never as yours. The product, money, accounts, signatures and sign-offs come to you as a choice to click.
 - **Deploys.** Only with a backup before, a health check after and an automatic way back that were seen working, and only with your leave (`way_deploy`); without it Claude asks before each one. This is about your own session: what the lanes may do is still the toggle `decide`.
 - **A live sitting** is held in the same chat ([Live sittings](#live-sittings)): `turbo-run attend <N>` prints `work in: <slot>` and whether Claude Code has leave for that folder, instead of a window to open. For that `config apply full` adds the slots folder to `permissions.additionalDirectories` of the project's `.claude/settings.local.json`, after your yes: everything else in the file stays, a file that is not valid JSON is refused and nothing at all is written, a file that is in git is left alone, and git does not see the new one (a line in `.git/info/exclude`). `--no-folder` leaves the file as it is; Claude Code then asks you before the work there. To take it back, remove the folder from that list. A slot's own copy of the file never has it: a lane keeps to its slot.
 
-`turbo-run config offer [--json]` prints the screen that asks for the yes, in the project's language: what Claude does by itself, then what needs the yes (GitHub, the server, the settings file), the question and its options with what each applies. Where something keeps turbo from sending to GitHub it says what, and the yes leaves GitHub off. It writes nothing.
+`turbo-run config offer [--json]` prints the screen that asks for the yes, in the project's language: what Claude does by itself, then what needs the yes (GitHub, the server, the settings file), the question and its options with what each applies. In a project with settings of its own it names every change the yes makes, and first of all that the phases may deploy by themselves today (`decide`), which the yes switches off. Where something keeps turbo from sending to GitHub it says what, and the yes leaves GitHub off. It writes nothing.
 
 #### You lead turbo: `orchestrator`, `standard`, `careful`
 

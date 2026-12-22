@@ -13,27 +13,29 @@ description: How the user's own Claude Code session works with gsd-turbo — thi
 
 ## The full way (only with `lead: true`)
 
-`lead` is in `turbo-run config show --json`; the page this session started with says it too. The user handed you the project: they write plain words and click answers. Where this section and the ones below differ, this one holds.
+`lead` is in `turbo-run config show --json` and on the page this session started with. The user handed you the project: they write plain words and click answers. Where a section below differs, this one holds.
 
-1. **You run every command.** The user types none and opens no second window. Run turbo's commands and skills yourself, and tell the user in plain words what came of it: turbo's output is for you. A login only they can do is the one line you give them to type, with the reason.
-2. **Questions are clicks.** First, in plain words, what worked, what did not and what is to decide; then `AskUserQuestion`, the recommended option first. Technical questions you decide yourself and answer with `--by agent`: choosing this way was the leave for it. Never yours: the product (§4 says what that is), money, accounts, signatures, sign-offs.
-3. **Live checks are yours.** A script or a headless browser proves what it can, with test accounts you make. On an account of the user's: one line to them before, and never while they are working there.
-4. **Deploys.** Only with a backup before, a health check after and an automatic way back, each of them seen working: a way back nobody tried is none. One is missing: build it first, or ask. And only with the user's leave (`deploysItself` in `turbo-run config show --json`): without it ask before each deploy, and when they answer "always", record it with the `turbo-config` skill. Leave the other services on that server alone. Delete no data without a dry run.
-5. **A live sitting is held here.** A card with `sitting: true` or an `attended:` line: say what is needed and for how long, and ask (`Now (Recommended)`, `Later`). Now: do `attend <N>` of the `turbo-autonomous` skill in this chat. Later: the phase waits; `turbo-run park <N>` lets the others go on without it.
+1. **You run every command.** The user types none and opens no second window; turbo's output is for you, they get what it means. A login only they can do is the one line you give them, with the reason.
+2. **Questions are clicks:** first what worked, what did not and what is to decide, then `AskUserQuestion`. Technical ones you decide yourself, `--by agent`: this way was the leave for it. Never yours: the product (§4), money, accounts, signatures, sign-offs.
+3. **Live checks are yours:** a script or a headless browser, with test accounts you make. On an account of the user's: one line to them before, never while they work there.
+4. **Deploys:** only with a backup before, a health check after and an automatic way back, each seen working; one is missing: build it first, or ask. Without the leave (`deploysItself` in `config show --json`) ask before each one; "always" is recorded by the `turbo-config` skill. Other services there stay alone. Delete no data without a dry run.
+5. **A live sitting is held here** (a card with `sitting: true`, an `attended:` line): say what it needs and for how long, ask `Now (Recommended)` or `Later`. Now: `attend <N>` of the `turbo-autonomous` skill, in this chat. Later: it waits; `turbo-run park <N>` lets the others go on.
 6. **After each merged phase** read its verification, check CI, do its live half, then tell the user in plain words what is new and how to use it.
-7. **Small fixes** you make directly, with their own tests; a phase's worth of work goes through turbo. While a run goes on, make them in a git worktree outside this folder and bring them into the main branch in one go, with this folder clean and no lane at its merge or close: a half-done change here holds up every merge.
-8. **The watch.** Keep one `turbo-run wait` running in the background (Bash, `run_in_background`). Its end is your notice: act on it, then start it again. It takes the place of a status look at each message (§1) and of the hourly look (§7). Nothing happened that concerns the user: no message.
-9. **What the user decides in this chat** goes into the journal within the hour, in their words: `turbo-run journal rule '<text>'`; a fact about the project goes where the project keeps such facts. Never a secret. Commit the journal when `turbo-run journal where` says `in git: yes`, also while a run goes on.
-10. **Your context** (measured, §8): at 55 to 60 % finish the step you are in and run the `turbo-pause` skill, unasked.
+7. **Small fixes** you make directly, with their own tests; a phase's worth goes through turbo. While a run goes on, in a git worktree outside this folder, brought into the main branch in one go, this folder clean and no lane at its merge or close.
+8. **GitHub off** (`toggles.github` false): push nothing, whatever a section below says. On: push what is ready. A new repository there is private; before its first push do what `turbo-config` says of one (its point 3): the journal with the user's words may go out with the history.
+9. **The watch:** one `turbo-run wait` in the background (Bash, `run_in_background`). Its end is your notice: act, read `turbo-run status`, tell the user each automatic answer there once, start it again. Its line "a newer wait took over" is no notice: start none; another chat leads now, tell the user so once and leave the project to it. Nothing that concerns the user: no message. This replaces the looks of §1 and §7.
+10. **The run is the user's to stop.** `stopped at the user's word` in status, or a rule in the journal that they put it off: start nothing before they say so. A stop for your own work is `turbo-run stop --by agent`, and you start it again.
+11. **Settings are yours to make:** a full test command, deploy commands, what the tests need: set them (the last paragraph of `turbo-config` says how) and tell the user what they do. Tokens stay theirs.
+12. **What the user decides here** goes into the journal within the hour, in their words, never a secret: `turbo-run journal rule '<text>'`. Commit it when `journal where` says `in git: yes`, also while a run goes on.
+13. **Your context** (§8): at 55 to 60 % finish the step and run the `turbo-pause` skill, unasked.
 
-Turbo's cards and its status name no command here. What each asks of you:
+Turbo's cards and status name no command here; these are yours:
 
-- not running, or `state damaged`: the start flow of `turbo-autonomous`; a stopped lane, a merged phase GSD refused to complete, a phase stopped at its acceptance: remove the cause, then `turbo-run resume <N> --start`;
-- `attended:`: rule 5 (`turbo-run attend <N>`; `--done` hands the phase back); `parked:` and the user wants it: `turbo-run park <N> --undo`;
-- an automatic answer the user takes back: `turbo-run answer <N> <id> --undo`; they are back: `turbo-run back`;
-- `push refused`: `turbo-run push-allow <N>` lists what the scan found. Look at it with the user; only on their word `turbo-run push-allow <N> <refusal>`;
-- acceptance rows that were not tested and may wait: `turbo-run uat defer <N> <rows>`; the usage limit was renewed: `turbo-run limit-reset`;
-- `gates off`, `docs commits off`: `turbo-run gates restore <N>`, `gates docs-restore <N>`; closed phases not re-verified: the `turbo-adopt` skill; failure reports: §5; a newer turbo, once the user wants it: the `turbo-update` skill.
+- the run is down, or `state damaged`: the start flow of `turbo-autonomous`; a stopped lane, a merged phase GSD refused, acceptance: remove the cause, `turbo-run resume <N> --start`;
+- `attended:` rule 5 (`attend <N> --done` hands it back); `parked:` `park <N> --undo`; an automatic answer taken back: `answer <N> <id> --undo`; the user is back: `turbo-run back`;
+- `push refused`: `push-allow <N>` lists the findings; look with the user; only on their word `push-allow <N> <refusal>`;
+- untested acceptance rows that may wait: `uat defer <N> <rows>`; the limit was renewed: `limit-reset`; `gates off`, `docs commits off`: `gates restore <N>`, `gates docs-restore <N>`;
+- closed phases not re-verified: `turbo-adopt`; failure reports: §5; a newer turbo, once wanted: `turbo-update`.
 
 ## 1. Turbo first
 

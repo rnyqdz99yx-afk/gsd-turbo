@@ -30,6 +30,7 @@ The installer copies files into your Claude Code config directory (`~/.claude`, 
 - `agents/turbo-uat.md`: the `turbo-uat` agent, which `/turbo-phase` starts for automated UAT.
 - `skills/turbo-view/`: the `turbo-view` mod, the live view in your Claude Code sessions (see [Live view](#live-view)); left out only when `claude --version` names a Claude Code older than 2.1.290 (the installer then prints `turbo-view mod not installed: …`).
 - `skills/turbo-controller/`: how your own Claude Code session works with turbo, as its controller (see [Your session is the controller](../README.md#your-session-is-the-controller-turbo-is-the-worker)).
+- `skills/turbo-config/`: the `/turbo-config` skill, where you choose how turbo works in a project (see [Ways of working](#ways-of-working-turbo-config)). The installer itself asks nothing; it prints one line that names the skill.
 - `skills/turbo-update/`: the `/turbo-update` skill (below); the other `skills/turbo-*/` are `/turbo-adopt`, `/turbo-prep`, `/turbo-plan-milestone` and `/turbo-new-milestone`.
 
 It never writes `gsd-*` paths. `node install.mjs --dry-run` shows only how many files would be installed and where, without writing anything.
@@ -101,7 +102,7 @@ Inside a GSD project (a directory with `.planning/`), open Claude Code and run:
 /turbo-autonomous
 ```
 
-If a run is already going, the skill shows its status and changes nothing. Otherwise it checks compatibility (`turbo-run doctor`), creates `.planning/turbo/config.json` on the first run (`turbo-run init`), commits only the setup files (`.planning/turbo/config.json`, `.planning/turbo/.gitignore`, `.planning/config.json`) and asks you what to do with any other uncommitted changes, so that the working tree is clean, and starts the supervisor. You can then close the session: the supervisor and the background sessions keep running. (Checked on Windows: the supervisor outlives the Claude Code process that started it.)
+If a run is already going, the skill shows its status and changes nothing. Otherwise it checks compatibility (`turbo-run doctor`), creates `.planning/turbo/config.json` on the first run (`turbo-run init`) and then asks you how turbo should work in this project ([Ways of working](#ways-of-working-turbo-config); since v0.12.0), commits only the setup files (`.planning/turbo/config.json`, `.planning/turbo/.gitignore`, `.planning/config.json`) and asks you what to do with any other uncommitted changes, so that the working tree is clean, and starts the supervisor. You can then close the session: the supervisor and the background sessions keep running. (Checked on Windows: the supervisor outlives the Claude Code process that started it.)
 
 ```text
 /turbo-autonomous status          # supervisor state, current phase, session id, lane mode, range, owner requests
@@ -136,7 +137,7 @@ To watch a phase live, run `claude attach <session id>` (the id is in the status
 The same commands work without the skill, in a bash-compatible shell (Git Bash on Windows):
 
 ```sh
-node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs" doctor   # also: doctor --full-test, init, start [--from <N>] [--to <N>], start --only <N>, start --all, status [--watch], view [--json], stop, limit-reset, resume <phase> [--start], autostart on|off|status, context [<phase>] [--json], adopt scan|plan|reverify|apply, cost <phase> [--compare <phase>] [--json], build <phase> [--resume] [--json]
+node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs" doctor   # also: doctor --full-test, init, start [--from <N>] [--to <N>], start --only <N>, start --all, status [--watch], view [--json], stop, limit-reset, resume <phase> [--start], autostart on|off|status, config show|ways|apply <way>, context [<phase>] [--json], adopt scan|plan|reverify|apply, cost <phase> [--compare <phase>] [--json], build <phase> [--resume] [--json]
 ```
 
 Below, `turbo-run` stands for this `node …/turbo-run.mjs` call; the installer does not put it on your PATH. Its other subcommands, such as `phase-step`, `staleness`, `gates`, `jobs`, `uat`, `lane-status`, `integrate`, `state-sync`, `context` and `test-changed`, are the deterministic steps the supervisor and the sessions call. You need them only for recovery: `turbo-run gates restore <N>` ([GSD settings turbo writes](#gsd-settings-turbo-writes)), `turbo-run lane-status <N> done` ([Full and safe mode](#full-and-safe-mode)) and `turbo-run state-sync <N>` ([Context and the resume position](#context-and-the-resume-position)). Any `turbo-run` command whose output goes to a reader that stops early (`| head`, `grep -m`, a pager you quit) ends quietly with exit code 0 (since 0.11.7; before, it printed an `EPIPE` stack).
@@ -233,7 +234,7 @@ GSD 1.22 marks a requirement Complete at the phase close by the status word its 
 
 ### The resume page (`turbo-run brief`)
 
-`turbo-run brief` prints one page for the session that picks the work up again: the milestone's closed and open phases, what `status` shows, the questions that wait for an answer, the owner request files (each once; when the page has no phase list, as at a session start, those of the three latest phases by name and the rest as a count; since 0.11.16, before which the status lines named them a second time), the newest standing notes of each open phase (`--all-notes` for all of them), the requirement rows kept open at a phase close, the last lines of the supervisor log, and what to do next. It is built at each call from the records turbo and GSD keep, so nobody maintains it and it cannot go stale; `--json` prints the same data. It changes nothing but its own record of GSD's phase list (`.planning/turbo/run/brief-phases.json`), kept while `ROADMAP.md` and the files of the phase directories stay the same, because reading that list from GSD can take seconds in a large project.
+`turbo-run brief` prints one page for the session that picks the work up again: the milestone's closed and open phases, what `status` shows, the questions that wait for an answer, the owner request files (each once; when the page has no phase list, as at a session start, those of the three latest phases by name and the rest as a count; since 0.11.16, before which the status lines named them a second time), the newest standing notes of each open phase (`--all-notes` for all of them), the requirement rows kept open at a phase close, the last lines of the supervisor log, and what to do next. While the project's config names no [way of working](#ways-of-working-turbo-config), one line at the top names `/turbo-config` (since v0.12.0). It is built at each call from the records turbo and GSD keep, so nobody maintains it and it cannot go stale; `--json` prints the same data. It changes nothing but its own record of GSD's phase list (`.planning/turbo/run/brief-phases.json`), kept while `ROADMAP.md` and the files of the phase directories stay the same, because reading that list from GSD can take seconds in a large project.
 
 **At every session start.** The [turbo-view mod](#live-view) adds the page to the context of each new Claude Code session in a project turbo runs in (at startup, resume, `/clear` and a compaction), so the session starts knowing where the run stands. That is about a thousand tokens per start; the page is cut at 8 KB. It comes from `turbo-run brief --session-start`, which never waits for GSD (a changed roadmap gives the page without the phase list, and says so) and prints nothing in turbo's own sessions (lanes, prep, markup and build roles), where turbo is not set up or has never run, and on any failure; a session start never fails or waits more than 15 s for it. To turn it off for a project, set `"brief": { "session_start": false }` in `.planning/turbo/config.json`. It needs the mod, so a Claude Code older than the mod's minimum, or one an organization manages (where this event skips installed plugins), does not show it.
 
@@ -637,10 +638,11 @@ node <gsd-turbo checkout>/bin/turbo-run.mjs cost 33 --project <path to the proje
 
 ## Config
 
-`.planning/turbo/config.json`, created by `turbo-run init`. Every key is optional; missing keys take the default. A config file that cannot be parsed stops turbo instead of falling back to defaults.
+`.planning/turbo/config.json`, created by `turbo-run init`. Every key is optional; missing keys take the default. A config file that cannot be parsed stops turbo instead of falling back to defaults. The keys that decide how turbo works with you can be set together: see [Ways of working](#ways-of-working-turbo-config).
 
 | Key | Default | Meaning |
 |---|---|---|
+| `way`, `way_toggles` | none | The way of working chosen with `/turbo-config` and its toggles: a record of the choice. The run reads the keys the way set, never these two; the brief names `/turbo-config` while `way` is absent. |
 | `lang` | `"en"` | Language of notifications, of the UAT owner request and of the live view: `en` or `ru` (`init --lang`). |
 | `max_lanes` | `3` | Phases (and prep and annotate jobs) that run at once, each in its own slot (`lanes.mode: "slots"`). |
 | `max_prep` | `null` | Prep and annotate jobs at once; `null` is `max_lanes`, `0` none. Ready phases always get the slots first. |
@@ -705,6 +707,46 @@ node <gsd-turbo checkout>/bin/turbo-run.mjs cost 33 --project <path to the proje
 | `build.timeout_min` | `120` | Minutes before a headless session is stopped (5–720); the build path (v0.6). |
 | `build.adopt_plans` | `false` | Let the build path take a phase whose plans GSD's planner wrote; the build path (v0.6). |
 | `build.flake_rerun` | `true` | Before the first fixer of a red, run the test files of its failing tests once more, alone, and count the red green when they pass there (since 0.11.12 a red test pytest named only when the full run again is green as well); also confirm each red test of the phase base by a run of its file alone (v0.11.7); since 0.11.7 the same for a red full run before its fixer and a red retest after the review or security fixes. |
+
+### Ways of working (`/turbo-config`)
+
+Since v0.12.0. `/turbo-config` shows how turbo is set up in this project, offers three ways of working, shows every change with what it means, and writes it after one confirmation. The first `/turbo-autonomous`, `/turbo-plan-milestone` or `/turbo-adopt` of a project asks the same right after the set-up. A project that already has a config is never asked and never changed: its [resume page](#the-resume-page-turbo-run-brief) names `/turbo-config` in one line until a way is chosen. A way is nothing but values for existing keys; the defaults did not change.
+
+| | `orchestrator` | `standard` | `careful` |
+|---|---|---|---|
+| In short | your session leads, turbo asks less, GitHub checks each finished phase | turbo's defaults, what `init` writes | one phase at a time, every question turbo asks waits for you |
+| `autonomy` | `max` | `standard` | `standard` |
+| `owner.auto_answer_minutes` | `10` | `60` | `0` (never) |
+| `max_lanes` | `3` (a higher number stays) | `3` | `1` |
+| toggle `github` | on | off | off |
+| toggle `build` | on | on | off |
+| toggle `prep` | on | off | off |
+| toggle `telegram` | off | off | off |
+
+`careful` does not make a phase ask more than it does otherwise: a phase's discussion still takes the recommended options and records them. What changes is that no question card is answered for you.
+
+A way sets the toggles' first positions; you may flip each:
+
+- `github`: on is `push.mode: "after-phase"` with `push.ci: "github"`, off is `push.mode: "off"`. No way sets `after-wave`, which costs a CI run per wave.
+- `build`: `build.enabled`.
+- `prep`: `prep.lookahead` `3` (on) or `1` (off).
+- `telegram`: changes no key. It checks what Telegram still needs and says how to set it up ([Telegram](#telegram-optional)); turbo never writes a token.
+
+The commands behind the skill:
+
+- `turbo-run config show [--json]`: the settings by topic in plain words, the way they match (`custom` when none; a flipped toggle is named) and the way that was chosen.
+- `turbo-run config ways [--json]`: the ways, their toggles and their changes against the defaults.
+- `turbo-run config apply <way> [--with <toggle>]... [--without <toggle>]... (--dry-run | --yes) [--json]`: the changes, what they need and what is good to know; `--yes` writes them. With neither flag it prints the same, writes nothing and exits with 1. An unknown way or toggle exits with 2, a config that cannot be read with 1. `--yes` refuses (exit 3) while this project's supervisor or a build runs, because the supervisor reads its settings when it starts: stop it, apply, start it again. A lane never applies.
+
+Only the listed keys and the record of the choice (`way`, `way_toggles`) are written; every other key keeps its value, and a default your file does not name stays unnamed. When `max_prep` is higher than the new `max_lanes`, which the next start would refuse, it goes back to `null`, and the list says so.
+
+What the preview warns about:
+
+- **`autonomy: "max"`** drops ROADMAP dependencies that turbo's analysis finds to be only wording, without asking ([Prep and lane markup](#prep-and-lane-markup)). Deploying is no longer kept for you: a background session may deploy by the project's own procedure. With all four `deploy.*` commands set it is also a standing yes to deploys ([Owner questions](#owner-questions)). No way ever fills `deploy.*`.
+- **`github`** needs git 2.31 or newer, the remote `push.remote`, `gh` logged in for that remote's host, and a workflow in `.github/workflows` that runs on a push. Each is checked and shown as `ok` or `missing` with what to do; a missing one does not stop `--yes`. With lane slots (the default) turbo merges the finished phase into the main branch and pushes that branch, so a red run shows on the main branch until the phase has fixed it; with `lanes.mode: "checkout"` it pushes the branch you are on. On a private repository each run spends CI minutes of the account.
+- **The full test run** at the end of each phase stays on this machine in every way of working.
+
+A set-up of your own that matches no way can keep the line out of the resume page with `"way": "custom"` in the config.
 
 ### Services the tests need
 

@@ -76,6 +76,7 @@ cd /путь/к/вашему-gsd-проекту && claude
 | `/turbo-autonomous attend N` | довести фазу N здесь, вместе с вами (для планов, где нужно устройство, вход в аккаунт…) |
 | `/turbo-autonomous stop` | остановить супервизор и его сессии |
 | `/turbo-adopt` | перевести на turbo майлстоун, который уже идёт на обычном GSD: где он стоит, какие закрытые фазы turbo пропускает, все вопросы сразу, один коммит; затем `/turbo-autonomous` ([подробно](docs/reference.md#adopting-a-running-milestone)) |
+| `/turbo-config` | выбрать, как turbo работает в этом проекте (кто решает, сколько фаз сразу, push и CI): три способа работы, каждое изменение видно до записи; при первом запуске turbo спросит об этом сам ([подробно](docs/reference.md#ways-of-working-turbo-config)) |
 | `/turbo-update` | установить самую новую версию turbo: показывает обе версии и что изменилось; никогда не заменяет turbo, пока он работает ([подробно](docs/reference.md#update-turbo-update)) |
 | `/turbo-controller` | как ваша сессия Claude Code работает с turbo (ниже); сессия загружает его, когда работает с turbo |
 

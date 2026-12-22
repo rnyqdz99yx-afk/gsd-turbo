@@ -76,6 +76,7 @@ That's it. The run shows up on the right of any Claude Code session in the proje
 | `/turbo-autonomous attend N` | run the rest of phase N here with you (for plans that need a device, a login…) |
 | `/turbo-autonomous stop` | stop the supervisor and its sessions |
 | `/turbo-adopt` | move a milestone already running on plain GSD onto turbo: where it stands, the closed phases turbo skips, all questions at once, one commit; then `/turbo-autonomous` ([details](docs/reference.md#adopting-a-running-milestone)) |
+| `/turbo-config` | choose how turbo works in this project (who decides, phases at once, push and CI): three ways of working, every change shown before it is written; the first run asks it too ([details](docs/reference.md#ways-of-working-turbo-config)) |
 | `/turbo-update` | install the newest turbo: shows both versions and what changed, never replaces turbo while it runs ([details](docs/reference.md#update-turbo-update)) |
 | `/turbo-controller` | how your Claude Code session works with turbo (below); your session loads it when it works with turbo |
 

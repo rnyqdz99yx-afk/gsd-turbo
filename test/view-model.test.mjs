@@ -1646,3 +1646,27 @@ test('v0.10.0: the session start asks turbo-run for the brief and hands the page
   assert.equal(withBrief(r, '   '), r);
   assert.equal(withBrief(r, null), r);
 });
+
+test('a newer turbo is one quiet line at the foot of the pane, whole in a narrow pane too: nothing above it moves', () => {
+  const said = {
+    en: 'turbo 0.10.0 is out (installed: 0.9.0): /turbo-update installs it',
+    ru: 'вышел turbo 0.10.0 (у вас 0.9.0): обновить — /turbo-update',
+  };
+  for (const [lang, update] of Object.entries(said)) {
+    // a question waits; the build path's block is the part whose form follows the width
+    for (const v of [view({ ui: { lang, refreshSeconds: 3 } }), view({ ui: { lang, refreshSeconds: 3 }, supervisor: null, commits: [] })]) {
+      for (const columns of [null, 30]) {
+        const tree = render({ ...v, update }, { columns });
+        assert.deepEqual(paneLines(tree), [...lines(v, { columns }), '', update], `${lang}, ${columns} columns`);
+        assert.deepEqual(textNode(tree, update).props, { ...TONES.dim, wrap: 'wrap' }, 'dim, and wrapped, so a narrow pane never cuts the command off');
+      }
+    }
+    // the band, the toasts and the pane's own opening are for the run alone
+    const v = calm({ ui: { lang, refreshSeconds: 3 } });
+    assert.equal(bandLine({ ...v, update }), bandLine(v));
+    assert.deepEqual(toastsFor(v, { ...v, update }), []);
+    assert.equal(shouldAutoOpen({ ...v, supervisor: STOPPED_SUP, lanes: [], update }), false);
+  }
+  // none known (null), or a turbo-run older than the pane (no such key)
+  assert.deepEqual(lines(view({ update: null })), lines(view()));
+});

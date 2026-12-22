@@ -1117,7 +1117,9 @@ function readView(root) {
   const config = runtimeConfig(loadConfig(root));
   const { sup, damaged } = readSupervisor(root);
   // a file that cannot be read now (not damaged content) draws no red state: the next read decides
-  return buildView({ root, sup, damaged: damaged?.unreadable ? null : damaged, running: supAlive(sup, config.poll_seconds), config });
+  const view = buildView({ root, sup, damaged: damaged?.unreadable ? null : damaged, running: supAlive(sup, config.poll_seconds), config });
+  // a newer turbo, as the last daily look left it (lib/update.mjs); a view makes no look of its own
+  return { ...view, update: updateNotice(config.lang) };
 }
 
 // The owner's resume, and attend N --done (spec §8): clears the phase's lane record and its attend mark (the owner

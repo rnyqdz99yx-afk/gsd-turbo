@@ -68,6 +68,13 @@ const SINCE_STAGE5 = {
   ], [
     'Add `--auto-ok` only when every option can be undone later, none touches money, accounts or logins, a deploy or production, deleting data, a signature, passwords or a live check, and the question is not a product decision (step **discuss** says what one is):',
     'Add `--auto-ok` only when every option can be undone later and none touches money, accounts or logins, a deploy or production, deleting data, a signature, passwords or a live check:',
+  ], [
+    // the class of a question follows what its answer would do (the word list of the automatic answers is a net only)
+    ' Judge what the answer would do, not the words you use: an option that removes data that cannot be made again, puts something on a server, spends or commits to spending money, or accepts terms never gets `--auto-ok`; when unsure, leave it out.',
+    '',
+  ], [
+    ' The class follows what the answer would do, not the words used: removing data that cannot be made again, putting something on a server, spending or committing to spend money, or accepting terms is never a plain `decision`; when unsure, `consent`.',
+    '',
   ], [WINDOW_LINE, '']],
   'turbo-prep': [[WINDOW_LINE, ''], [
     // v0.11.20 (journal 2026-12-14 13:10Z): a stop for the owner ends owner-needed with its questions kept, never failed

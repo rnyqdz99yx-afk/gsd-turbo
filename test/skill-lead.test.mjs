@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { CONFIG_USAGE } from '../lib/cli-config.mjs';
 import { leadOffer } from '../lib/lead-offer.mjs';
 
-// v0.12.3, the way full in the skills: what the leading session is told, and that no skill sends the user of a led
+// v0.13.0, the way full in the skills: what the leading session is told, and that no skill sends the user of a led
 // project to type a command.
 const read = (name) => fs.readFileSync(`skills/${name}/SKILL.md`, 'utf8').replace(/\r\n/g, '\n');
 const section = (s, from, to) => {

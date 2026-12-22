@@ -1737,7 +1737,7 @@ test('attend N in slots mode stops only lane N, keeps the supervisor and the oth
   assert.match(r.stderr, /phase 6 has no lane in this run \(lanes: 4, 5, prep-6\)/);
 });
 
-test('attend N where Claude leads the project: the leading session takes the slot\'s sitting from the project folder: no window to open, whether it has leave for the folder, and the mark names it (v0.12.3)', async (t) => {
+test('attend N where Claude leads the project: the leading session takes the slot\'s sitting from the project folder: no window to open, whether it has leave for the folder, and the mark names it (v0.13.0)', async (t) => {
   const { p, slot, env } = slotsProject(t);
   const dir = path.join(slot(1), '.planning', 'phases', '04-four');
   fs.mkdirSync(dir, { recursive: true });

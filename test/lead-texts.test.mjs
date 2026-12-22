@@ -25,7 +25,7 @@ import { updateNotice } from '../lib/update.mjs';
 import { LEAD_TEXT, TEXT, buildView, formatView, openQuestions } from '../lib/view.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
-// v0.12.3: where Claude leads the project (config lead) whatever a person reads names no turbo command and no window to
+// v0.13.0: where Claude leads the project (config lead) whatever a person reads names no turbo command and no window to
 // open. Every table of such words is walked whole, so a text added to one later is held to it too; and what is built from
 // them is read as it comes out. What only the leading session reads (a card's details, the start page, the skills) may
 // name the commands it runs.

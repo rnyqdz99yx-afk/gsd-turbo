@@ -1403,7 +1403,7 @@ function briefAtStart(root) {
     ran = fs.readdirSync(runDir(root)).length > 0;
   } catch { /* no run directory: turbo never ran here */ }
   const config = loadConfig(root);
-  // v0.12.3: a led project gets it from its first session on: that session leads it
+  // v0.13.0: a led project gets it from its first session on: that session leads it
   if (!ran && !leads(config)) return false;
   return config.brief?.session_start !== false;
 }
@@ -1639,7 +1639,7 @@ async function main() {
       if (args.includes('--session-start')) {
         try {
           if (!briefAtStart(root)) {
-            // v0.12.3: a session opened in the folder of a led project's slots: one line, where to open it instead
+            // v0.13.0: a session opened in the folder of a led project's slots: one line, where to open it instead
             const dir = root ?? process.cwd();
             const control = process.env.TURBO_LANE || process.env.TURBO_BUILD_LANE || fs.existsSync(path.join(dir, '.planning')) ? null : slotsFolderOf(dir);
             if (control) out(slotsFolderLine(control));

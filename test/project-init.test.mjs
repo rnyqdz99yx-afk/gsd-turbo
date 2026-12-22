@@ -33,7 +33,7 @@ test('initChanges on a fresh project lists the turbo config, the test command an
   assert.equal(fs.existsSync(path.join(root, '.planning', 'config.json')), false);
 });
 
-// v0.12.3: a new project works the way full from its set-up; one that has its config is never changed by a set-up run again
+// v0.13.0: a new project works the way full from its set-up; one that has its config is never changed by a set-up run again
 const WAY_LINE = 'way of working: full, without GitHub: Claude leads the project; it sends nothing to GitHub and puts nothing on a server by itself until the user says yes';
 test('initProject gives a new project the way full, nothing leaving the machine; an existing config keeps every byte', () => {
   const { root, core } = project();

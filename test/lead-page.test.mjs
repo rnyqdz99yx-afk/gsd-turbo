@@ -11,7 +11,7 @@ import { slotRecordFile } from '../lib/paths.mjs';
 import { controlProject, gitIn } from './helpers/slots.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
-// v0.12.3: the page a session starts with where Claude leads the project: its orders, the measured state, the journal.
+// v0.13.0: the page a session starts with where Claude leads the project: its orders, the measured state, the journal.
 const BIN = path.resolve('bin/turbo-run.mjs');
 const start = (cwd, env = {}, args = []) => {
   const r = spawnSync(process.execPath, [BIN, 'brief', '--session-start', ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home'), ...env } });

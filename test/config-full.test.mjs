@@ -11,7 +11,7 @@ import { setupSlots, slotsDir } from '../lib/slots.mjs';
 import { ISOLATED, fakeSlot, gitIn, mainProject, slotFixture } from './helpers/slots.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
-// v0.12.3, the way full: what `config apply full` shows before the yes and writes after it. The project's own Claude Code
+// v0.13.0, the way full: what `config apply full` shows before the yes and writes after it. The project's own Claude Code
 // settings file is somebody's: merged, never replaced; refused when it cannot be read; the way back is always said.
 const REL = '.claude/settings.local.json';
 const gh = () => { throw Object.assign(new Error('no gh'), { unavailable: true }); };

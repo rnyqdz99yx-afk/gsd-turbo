@@ -93,7 +93,7 @@ async function startReads($) {
 async function sessionBrief($) {
   try {
     if (!root) await locate($);
-    // v0.12.3: also in the folder that holds a project's slots, where turbo-run says which folder to open instead
+    // v0.13.0: also in the folder that holds a project's slots, where turbo-run says which folder to open instead
     const at = root ?? (await slotsFolder($));
     if (!at) return '';
     await runner($, at);

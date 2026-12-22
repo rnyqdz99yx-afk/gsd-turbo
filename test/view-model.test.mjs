@@ -843,7 +843,7 @@ test('v0.10.0: every classic SessionStart hands the brief to the model in a turb
   }
 });
 
-test('v0.12.3: a led project\'s page reaches the model as strings of their own, the journal in one; in the folder of a project\'s slots turbo-run is asked too, elsewhere never', async () => {
+test('v0.13.0: a led project\'s page reaches the model as strings of their own, the journal in one; in the folder of a project\'s slots turbo-run is asked too, elsewhere never', async () => {
   const led = await session('brief-led', { brief: 'the orders\n\nthe state\n\f# The journal\n- NOW (x)\n' });
   await led.start();
   assert.deepEqual(await led.classic('startup'), { additionalContext: ['the orders\n\nthe state', '# The journal\n- NOW (x)'] });

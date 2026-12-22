@@ -550,7 +550,7 @@ test('an attended phase\'s progress is its sitting\'s, read from the owner\'s se
   }
 });
 
-test('v0.12.3: a slot\'s sitting that the leading session conducts from the project folder shows as its own, its helpers too, and names no command', () => {
+test('v0.13.0: a slot\'s sitting that the leading session conducts from the project folder shows as its own, its helpers too, and names no command', () => {
   const { root, home, dir, env } = laneProject();
   const slot = tmpDir('slot');
   const lane = { key: '32', job: 'phase', phase: '32', slot: 1, slotPath: slot, sessionId: SESSION.slice(0, 8), launchedAt: at('09:48'), mode: 'full', restarts: 0 };

@@ -390,7 +390,7 @@ export const TEXT = {
   },
 };
 
-// v0.12.3: the words where Claude leads the project (ui.lead: the config key lead), laid over the ones above: no command to
+// v0.13.0: the words where Claude leads the project (ui.lead: the config key lead), laid over the ones above: no command to
 // type, no window to open. LEAD_WORDS is lib/view.mjs's; LEAD_OWN the mod's own.
 const LEAD_WORDS = {
   en: {

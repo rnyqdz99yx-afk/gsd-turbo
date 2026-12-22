@@ -13,6 +13,8 @@ test('createGh runs gh by name with an argument array, no shell and no prompt; i
   const denied = createGh('/proj', { exec: () => { throw Object.assign(new Error(`Command failed: gh run view 7 ${GH}`), { status: 1, stderr: `HTTP 401: Bad credentials (token ${GH})\n` }); } });
   assert.throws(() => denied(['run', 'view', '7']), (e) => e.message === 'gh run view failed: HTTP 401: Bad credentials (token [secret])');
   const hung = createGh('/proj', { exec: () => { throw Object.assign(new Error('x'), { code: 'ETIMEDOUT' }); } });
+  const soon = createGh('/proj', { timeout: 15000, exec: (cmd, args, opts) => { assert.equal(opts.timeout, 15000); throw Object.assign(new Error('x'), { code: 'ETIMEDOUT' }); } });
+  assert.throws(() => soon(['auth', 'status']), /timed out after 15 s/);
   assert.throws(() => hung(['run', 'list']), (e) => e.message === 'gh run list failed: timed out after 60 s');
 });
 

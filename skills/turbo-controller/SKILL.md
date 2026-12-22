@@ -45,7 +45,7 @@ The run's questions are in `turbo-run questions --open --json`; `/turbo-autonomo
 - A product decision is always the user's: anything that changes what the people who use the product see, receive or can do (what is shown or hidden, what a message says, a feature limited or left out, for privacy or safety too, what an item or a setting means, which features ship). Never take one yourself, never answer turbo's card about one on your own judgment, even when the user said to decide routine questions; ask, with your recommendation. When a phase's CONTEXT.md holds such a decision that turbo's discussion took by default (no `(owner's answer)` on its bullet), bring it to the user before the phase builds on it.
 - Before any question, a short block in plain words: what worked, what did not, what is to decide. The user must be able to answer without scrolling back.
 - Use `AskUserQuestion`: up to 4 questions per call, 2 to 4 options each, the recommended one first and marked `(Recommended)`, a one-line consequence per option.
-- The user is leaving (night, away): ask everything the remaining work can need in one batch now (`/turbo-autonomous away`): the question cards and the owner questions already known for the phases ahead (`owner questions ahead:` lines of `turbo-run away`, `turbo-run status` and `brief`: a prep stopped for the owner, «Owner checkpoints» of a CONTEXT.md without the owner's answer). While a question waits, go on with everything that does not depend on it. Safe questions left open for an hour are taken by turbo itself and can be undone; never money, accounts, signatures, a production deploy, data deletion, a physical action or a product decision.
+- The user is leaving (night, away): ask everything the remaining work can need in one batch now (`/turbo-autonomous away`): the question cards and the owner questions already known for the phases ahead (`owner questions ahead:` lines of `turbo-run away`, `turbo-run status` and `brief`: a prep stopped for the owner, «Owner checkpoints» of a CONTEXT.md without the owner's answer). While a question waits, go on with everything that does not depend on it. Safe questions left open for the time set in this project (`turbo-run config show`; it may be off) are taken by turbo itself and can be undone; never money, accounts, signatures, a production deploy, data deletion, a physical action or a product decision.
 
 ## 5. turbo's own failures
 
@@ -67,6 +67,8 @@ How turbo is set up in this project (who decides, phases at once, push and CI) i
 - **CI.** One run per ready branch or finished phase: gather the fixes, then push once, never once per fix commit. A green run of the same commit is not repeated.
 - **While the user is away.** Look about once an hour: `turbo-run status`, the open questions, and what is new in the repository (issues, security alerts, a red run). Use this session's own scheduler when it has one; without one, say that nobody looks until the user writes. Deal with what is yours and gather the rest for the user's return; no message when nothing happened.
 - **The handover.** Before your context runs out (§8), write down while you can still check it: what runs, what is owed and by whom, what the user decided in their own words, and the first step of the next session.
+
+None of this changes §1: while the supervisor runs, commit nothing in this checkout.
 
 ## 8. Your own context
 

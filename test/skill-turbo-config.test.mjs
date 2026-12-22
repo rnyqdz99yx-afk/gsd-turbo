@@ -19,7 +19,10 @@ test('turbo-config: frontmatter; it looks, asks the way, previews, confirms once
   const s = read('turbo-config');
   assert.match(s, /^---\nname: turbo-config\ndescription: .+\nargument-hint: "\[first-run\]"\nallowed-tools: \[Bash, Read, AskUserQuestion\]\n---\n/);
   assert.ok(s.includes('`turbo-run` means `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs"`; always run that full form'));
-  inOrder(s, ['1. **Look.**', 'config show --json', 'config ways --json', '2. **The way.**', '`(Recommended)`', '3. **The preview.**', '--dry-run`', '4. **Confirm.**', 'multi-select', '5. **Apply.**', '`--yes`', 'Exit 3', '6. **Commit**', '7. **Report, briefly:**']);
+  inOrder(s, ['1. **Look.**', 'config show --json', 'config ways --json', '2. **The way.**', '`(Recommended)`', '3. **The preview.**', '--dry-run --json`', '4. **Confirm.**', '`stops: true`', '`Apply without GitHub for now`', '5. **The switches**', 'which of these should be ON?', '6. **Apply.**', '`--yes`', '`nothing to change`', 'Exit 3', '7. **Commit**', '8. **Report, briefly:**', '**Stop and start again.**', '`plan only`', 'Never run a second `stop` without asking', 'never with a bare `turbo-run start`', '`/turbo-plan-milestone`']);
+  // turbo running is said before any question; the first run can put the choice off, elsewhere keeping is recorded
+  inOrder(s, ['`busy` is not null', '2. **The way.**', '`Decide later`', '`Keep it as it is`', 'turbo-run config keep --yes']);
+  assert.ok(s.includes('"Other" (the user\'s own words) is never a choice'));
   for (const n of ["Reply in the user's language", 'Never edit `.planning/turbo/config.json` by hand', 'Never stop it on your own', 'docs/reference.md#config', '`test.full`', '`lanes.env`', 'never write one']) assert.ok(s.includes(n), n);
 });
 
@@ -35,7 +38,7 @@ test('the first run asks for the way of working right after init, before the cle
 test("turbo-controller: the orchestrator's habits that are no settings: tests, CI, the hourly look, the handover", () => {
   const s = read('turbo-controller');
   const part = s.slice(s.indexOf('## 7. Habits that are not settings'), s.indexOf('## 8. Your own context'));
-  for (const n of ['/turbo-config', '**Tests.**', '**CI.**', 'never once per fix commit', '**While the user is away.**', 'once an hour', '**The handover.**']) assert.ok(part.includes(n), n);
+  for (const n of ['/turbo-config', '**Tests.**', '**CI.**', 'never once per fix commit', '**While the user is away.**', 'once an hour', '**The handover.**', 'while the supervisor runs, commit nothing in this checkout']) assert.ok(part.includes(n), n);
 });
 
 test('install ships skills/turbo-config and its libraries; uninstall removes them', () => {

@@ -66,6 +66,12 @@ test('config show: a project just set up is standard and not chosen; an own set-
     assert.match(out, /\nchosen: not yet/);
     assert.doesNotMatch(out, /\[object|something-odd/);
   }
+  // init says the same: npm test is no full run of a project without a package.json
+  const tests = (q) => JSON.parse(q.run(['show', '--json']).out).topics.find((t) => t.id === 'tests').text;
+  assert.match(tests(p), /^no full test command is known here \(no package\.json\)/);
+  fs.writeFileSync(path.join(p.root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+  assert.match(tests(p), /^the full test command is npm test;/);
+  assert.match(tests(project({ test: { full: ['npm test', { dir: 'gone', command: 'pytest' }] } })), /^the full test command is \["npm test"/);
   const none = project(null);
   assert.match(none.run(['show']).out, /^no \.planning\/turbo\/config\.json yet/);
   assert.ok(!fs.existsSync(none.file), 'show writes nothing');
@@ -125,7 +131,7 @@ test('config apply --yes writes exactly the listed keys and the choice; every ot
   assert.match(r.out, /\nwritten: .*config\.json\n/);
   assert.match(r.out, /\nTelegram messages: switched on, but TURBO_TELEGRAM_TOKEN and TURBO_TELEGRAM_CHAT are not set/);
   const expected = { ...own, push: { ...own.push, mode: 'after-phase' }, owner: { auto_answer_minutes: 10 }, way: 'orchestrator', way_toggles: { github: true, build: true, prep: false, decide: false } };
-  assert.equal(p.text(), `${JSON.stringify(expected, null, 2)}\n`, 'the same keys in the same order');
+  assert.equal(p.text(), `\uFEFF${JSON.stringify(expected, null, 2).replace(/\n/g, '\r\n')}`, 'the same keys in the same order, in the form the file had');
   const after = p.text();
   const again = p.run(['apply', 'orchestrator', '--without', 'prep', '--yes']);
   assert.equal(again.code, 0);
@@ -133,6 +139,38 @@ test('config apply --yes writes exactly the listed keys and the choice; every ot
   assert.doesNotMatch(again.out, /uncommitted/);
   assert.equal(p.text(), after);
   assert.match(p.run(['show']).out, /^way of working: orchestrator, with prep off\nchosen: orchestrator\n/);
+});
+
+test('the file keeps its form: indentation, line ends and the last one; one without any gets turbo\'s own', () => {
+  const own = { max_lanes: 2, push: { remote: 'fork' } };
+  const written = { ...own, way: 'custom' };
+  for (const [name, form] of [
+    ['tabs', (o) => `${JSON.stringify(o, null, '\t')}\n`],
+    ['four spaces and CRLF', (o) => `${JSON.stringify(o, null, 4)}\n`.replace(/\n/g, '\r\n')],
+    ['no last line end', (o) => JSON.stringify(o, null, 2)],
+  ]) {
+    const p = project(form(own));
+    assert.equal(inProcess(p.root, ['keep', '--yes'], { git: fakeGit() }).code, 0);
+    assert.equal(p.text(), form(written), name);
+  }
+  const line = project(own);
+  assert.equal(inProcess(line.root, ['keep', '--yes'], { git: fakeGit() }).code, 0);
+  assert.equal(line.text(), `${JSON.stringify(written, null, 2)}\n`);
+});
+
+test('a config that is a link stays one: the file it names is written', (t) => {
+  const p = project();
+  const real = path.join(tmpDir('dotfiles'), 'turbo.json');
+  fs.renameSync(p.file, real);
+  try {
+    fs.symlinkSync(real, p.file, 'file');
+  } catch (e) {
+    return t.skip(`this machine makes no file link (${e.code})`);
+  }
+  assert.equal(inProcess(p.root, ['apply', 'careful', '--yes'], { git: fakeGit() }).code, 0);
+  assert.ok(fs.lstatSync(p.file).isSymbolicLink());
+  assert.equal(JSON.parse(fs.readFileSync(real, 'utf8')).way, 'careful');
+  assert.deepEqual(fs.readdirSync(path.dirname(real)), ['turbo.json'], 'no temp file left there');
 });
 
 test('config keep records the choice alone, with the same refusals as apply', () => {
@@ -199,7 +237,7 @@ test('config apply refuses while the supervisor or a build of the project runs (
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'build-run-p5.json'), JSON.stringify({ pid: process.pid, token: 'x', startedAt: now, beat: now }));
   };
-  for (const [start, re] of [[sup, /refused: the supervisor of this project is running; .*stop it at a pause .* then start it again; nothing was written/], [build, /refused: the build of phase 5 is running/]]) {
+  for (const [start, re] of [[sup, /refused: the supervisor of this project is running; .*stop it at a pause .*a phase being built finishes its running parts first.* then start it again the way it was started .*\/turbo-plan-milestone.*; nothing was written/], [build, /refused: the build of phase 5 is running/]]) {
     const p = project();
     start(p);
     const before = p.text();
@@ -215,6 +253,14 @@ test('config apply refuses while the supervisor or a build of the project runs (
     assert.match(p.run(['show']).out, /\nnow: the (?:supervisor|build) .* is running\n$/);
     assert.equal(p.text(), before);
   }
+  // the settings and the choice are already so: nothing to write, so nothing to stop turbo for
+  const same = project();
+  assert.equal(same.run(['apply', 'careful', '--yes']).code, 0);
+  sup(same);
+  const r = same.run(['apply', 'careful', '--yes']);
+  assert.deepEqual([r.code, r.err], [0, '']);
+  assert.match(r.out, /nothing to change/);
+  assert.doesNotMatch(same.run(['apply', 'careful', '--dry-run']).out, /refuses/);
   // a record left by a supervisor that is gone: a dead pid, or a live one (reused) with an old heartbeat
   for (const record of [{ pid: DEAD_PID, updatedAt: now }, { pid: process.pid, updatedAt: new Date(Date.now() - 3 * 3600 * 1000).toISOString() }]) {
     const stale = project();
@@ -423,8 +469,14 @@ test('a real repository through turbo\'s own git: a branch the remote lacks, the
   git('commit', '-q', '-a', '-m', 'careful');
   git('checkout', '-q', '--detach');
   assert.match(dry(), /missing +branch: this project folder is on no branch/);
-  const ignored = inProcess(root, ['apply', 'standard', '--yes', '--json'], { git: fakeGit({ tracked: 'ignored' }) });
-  assert.equal(JSON.parse(ignored.out).git.state, 'ignored');
+});
+
+test('what is owed to git after a write: a phase in its own copy of the repository never sees an ignored config; git that does not say is told as that', () => {
+  const duty = (tracked, content) => JSON.parse(inProcess(project(content).root, ['apply', 'careful', '--yes', '--json'], { git: fakeGit({ tracked }) }).out).git;
+  assert.deepEqual([true, false, 'ignored', SILENT].map((x) => duty(x).state), ['tracked', 'untracked', 'ignored', 'unknown']);
+  assert.match(duty('ignored').text, /nothing to commit; but phases work in their own copies of the repository.* will not see these settings: let git keep the file .* and commit it$/);
+  assert.match(duty('ignored', { lanes: { mode: 'checkout' } }).text, /nothing to commit$/);
+  assert.match(duty(SILENT).text, /git did not say whether .* is in the repository; if it is, commit it/);
 });
 
 test('the preview asks no askpass program and opens no password window: a remote that wants a login could not be told; the push still asks one', async (t) => {
@@ -469,6 +521,33 @@ test('a setting changed while the checks run is kept: the write is computed from
   assert.equal(r.code, 0, r.err);
   assert.deepEqual([p.json().test, p.json().owner, p.json().way], [{ full: 'make test' }, { auto_answer_minutes: 10 }, 'orchestrator']);
   assert.match(r.out, /auto_answer_minutes: 5 → 10/, 'the list shows what was really changed');
+});
+
+test('turbo that starts while the checks run is seen before the write; a config gone meanwhile is not made again', () => {
+  const during = (then, deps) => {
+    const git = fakeGit();
+    return { ...deps, git: (args) => { if (args[0] === 'ls-remote') then(); return git(args); } };
+  };
+  const p = project();
+  const before = p.text();
+  let started = false;
+  const r = inProcess(p.root, ['apply', 'orchestrator', '--yes'], during(() => { started = true; }, { busy: () => (started ? 'the supervisor of this project is running' : null) }));
+  assert.equal(r.code, 3, r.out);
+  assert.match(r.err, /^refused: the supervisor of this project is running;/);
+  assert.equal(p.text(), before);
+  const gone = inProcess(p.root, ['apply', 'orchestrator', '--yes'], during(() => fs.renameSync(p.file, `${p.file}.aside`)));
+  assert.deepEqual([gone.code, gone.err], [1, 'no .planning/turbo/config.json yet: run turbo-run init first; nothing was written']);
+  assert.ok(!fs.existsSync(p.file));
+});
+
+test('the write is atomic: when the new file cannot take the old one\'s place, the old one is whole and no other is left', (t) => {
+  const p = project();
+  const before = p.text();
+  t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); });
+  const r = inProcess(p.root, ['apply', 'careful', '--yes'], { git: fakeGit() });
+  assert.deepEqual([r.code, r.err], [1, '.planning/turbo/config.json cannot be written (ENOSPC); nothing was changed']);
+  assert.equal(p.text(), before);
+  assert.deepEqual(fs.readdirSync(path.dirname(p.file)).sort(), ['.gitignore', 'config.json']);
 });
 
 test('a write that fails is one plain line, exit 1, and the file stays as it was', () => {

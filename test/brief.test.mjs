@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { NO_WAY_LINE, briefText, capPage, nextSteps, spans } from '../lib/brief.mjs';
 import { buildProject } from './helpers/build-fake.mjs';
 import { setManager } from './helpers/fake-gsd.mjs';
+import { fakeSlot } from './helpers/slots.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { appendInbox } from '../lib/inbox.mjs';
 import { writeLaneStatus } from '../lib/run-status.mjs';
@@ -282,7 +283,8 @@ test('v0.12.0: the brief names /turbo-config in one line while the config has no
   const p = buildProject();
   const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
   const env = { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home') };
-  const run = (...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env });
+  const runIn = (cwd, ...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd, encoding: 'utf8', windowsHide: true, env });
+  const run = (...args) => runIn(p.root, ...args);
   const named = (r) => {
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /# turbo brief: /);
@@ -297,6 +299,11 @@ test('v0.12.0: the brief names /turbo-config in one line while the config has no
     assert.deepEqual(named(run()), [], k);
     env[k] = '';
   }
+  // a lane's slot, the environment saying nothing: its config is a copy of the project's
+  const { slot } = fakeSlot();
+  fs.mkdirSync(path.join(slot, '.planning', 'turbo'));
+  fs.writeFileSync(path.join(slot, '.planning', 'turbo', 'config.json'), before);
+  assert.deepEqual(named(runIn(slot)), []);
   // the session start's page is built from the same brief; it needs a run directory that is not empty
   fs.mkdirSync(path.join(p.root, '.planning', 'turbo', 'run'), { recursive: true });
   fs.writeFileSync(path.join(p.root, '.planning', 'turbo', 'run', 'x.json'), '{}');

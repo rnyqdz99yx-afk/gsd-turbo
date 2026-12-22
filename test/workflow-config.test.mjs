@@ -28,6 +28,7 @@ test('the ways against the defaults: full, orchestrator, standard (the same as t
   // what tells the three apart is said of each
   assert.match(WAYS.orchestrator.text, /Up to 3 phases .* at the same time and the next 3 are prepared ahead, which uses your Claude limits faster/);
   assert.match(WAYS.standard.text, /Up to 3 phases .* at the same time, and the next phase is prepared ahead/);
+  assert.ok(!WAY_NAMES.some((w) => /new project starts with/.test(WAYS[w].text)), 'that is the way full now');
   assert.match(WAYS.careful.text, /one phase at a time.*a phase can stand still until you come back/);
 });
 

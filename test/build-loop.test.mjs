@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { buildRig, claudeHome, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { adoptRound, conditionFiles, distinctTests, endedByShutdown, neededPaths, openBuild, resetTime, runBuild, runStep, setStep } from '../lib/build.mjs';
+import { adoptRound, conditionFiles, distinctTests, endedByShutdown, neededPaths, planWithFiles, openBuild, resetTime, runBuild, runStep, setStep } from '../lib/build.mjs';
 import { askOwner, markDelivered, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
@@ -762,6 +762,31 @@ test('a builder blocked for a file no unmerged slice lists: the slice takes it a
   assert.ok(!builds[0].stdin.includes('src/shared.js') && builds[1].stdin.includes('src/shared.js'));
   assert.deepEqual(readQuestions(r.root, '5'), []);
   assert.equal(read(r, 'src/shared.js'), 'module.exports = 2;\n');
+});
+
+test('the same with the plan\'s files in a block list (live run 2026-12-23): it grows in its own style', async (t) => {
+  const inline = plan('05-01', 'a');
+  const block = inline.replace(/^files_modified: \[(.*)\]$/m, (_, l) => `files_modified:\n${l.split(', ').map((f) => `  - ${f}`).join('\n')}`);
+  assert.notEqual(block, inline);
+  const plans = { '05-01': block, '05-02': plan('05-02', 'b') };
+  const shared = { ...files('a'), 'src/shared.js': 'module.exports = 2;\n' };
+  const r = await loopRig(t, { plans, slices: { '05-01': { files: shared, blocked: 'src/shared.js' }, '05-02': { files: files('b') } } });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const s = r.ctx.state.slices['05-01'];
+  assert.deepEqual([s.state, s.widened], ['merged', ['src/shared.js']]);
+  assert.match(read(r, `${REL}/05-01-PLAN.md`), /^files_modified:\r?\n  - src\/a\.js\r?\n  - test\/a\.test\.js\r?\n  - src\/shared\.js\r?\nfiles_deleted/m);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+});
+
+test('planWithFiles: inline, block, CRLF, a comment, an empty list, no list', () => {
+  const rest = 'files_deleted: []\n---\nfiles_modified:\n  - in/the/body.js\n';
+  assert.equal(planWithFiles(`---\nfiles_modified: [a.js]\n${rest}`, ['b.js', 'c.js']), `---\nfiles_modified: [a.js, b.js, c.js]\n${rest}`);
+  assert.equal(planWithFiles(`---\nfiles_modified: []\n${rest}`, ['b.js']), `---\nfiles_modified: [b.js]\n${rest}`);
+  assert.equal(planWithFiles(`---\nfiles_modified:\n- a.js\n- "b.js"\n${rest}`, ['c.js']), `---\nfiles_modified:\n- a.js\n- "b.js"\n- c.js\n${rest}`);
+  assert.equal(planWithFiles('---\r\nfiles_modified: # two\r\n    - a.js\r\n    - b.js\r\nwave: 1\r\n---\r\n', ['c.js', 'd.js']),
+    '---\r\nfiles_modified: # two\r\n    - a.js\r\n    - b.js\r\n    - c.js\r\n    - d.js\r\nwave: 1\r\n---\r\n');
+  assert.equal(planWithFiles('---\nwave: 1\n---\n', ['c.js']), null);
+  assert.equal(planWithFiles('---\nfiles_modified: $&.js\n---\n', ['c.js']), null, 'a plain word is no list');
 });
 
 test('a builder blocked for a file another unmerged slice lists, or GSD\'s own: the plan stays; one retry, then the owner', async (t) => {

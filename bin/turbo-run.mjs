@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { claudeHome, findProjectRoot, gsdCoreDir, runDir, logsDir, locksDir, dirKey, isSlot, stateRoot } from '../lib/paths.mjs';
+import { claudeHome, findProjectRoot, gsdCoreDir, ownCoreWaits, runDir, logsDir, locksDir, dirKey, isSlot, stateRoot } from '../lib/paths.mjs';
 import { agreed, settleYes } from '../lib/agreed.mjs';
 import { cwdInside, laneSessionIds, ownSessionId } from '../lib/transcripts.mjs';
 import { DEFAULTS, loadConfig, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, pushSettings, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight, leadSetting, mergeTestSettings, testLists } from '../lib/config.mjs';
@@ -763,8 +763,9 @@ function askedHere(root) {
 }
 // v0.13.3: the commands that run something of the project or start a session in it (lib/cli-flags.mjs NEEDS_YES, and
 // the ones named here): none before that yes. The set-up of a project turbo has never been in is the yes itself: init and
-// adopt wait only where the project came with settings. What only looks or keeps a record goes on, and so does
-// test-changed: GSD runs it where somebody works with plain GSD, in place of the project's own test command. start and the daemon ask by themselves, once the config was read (askedHere), a
+// adopt wait only where the project came with settings or with a copy of GSD. What only looks or keeps a record goes on (a
+// look runs no GSD of the project: lib/paths.mjs), and so does test-changed: GSD runs it where somebody works with plain GSD,
+// in place of the project's own test command. start and the daemon ask by themselves, once the config was read (askedHere), a
 // start at logon into the supervisor log.
 function yesNeeded(cmd, root, pos) {
   // in a lane the owner's commands refuse as a lane's, each by itself
@@ -1763,7 +1764,7 @@ async function main() {
       else if (args.includes('--cached-only')) phasesError = NOT_READ_AT_START;
       else {
         try {
-          if (!core) throw new Error('gsd-core not found (run turbo-run doctor)');
+          if (!core) throw new Error(ownCoreWaits(root) ? `the project brings its own copy of GSD, and ${NOBODY}, so turbo does not run it` : 'gsd-core not found (run turbo-run doctor)');
           ({ milestone, phases } = loadPhases(root, core));
           if (turboHere(root)) writePhasesCache(runDir(root), key, { milestone, phases });
         } catch (e) {

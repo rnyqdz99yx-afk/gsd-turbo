@@ -115,6 +115,29 @@ test('a merge that ran every test, red in a long one: the retest holds the long 
   assert.doesNotMatch(r.log(), /the retest is green|left out of the tests/);
 });
 
+// the red put off after that first merge is looked at by a targeted run that holds the long tests for it, and the red it finds has
+// that run's log: the retest after its fixer answers a run that held them as well
+test('a long test red since a merge that ran everything, put off and still red at the end: no retest without it calls it mended', async (t) => {
+  const r = await rig(t, {
+    plans: { '05-01': plan('05-01', ['src/shop.js']), '05-02': plan('05-02', ['src/shop.js', 'test/shop.test.js'], { reqs: ['DEMO-02'], deps: ['05-01'] }) },
+    // the second slice brings the short test up to the change of the first; nobody planned the red of the long ones
+    slices: (note) => ({ '05-01': { files: { 'src/shop.js': 'exports.price = "free";\n' } }, '05-02': { files: { 'src/shop.js': 'exports.price = "still free";\n', 'test/shop.test.js': spec('../src/shop.js', 'shop', note, 'string') } } }),
+  });
+  // what made the first run a full one is gone by the second merge
+  r.ctx.deps.checkpoint = (n) => n === 'merged:05-02' && r.greenAt(r.ctx.state.base);
+  const stop = setInterval(() => {
+    const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+    if (q) answerQuestion({ root: r.root, phase: '5', id: q.id, option: q.options.findIndex((o) => String(o.label ?? o).startsWith('Stop here')) + 1, by: 'pane', laneRunning: true });
+  }, 15);
+  t.after(() => clearInterval(stop));
+  assert.equal(await runStep(r.ctx, 'build'), 'stopped', r.log());
+  assert.match(r.log(), /the tests are still red \(e2e\/buy\.test\.js > buy; e2e\/tour\.test\.js > tour\)/);
+  assert.doesNotMatch(r.log(), /the retest is green/);
+  const dir = path.join(r.ctx.runDir, 'build-p5');
+  const last = fs.readdirSync(dir).filter((f) => f.startsWith('tests-retest-')).sort().at(-1);
+  assert.match(fs.readFileSync(path.join(dir, last), 'utf8'), /^\[turbo-test\] targeted: 3 related test file\(s\)/m, 'the retest after the last fixer');
+});
+
 test('a build that stops with tests left out says that they have not run yet, and keeps the account', async (t) => {
   const r = await rig(t, { plans: { '05-01': TWO['05-01'] }, slices: () => ({ '05-01': { files: shop(2) } }) });
   r.greenAt(r.ctx.state.base);

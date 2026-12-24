@@ -8,7 +8,7 @@ import { tmpDir } from './helpers/tmp.mjs';
 import { adoptRound, openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
 import { readQuestions } from '../lib/questions.mjs';
 import { writeOwnerStop } from '../lib/autostart.mjs';
-import { loadBuildState } from '../lib/build-queue.mjs';
+import { loadBuildState, runBaseTests } from '../lib/build-queue.mjs';
 import { runDir } from '../lib/paths.mjs';
 
 // The builder seats while merges are tested (#62, reported on 0.13.1: five seats, three slices finished at once; for their
@@ -286,6 +286,85 @@ test('#62: with two merges whose tests have no result yet a slice starts from th
   assert.equal(await runStep(r.ctx, 'build'), 'done');
   assert.deepEqual([allGreen(r), capped(started), installed], [true, false, true], r.lines.join('\n'));
   assert.equal(s['05-03'].base, base);
+});
+
+test('#62: an error nothing expected in a start beside the tests ends the build once the tests are over, and the log has both, the error and what the tests came to', LIMIT, async (t) => {
+  // red: the tests after 05-01 come out so; broken: they cannot even run
+  const run = async ({ red = false, broken = false }) => {
+    const none = mark('none');
+    const r = await rig(t, {
+      plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') },
+      slices: { '05-01': { files: slowTest('a', none, { cap: 2000, ...(red ? { value: 1, expect: 2 } : {}) }) }, '05-02': { files: sliceFiles('b') } },
+    });
+    secondSeatAt(r, '05-01', () => {
+      if (!broken) return;
+      r.ctx.runDir = path.join(tmpDir('file'), 'no-folder');
+      put(r.ctx.runDir);
+    });
+    const { save } = r.ctx;
+    r.ctx.save = () => {
+      if (r.ctx.state.slices['05-02'].state === 'dispatched') throw new Error('EPERM: the state cannot be written');
+      save();
+    };
+    await assert.rejects(runStep(r.ctx, 'build'), /EPERM: the state cannot be written/);
+    assert.equal(r.ctx.state.slices['05-01'].tests, null, 'the next run tests that merge again');
+    return { over: capped(none), said: r.lines.map((l) => l.replace(/^\S+ phase 5 build: /, '')).filter((l) => /beside the tests|the tests after/.test(l)) };
+  };
+  const start = 'warn: a slice could not be started beside the tests after 05-01 (EPERM: the state cannot be written): the build ends with that error once they are over';
+  const again = 'that merge is tested again when the build goes on';
+  assert.deepEqual(await run({ red: true }), { over: true, said: [start, `the tests after 05-01 ended red (test/a.test.js > a); ${again}`] });
+  assert.deepEqual(await run({}), { over: true, said: [start, `the tests after 05-01 ended green; ${again}`] });
+  const { over, said } = await run({ broken: true });
+  assert.deepEqual([over, said[0], said.length], [false, start, 2]);
+  assert.match(said[1], /^the tests after 05-01 ended with an error \(.+\); that merge is tested again when the build goes on$/);
+});
+
+// A builder's own npm ci empties the packages (through the link of its worktree) while the phase base's tests run for the first red
+// merge: that run is no base, and the install waits for the builder. The merge counts green, so no other test run comes to look
+// at the packages again.
+test('packages that were gone during the base run of a merge that counts green hold no start for good, whatever becomes of the builder at work', LIMIT, async (t) => {
+  const green = mark('counts-green');
+  const r = await rig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b'), '05-03': plan('05-03', 'c', { deps: ['05-01'] }) },
+    config: { build: { max_builders: 2 } },
+    before: (x) => x.write('test/old.test.js', "require('node:test')('old red', () => { throw new Error('always'); });\n"),
+    // 05-02 ends with an error once 05-01 counts green: nothing is at work then, and nothing waits for its tests
+    slices: { '05-01': { files: sliceFiles('a') }, '05-02': { files: sliceFiles('b'), waitFor: green, waitCapMs: 90000, fail: 1 }, '05-03': { files: sliceFiles('c') } },
+  });
+  fs.writeFileSync(path.join(r.root, '.git', 'turbo-deps.json'), '{"v":1,"entries":{}}');
+  let gone = false;
+  let installs = 0;
+  let bases = 0;
+  Object.assign(r.ctx.deps, {
+    depsPlan: () => [{ dir: '', sha256: 'one', ...(gone ? { action: 'install', gone } : { action: 'unchanged' }) }],
+    ensureDeps: () => {
+      installs += 1;
+      gone = false;
+      return [{ dir: '', action: 'installed' }];
+    },
+    baseTests: (...a) => {
+      bases += 1;
+      if (bases > 1) return runBaseTests(...a);
+      gone = true;
+      const log = path.join(tmpDir('base'), 'base.log');
+      fs.writeFileSync(log, "✖ old red (1ms)\n  Error: Cannot find module 'express'\n");
+      return { green: false, code: 1, log, tests: ['old red'], whole: null, signs: {}, line: 'old red', timedOut: null };
+    },
+  });
+  every(t, () => r.lines.some((l) => /the merge counts green/.test(l)) && (put(green), true));
+  // (held for good, the build only waits: with no session and no test run for a while, the next wait ends it)
+  const { sleep } = r.ctx.deps;
+  let idle = 0;
+  r.ctx.deps.sleep = (ms) => {
+    const busy = r.sessions.some((x) => !x.end) || Object.values(r.ctx.state.slices).some((x) => x.state === 'merged' && !x.tests);
+    idle = busy ? 0 : idle + 1;
+    if (idle > 250) throw new Error('nothing is at work and nothing starts');
+    return sleep(ms);
+  };
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([allGreen(r), bases, installs, capped(green)], [true, 2, 1, false], r.lines.join('\n'));
+  assert.deepEqual(['05-01', '05-02', '05-03'].map((id) => times(r, id)), [1, 2, 1]);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
 });
 
 test('#62: a start beside the tests that fails is no failed try of the slice: it starts the usual way after them', LIMIT, async (t) => {

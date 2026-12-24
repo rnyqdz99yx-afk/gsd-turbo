@@ -517,6 +517,143 @@ test('expected_red: still red once its closing slice is merged is a red as any o
   assert.doesNotMatch(logOf(other), /lists it as expected/);
 });
 
+// The independent read of 0.13.1: what a listed red meets beside it, and once its closing slice is merged. guard(<name>):
+// src/<name>.js against data/<name>.txt, which a later slice renews.
+const guard = (name) => ({ [`test/${name}.test.js`]: GUARD.replace("test('guard'", `test('guard ${name}'`).replace('../src/a.js', `../src/${name}.js`).replace('data/report.txt', `data/${name}.txt`) });
+const report = (name, value) => ({ [`data/${name}.txt`]: `${value}\n` });
+const listing = (id, name, { until, ...o } = {}) => compactPlan({ id, files: [`src/${name}.js`], ...(until ? { extra: [`expected_red: [${until.map((x) => `"${x}"`).join(', ')}]`] } : {}), ...o });
+const guarded = (...names) => (x) => {
+  for (const n of names) for (const [f, text] of Object.entries({ ...src(n, 1), ...guard(n), ...report(n, 1) })) x.write(f, text);
+  x.commit('feat: the code, its reports and their guards');
+};
+const fixersOf = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
+const settled = (r) => [r.ctx.state.red, r.ctx.state.pendingRed ?? null];
+
+test('expected_red beside another red of the same merge: the listed one is put off at once, the other goes to the run alone and the fixer', async (t) => {
+  const plans = { '05-01': listing('05-01', 'a', { until: ['05-02: test/a.test.js'], files: ['src/a.js', 'src/c.js'] }), '05-02': compactPlan({ id: '05-02', files: ['data/a.txt'], deps: ['05-01'] }) };
+  const before = (x) => {
+    for (const [f, text] of Object.entries(files('c'))) x.write(f, text);
+    guarded('a')(x);
+  };
+  const real = await loopRig(t, {
+    plans,
+    before,
+    slices: { '05-01': { files: { ...src('a', 2), ...src('c', 2) } }, '05-02': { files: report('a', 2) } },
+    script: { fixes: [{ files: src('c', 1), message: 'fix(05): c', result: 'fixed' }] },
+  });
+  const asked = stopOnCard(t, real);
+  assert.equal(await runStep(real.ctx, 'build'), 'done', real.lines.join('\n'));
+  assert.deepEqual([asked, fixerActs(real)], [[], 1]);
+  assert.ok(fixersOf(real)[0].stdin.includes('The merge of slice 05-01 turned these tests red: "test/c.test.js > c".'), fixersOf(real)[0].stdin);
+  assert.deepEqual(settled(real), [null, null]);
+  // the other red passes alone: no fixer for the listed one either
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const flake = await loopRig(t, {
+    plans: { ...plans, '05-01': listing('05-01', 'a', { until: ['05-02: test/a.test.js'], files: ['src/a.js', 'test/c.test.js'] }) },
+    before,
+    slices: { '05-01': { files: { ...src('a', 2), 'test/c.test.js': flakySpec(flag).replace('../src/a.js', '../src/c.js') } }, '05-02': { files: report('a', 2) } },
+  });
+  const cards = stopOnCard(t, flake);
+  assert.equal(await runStep(flake.ctx, 'build'), 'done', flake.lines.join('\n'));
+  assert.deepEqual([cards, fixerActs(flake), settled(flake)], [[], 0, [null, null]]);
+});
+
+test('expected_red of two slices, each with its own closing slice: the second red joins the first, no fixer and no card', async (t) => {
+  const r = await loopRig(t, {
+    plans: {
+      '05-01': listing('05-01', 'a', { until: ['05-03: test/a.test.js'] }),
+      '05-02': listing('05-02', 'b', { until: ['05-04: test/b.test.js'], deps: ['05-01'] }),
+      '05-03': compactPlan({ id: '05-03', files: ['data/a.txt'], deps: ['05-02'] }),
+      '05-04': compactPlan({ id: '05-04', files: ['data/b.txt'], deps: ['05-03'] }),
+    },
+    before: guarded('a', 'b'),
+    slices: { '05-01': { files: src('a', 2) }, '05-02': { files: src('b', 2) }, '05-03': { files: report('a', 2) }, '05-04': { files: report('b', 2) } },
+  });
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([asked, fixerActs(r), settled(r)], [[], 0, [null, null]]);
+});
+
+test('expected_red: a merge whose own plan lists a put-off test may change how it fails; one that does not list it gets a fixer', async (t) => {
+  // 05-02 makes the code read the report itself, and refuse the old one
+  const refuse = "const fs = require('node:fs');\nmodule.exports = () => {\n  const n = Number(fs.readFileSync('data/a.txt', 'utf8'));\n  if (n < 2) throw new RangeError('the report is too old');\n  return n;\n};\n";
+  const rig = (own) => loopRig(t, {
+    plans: {
+      '05-01': listing('05-01', 'a', { until: ['05-03: test/a.test.js'] }),
+      '05-02': listing('05-02', 'a', { until: own ? ['05-03: test/a.test.js'] : null, deps: ['05-01'] }),
+      '05-03': compactPlan({ id: '05-03', files: ['data/a.txt'], deps: ['05-02'] }),
+    },
+    before: guarded('a'),
+    slices: { '05-01': { files: src('a', 2) }, '05-02': { files: { 'src/a.js': refuse } }, '05-03': { files: report('a', 2) } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+  });
+  for (const own of [true, false]) {
+    const r = await rig(own);
+    const asked = stopOnCard(t, r);
+    assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+    assert.deepEqual([asked, fixerActs(r), settled(r)], [[], own ? 0 : 1, [null, null]], own ? 'listed by both' : 'listed by the first alone');
+  }
+});
+
+test('expected_red: a red its closing slice did not close is a new red right then, before the next slice; one whose own test a slice ahead changes waits on', async (t) => {
+  const plans = {
+    '05-01': listing('05-01', 'a', { until: ['05-02: test/a.test.js'] }),
+    '05-02': compactPlan({ id: '05-02', files: ['data/a.txt'], deps: ['05-01'] }),
+    '05-03': plan('05-03', 'z', { deps: ['05-02'] }),
+  };
+  const r = await loopRig(t, {
+    plans,
+    before: guarded('a'),
+    slices: { '05-01': { files: src('a', 2) }, '05-02': { files: report('a', 3) }, '05-03': { files: files('z') } },
+    script: { fixes: [{ files: src('a', 3), message: 'fix(05): a', result: 'fixed' }] },
+  });
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([asked, fixerActs(r), settled(r)], [[], 1, [null, null]]);
+  const log = logOf(r);
+  assert.ok(log.indexOf('fixing the red tests') < log.indexOf('dispatch 05-03'), log);
+  assert.ok(log.indexOf('fixing the red tests') > log.indexOf('merged 05-02'), log);
+
+  // 05-03 changes the guard itself: it closes what 05-02 left, whatever the list says
+  const on = await loopRig(t, {
+    plans: { ...plans, '05-03': compactPlan({ id: '05-03', files: ['test/a.test.js'], deps: ['05-02'] }) },
+    before: guarded('a'),
+    slices: { '05-01': { files: src('a', 2) }, '05-02': { files: report('a', 3) }, '05-03': { files: { 'test/a.test.js': spec('a', 2) } } },
+  });
+  const cards = stopOnCard(t, on);
+  assert.equal(await runStep(on.ctx, 'build'), 'done', on.lines.join('\n'));
+  assert.deepEqual([cards, fixerActs(on), settled(on)], [[], 0, [null, null]]);
+});
+
+test('expected_red of an earlier merge, red for the first time after a later one: put off, unless a full run since passed it', async (t) => {
+  const rig = (first) => loopRig(t, {
+    plans: {
+      '05-01': compactPlan({ id: '05-01', files: ['src/y.js'], extra: ['expected_red: ["05-03: test/a.test.js"]'] }),
+      '05-02': listing('05-02', 'a', { deps: ['05-01'] }),
+      '05-03': compactPlan({ id: '05-03', files: ['data/a.txt'], deps: ['05-02'] }),
+    },
+    before: guarded('a'),
+    slices: { '05-01': { files: src('y', 1) }, '05-02': { files: src('a', 2) }, '05-03': { files: report('a', 2) } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+    ...first,
+  });
+  // the first merge's full run passed the guard: the second one broke it, and its fixer looks at it before it is put off
+  const passed = await rig({});
+  const a = stopOnCard(t, passed);
+  assert.equal(await runStep(passed.ctx, 'build'), 'done', passed.lines.join('\n'));
+  assert.deepEqual([a, fixerActs(passed), settled(passed)], [[], 1, [null, null]]);
+  // no run since the first merge says anything of it (the first merge's log is gone here): the plan is believed
+  const unseen = await rig({});
+  unseen.ctx.deps.checkpoint = (n) => {
+    if (n !== 'merged:05-02') return;
+    const dir = path.join(unseen.ctx.runDir, 'build-p5');
+    for (const f of fs.readdirSync(dir)) if (/^tests-.+\.log$/.test(f)) fs.writeFileSync(path.join(dir, f), '');
+  };
+  const b = stopOnCard(t, unseen);
+  assert.equal(await runStep(unseen.ctx, 'build'), 'done', unseen.lines.join('\n'));
+  assert.deepEqual([b, fixerActs(unseen), settled(unseen)], [[], 0, [null, null]]);
+});
+
 test('#48: a plan whose Decision (slicer) line names no slice ahead (a date is none) keeps the first red\'s fixer', async (t) => {
   const r = await declaredRig(t, '- Decision (slicer): a returns 2 — the owner ruling of 2026-05-02.');
   const asked = stopOnCard(t, r);

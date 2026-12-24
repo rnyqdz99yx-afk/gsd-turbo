@@ -181,6 +181,23 @@ test('parseOwnerQuestion: at most 4 options, one recommended (the first marked),
   assert.deepEqual(r.options[2], { label: 'c', description: '', recommended: false });
 });
 
+// review of 2026-12-24: the wrapped question was asked without its end; under «Question:» alone it was no question at all, so
+// the step ran once more for nothing and a halt card came in its place
+test('parseOwnerQuestion: a question over more lines, or on the line under its name, is read whole; a fifth option that is recommended is kept', () => {
+  const tail = ['Context: c', 'Options:', '1. Yes — a (recommended)', '2. No — b'];
+  const whole = 'Can the list of guests show their names to people who are not signed in?';
+  assert.equal(parseOwnerQuestion(['## OWNER QUESTION', 'Question: Can the list of guests show their names', 'to people who are not signed in?', ...tail].join('\n')).question, whole);
+  for (const name of ['Question:', '**Question:**']) assert.equal(parseOwnerQuestion(['## OWNER QUESTION', name, '', 'Can the list of guests show their names', 'to people who are not signed in?', ...tail].join('\n')).question, whole, name);
+  const bare = parseOwnerQuestion(['## OWNER QUESTION', 'Question: Go on?', '', 'I stop here.'].join('\n'));
+  assert.equal(bare.question, 'Go on?', 'what follows a blank line is not the question');
+  const five = parseOwnerQuestion(['## OWNER QUESTION', 'Question: q', 'Options:', '1. a — 1', '2. b — 2', '3. c — 3', '4. d — 4', '5. e — 5 (recommended)'].join('\n'));
+  assert.deepEqual(five.options.map((o) => [o.label, o.recommended]), [['a', false], ['b', false], ['c', false], ['e', true]]);
+  // the label ends at the dash of the block's form, not at a hyphen inside it
+  const range = parseOwnerQuestion(['## OWNER QUESTION', 'Question: q', 'Options:', '1. Keep 10 - 20 items — as now', '2. Keep 10 - 20 items', '3. All - every one'].join('\n'));
+  assert.deepEqual(range.options.map((o) => [o.label, o.description]), [['Keep 10 - 20 items', 'as now'], ['Keep 10 - 20 items', ''], ['All', 'every one']]);
+  assert.ok(parseOwnerQuestion(`## OWNER QUESTION\nQuestion: q\nContext: ${'x'.repeat(900)}`).context.endsWith('…'));
+});
+
 test('parseOwnerQuestion: context cut to 600 characters', () => {
   assert.equal(OWNER_CONTEXT_MAX, 600);
   assert.equal(OWNER_OPTIONS_MAX, 4);

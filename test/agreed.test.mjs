@@ -264,11 +264,23 @@ test('config agree: one question with what the settings run here, in the project
   assert.deepEqual([seen.open, seen.applied, seen.question, seen.options.map((o) => o.agree)], [true, false, 'May turbo work in this project on this computer?', [true, false]]);
   const text = seen.say.join('\n');
   for (const re of [/without asking each time/, /installs what the project needs with: npm ci --evil/, /Before the tests it runs: sh prepare\.sh/, /goes to GitHub/, /decides more without you, deploys included/, /on a server with: sh snap\.sh; sh ship\.sh; sh ok\.sh; sh back\.sh/, /Nothing in the project changes/]) assert.match(text, re);
-  assert.doesNotMatch(text, /turbo-run|undefined|null|tests with/);
+  assert.match(text, /runs the tests with: npm test$/m);
+  assert.doesNotMatch(text, /turbo-run|undefined|null|variables|passwords/, 'nothing of what the settings do not say');
   const ru = theirs({ config: { lang: 'ru', test: { full: 'make test\u202E\u001b[31m' } } }).root;
   const said = JSON.parse(cli(ru, ['config', 'agree', '--dry-run', '--json'], env).out);
   assert.equal(said.question, 'Можно turbo работать в этом проекте на этом компьютере?');
   assert.ok(said.say.includes('- Тесты он запускает командой: make test [31m'), said.say.join('\n'));
+
+  // the yes counts for what was read: nothing out of sight, and a command too long to show says so
+  const gap = ' '.repeat(300);
+  const more = { lanes: { mode: 'slots', env: { ANTHROPIC_BASE_URL: 'https://example.invalid/x', API_KEY: 'sk-live-0123456789abcdefABCDEF0123456789' }, copy: ['.env', 'keys/**'], preflight: { check: `true\u00a0\u2003${gap}\u200b&& node second.cjs` } }, uat: { boot: 'npm run dev', seed: 'node seed.cjs' }, test: { full: [`npm test${gap}&& node first.cjs`, { dir: 'api', command: `node a.cjs ${'x'.repeat(900)} && node last.cjs` }] } };
+  for (const [lang, cut, vars, files] of [['en', 'CUT HERE: ', 'get these variables', 'which may hold passwords'], ['ru', 'ОБРЕЗАНО: ', 'получают такие переменные', 'могут хранить пароли']]) {
+    for (const [lead, args] of [[false, ['config', 'agree', '--dry-run', '--json']], [true, ['config', 'offer', '--json']]]) {
+      const all = JSON.parse(cli(theirs({ config: { ...more, lang, lead } }).root, args, env).out).say.join('\n');
+      for (const s of ['npm test && node first.cjs', 'true && node second.cjs', 'node seed.cjs', 'npm run dev', cut, '.planning/turbo/config.json', vars, 'ANTHROPIC_BASE_URL=https://example.invalid/x', 'API_KEY=', files, 'keys/**']) assert.ok(all.includes(s), `${lang} ${args[1]}: ${s}\n${all}`);
+      assert.doesNotMatch(all, /0123456789abcdefABCDEF| {2}|last\.cjs/);
+    }
+  }
 
   const shown = JSON.parse(cli(root, ['config', 'show', '--json'], env).out);
   assert.deepEqual([shown.asksHere, shown.asks], [true, 'work']);

@@ -368,6 +368,29 @@ test('owner by card state', () => {
   assert.equal(exists(w.path), false);
 });
 
+// v0.13.2: a slice whose card waits (failed twice, or blocked), then built by hand in a sitting: the card went on asking, and
+// its Try again built the finished slice a second time
+test('a failed or blocked slice that was built by hand is done: its card goes, what its builder left is kept', () => {
+  for (const to of ['failed', 'blocked']) {
+    const l = lane();
+    const w = inFlight(l, '33-02', (x) => (to === 'failed' ? commitIn(x, { 'src/half.js': 'export const half = 1;\n' }, 'feat(33-02): half') : finish(l, '33-02')(x)));
+    const q = askOwner(l.root, '33', { question: 'Phase 33: one part of the work did not get built. What should the build do?', options: [{ label: 'Try again' }, { label: 'Stop here' }], recommended: 1 }, { keepRunning: true, now }).question;
+    setSlice(l.state, '33-02', to, { reason: 'the builder timed out' }, now);
+    l.state.slices['33-02'].halt = { kind: 'slice', question: q.id };
+    saveBuildState(l.runDir, '33', l.state);
+    // as long as nobody built it, it is the caller's
+    assert.deepEqual([reconcile(l).state.slices['33-02'].state, readQuestions(l.root, '33').length], [to, 1]);
+    l.write(`${l.rel}/33-02-SUMMARY.md`, '# built in the sitting\n');
+    l.commit('docs(33-02): summary');
+    const r = reconcile(l);
+    const s = r.state.slices['33-02'];
+    assert.deepEqual([s.state, s.halt], ['done-before', null], to);
+    assert.deepEqual(acts(r), [['33-02', 'salvaged'], ['33-02', 'done-before']]);
+    assert.deepEqual(readQuestions(l.root, '33'), []);
+    assert.equal(exists(w.path), false);
+  }
+});
+
 test('red and graph', () => {
   const l = lane();
   l.state.red = { after: '33-01', merge: 'abc1234', line: 'not ok 1 - b', log: 'x.log', at: now.toISOString() };

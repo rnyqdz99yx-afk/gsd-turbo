@@ -985,6 +985,9 @@ test('planWithFiles: inline, block, CRLF, a comment, an empty list, no list', ()
   assert.equal(planWithFiles(`---\nfiles_modified:\n- a.js\n- "b.js"\n${rest}`, ['c.js']), `---\nfiles_modified:\n- a.js\n- "b.js"\n- c.js\n${rest}`);
   assert.equal(planWithFiles('---\r\nfiles_modified: # two\r\n    - a.js\r\n    - b.js\r\nwave: 1\r\n---\r\n', ['c.js', 'd.js']),
     '---\r\nfiles_modified: # two\r\n    - a.js\r\n    - b.js\r\n    - c.js\r\n    - d.js\r\nwave: 1\r\n---\r\n');
+  // (the independent read of 0.13.1: a comment after an inline list, which the readers of the plan take)
+  assert.equal(planWithFiles(`---\nfiles_modified: [a.js] # one [so far]\n${rest}`, ['b.js']), `---\nfiles_modified: [a.js, b.js] # one [so far]\n${rest}`);
+  assert.equal(planWithFiles('---\r\nfiles_modified: [a.js]   # one\r\nwave: 1\r\n---\r\n', ['b.js']), '---\r\nfiles_modified: [a.js, b.js]   # one\r\nwave: 1\r\n---\r\n');
   assert.equal(planWithFiles('---\nwave: 1\n---\n', ['c.js']), null);
   assert.equal(planWithFiles('---\nfiles_modified: $&.js\n---\n', ['c.js']), null, 'a plain word is no list');
 });

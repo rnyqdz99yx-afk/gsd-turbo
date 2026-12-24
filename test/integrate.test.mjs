@@ -1076,3 +1076,12 @@ test('STATE-ARCHIVE.md, to which both sides appended, is no conflict: both block
     assert.equal(integrateMain(p.slot, '3', { git: p.git }).state, 'up-to-date');
   }
 });
+
+test('the branch a phase was started on is gone from the main folder: a refusal that names it, never git\'s error', () => {
+  const p = laneProject();
+  finishPhase(p);
+  p.inMain('branch', '-m', 'main', 'trunk');
+  assert.throws(() => integrateMain(p.slot, '3', { git: p.git }), (e) => e instanceof IntegrateRefused && /the branch main, on which this phase was started, is not in the main folder any more/.test(e.message));
+  p.inMain('branch', 'main');
+  assert.equal(integrateMain(p.slot, '3', { git: p.git }).state, 'shared');
+});

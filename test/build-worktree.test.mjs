@@ -118,6 +118,48 @@ test('what a halfway removal left is deleted as a plain folder, never through it
   assert.ok(createSliceWorktree(l.root, { phase: '33', id: '33-02', baseSha: l.base }).path);
 });
 
+// H1-2 (0.13.2): what a `git worktree add` that was ended in the middle leaves: git's own lock on the record, and no index
+// (git writes it at the end of its checkout). reason: the lock's words, in the language git speaks here
+function cutShort(l, wt, { reason = 'initializing', index = false } = {}) {
+  const dir = path.resolve(wt, gitIn(wt, 'rev-parse', '--git-dir'));
+  fs.writeFileSync(path.join(dir, 'locked'), `${reason}\n`);
+  if (!index) fs.rmSync(path.join(dir, 'index'), { force: true });
+  return dir;
+}
+
+test('a worktree whose making was ended in the middle goes, and the slice gets a new one; a lock of somebody else holds', () => {
+  const l = lane();
+  const make = () => createSliceWorktree(l.root, { phase: '33', id: '33-02', baseSha: l.base });
+  for (const left of [{}, { index: true }, { reason: 'initialisiere' }]) {
+    const w = make();
+    cutShort(l, w.path, left);
+    assert.deepEqual(removeSliceWorktree(l.root, { path: w.path, branch: w.branch }), { removed: true, leftover: null, why: null }, JSON.stringify(left));
+    assert.equal(l.git('worktree', 'list', '--porcelain').includes('33-02'), false);
+  }
+  // its folder is gone already (deleted by hand, or by a removal that stopped halfway): the record alone holds the path
+  const bare = make();
+  cutShort(l, bare.path);
+  fs.unlinkSync(path.join(bare.path, 'node_modules'));
+  fs.rmSync(bare.path, { recursive: true, force: true });
+  assert.equal(removeSliceWorktree(l.root, { path: bare.path, branch: bare.branch }).removed, true);
+  const w = make();
+  // a finished worktree somebody locked on purpose stays, as before
+  cutShort(l, w.path, { reason: 'mine', index: true });
+  assert.equal(removeSliceWorktree(l.root, { path: w.path, branch: w.branch }).leftover, w.path);
+  assert.ok(exists(path.join(w.path, 'package.json')));
+});
+
+test('the phase base run goes after one that was ended while git made its worktree', async () => {
+  const l = lane();
+  const wt = sliceWorktreePath(l.root, 'base-p33');
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
+  l.git('worktree', 'add', '-q', '--detach', wt, l.base);
+  cutShort(l, wt);
+  const r = await runBaseTests(l.root, tmpDir('run'), '33', { sha: l.base });
+  assert.equal(r.leftover, null);
+  assert.equal(exists(wt), false);
+});
+
 test('a removal Windows really refuses: a leftover, then removed once nothing holds it', { skip: process.platform !== 'win32' && 'Windows only: an open folder cannot be deleted' }, async () => {
   const l = lane();
   const w = createSliceWorktree(l.root, { phase: '33', id: '33-02', baseSha: l.base });

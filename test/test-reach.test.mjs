@@ -256,6 +256,37 @@ test('#61: two packages with the same alias: each file goes by the config neares
   assert.deepEqual(vitestOf(files, 'shop/src/table.ts'), ['shop/src/table.test.ts']);
 });
 
+// the read before the release: the config of another package settled the import, and the test of the package's own file was passed by
+test('two packages with the same alias, one of them set where turbo cannot read it: the other\'s config does not settle its imports', () => {
+  const at = (dir) => JSON.stringify({ compilerOptions: { paths: { '@/*': [`${dir}*`] } } });
+  const pages = {
+    'web/utils/api.ts': '', 'web/utils/api.test.ts': "import './api';", 'web/pages/home.test.ts': "import { x } from '@/utils/api';", 'web/pages/any.test.ts': 'const m = await import(`@/utils/${name}.ts`);', 'web/utils/words.ts': '', 'web/utils/words.test.ts': "import './words';",
+    'admin/utils/api.ts': '', 'admin/utils/api.test.ts': "import './api';", 'admin/pages/list.test.ts': "import { x } from '@/utils/api';",
+  };
+  const web = ['web/pages/any.test.ts', 'web/pages/home.test.ts', 'web/utils/api.test.ts'];
+  // web's lies in a folder git ignores (.nuxt/tsconfig.json)
+  const files = { 'admin/tsconfig.json': at('./'), 'web/tsconfig.json': '{ "extends": "./.nuxt/tsconfig.json" }', ...pages };
+  assert.deepEqual(vitestOf(files, 'web/utils/api.ts'), web);
+  assert.deepEqual(vitestOf(files, 'web/utils/words.ts'), ['web/pages/any.test.ts', 'web/utils/words.test.ts']);
+  // the root's config has the same alias for files of its own
+  const g = (more) => reachOf({ files: Object.keys(more), packages: [{ dir: '', name: 'all' }, { dir: 'web', name: 'web' }], readFile: (f) => more[f], isTest: isTestFile });
+  const root = { 'tsconfig.json': at('./src/'), 'src/utils/api.ts': '', 'src/a.test.ts': "import '@/utils/api';", ...pages };
+  assert.deepEqual([...g(root).closure('web/utils/api.ts')].filter(isTestFile).sort(), web);
+  assert.ok(g(root).closure('src/utils/api.ts').has('src/a.test.ts'));
+  // the root's named alias, read by a package below it, ties no file of the bare name
+  const named = { 'tsconfig.base.json': JSON.stringify({ compilerOptions: { paths: { '@shared/*': ['./shared/src/*'] } } }), 'shared/src/types.ts': '', 'web/types.ts': '', 'web/a.test.ts': "import '@shared/types';", 'web/b.test.ts': "import './types';" };
+  assert.deepEqual([...g(named).closure('shared/src/types.ts')], ['shared/src/types.ts', 'web/a.test.ts']);
+  assert.deepEqual([...g(named).closure('web/types.ts')], ['web/types.ts', 'web/b.test.ts']);
+});
+
+test('a part of an import only the run knows, behind an alias turbo cannot read or the name of a package', () => {
+  const files = { 'src/lib/words/en.ts': '', 'src/lib/words/en.test.ts': "import './en';", 'src/a.test.ts': 'const w = await import(`$lib/words/${lang}.ts`);', 'src/b.test.ts': 'const w = await import(`$lib/tunes/${lang}.ts`);' };
+  assert.deepEqual(vitestOf(files, 'src/lib/words/en.ts'), ['src/a.test.ts', 'src/lib/words/en.test.ts']);
+  const parts = { 'core/src/en.ts': '', 'web/a.test.ts': 'await import(`@me/core/${lang}.js`);' };
+  const g = reachOf({ files: Object.keys(parts), packages: [{ dir: '' }, { dir: 'core', name: '@me/core' }], readFile: (f) => parts[f], isTest: isTestFile });
+  assert.ok(g.closure('core/src/en.ts').has('web/a.test.ts'));
+});
+
 // Every merge of a build writes documents (a SUMMARY at least). Measured on a second project of 123 vitest files: 105 of them for a
 // merge of three documents, since a folder of them is called 'site' and a helper of nearly every test says that word.
 test('#61: a document runs the tests that name its folder by a path, never the ones that say the folder\'s name as a word', () => {

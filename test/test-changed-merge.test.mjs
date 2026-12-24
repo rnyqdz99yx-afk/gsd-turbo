@@ -368,6 +368,27 @@ test('test.lists: with several entries, an entry none of whose files changed run
   assert.equal(await r.run(sha), 1);
 });
 
+test('--merge: a dependency that is a folder of the project counts as one, though its package has another name', async () => {
+  const { repo, git, w } = greenRepo();
+  const pkg = (name, more) => JSON.stringify({ name, type: 'module', scripts: { test: 'node --test' }, ...more });
+  w('web/package.json', pkg('web', { dependencies: { '@app/shared': 'link:../shared', 'left-pad': '^1.0.0' } }));
+  w('web/src/use.js', "export const use = 1;\nexport const load = () => import('@app/shared');\nexport const pad = () => import('left-pad');\n");
+  w('web/test/use.test.js', TEST_OF('use'));
+  w('shared/package.json', pkg('shared-code'));
+  w('shared/index.js', 'export const s = 1;\n');
+  w('shared/left-pad.js', 'export const p = 1;\n');
+  w('shared/test/s.test.js', TEST_OF('s').replace('../src/s.js', '../index.js'));
+  w('shared/test/p.test.js', TEST_OF('p').replace('../src/p.js', '../left-pad.js'));
+  w('.planning/turbo/config.json', JSON.stringify({ test: { full: ['web', 'shared'].map((dir) => ({ dir, command: 'npm test' })) } }));
+  git('add', '-A'); git('commit', '-q', '-m', 'two packages');
+  const r = runner(repo);
+  assert.equal(await r.run(), 0, r.logs.join('\n'));
+  assert.equal(await r.run(mergeIn(repo, () => w('shared/index.js', 'export const s = 1; // again\n'))), 0);
+  assert.match(r.logs.at(-2), /web: targeted: 1 related test file\(s\)$/, 'nothing of web ran, though it imports the file');
+  assert.equal(await r.run(mergeIn(repo, () => w('shared/left-pad.js', 'export const p = 1; // again\n'))), 0);
+  assert.match(r.logs.at(-2), /web: skip: no changes that concern this entry/, 'a package from outside is none of the project\'s files');
+});
+
 test('--merge: a test that lists a directory runs for a file the merge brought into it, without test.lists', async () => {
   const { repo, git, w } = greenRepo();
   w('test/tree.test.js', LISTED.replace(/const SRC.*;\n/, '').replace('SRC', "new URL('../src/', import.meta.url)"));

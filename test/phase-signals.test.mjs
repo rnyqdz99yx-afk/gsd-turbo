@@ -74,6 +74,18 @@ test('readPhaseInfo reads goal, success criteria, requirement texts, CONTEXT, th
   assert.equal(info.hasResearch, false);
 });
 
+// Hunt of 2026-12-24: a formatter wraps long lines; turbo read the first line, GSD the whole field
+test('readPhaseInfo reads wrapped fields whole: the goal, five requirement ids, three criteria', () => {
+  const root = tmpDir('wrapped');
+  fs.mkdirSync(path.join(root, '.planning'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.planning', 'ROADMAP.md'), ['# Roadmap', '', '### Phase 3: Accounts', '**Goal**: A person has an account', 'and signs in with it.', '**Depends on**: Nothing',
+    '**Requirements**: AUTH-01, AUTH-02, AUTH-03,', 'AUTH-04, AUTH-05', '**Success Criteria** (what must be TRUE):', '  1. A person signs in and is still signed in', '     after the browser was closed', '  2. A wrong password is refused', '', '  3. A session ends', '**Plans**: TBD', ''].join('\n'));
+  const info = readPhaseInfo(root, '3');
+  assert.equal(info.goal, 'A person has an account and signs in with it.');
+  assert.deepEqual(info.requirements.map((r) => r.id), ['AUTH-01', 'AUTH-02', 'AUTH-03', 'AUTH-04', 'AUTH-05']);
+  assert.deepEqual(info.successCriteria, ['A person signs in and is still signed in after the browser was closed', 'A wrong password is refused', 'A session ends']);
+});
+
 test('readPhaseInfo of a missing phase or missing files returns empty fields and never throws', () => {
   const empty = { goal: '', successCriteria: [], requirements: [], contextText: '', discussionLogText: '', needsResearchItems: [], plannedFiles: [], hasResearch: false };
   const bare = tmpDir('signals-bare');

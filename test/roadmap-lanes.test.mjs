@@ -8,7 +8,7 @@ const gsdRead = (text) => ['2', '3', '4'].map((n) => [gsdGoal(gsdSection(text, n
 test('parse: the phase sections outside <details>, their fields, no markup yet', () => {
   const p = parseRoadmapPhases(ROADMAP);
   assert.deepEqual(p.map((s) => [s.number, s.name]), [['1', 'Base'], ['2', 'Api'], ['3', 'Web'], ['4', 'Docs']]);
-  assert.equal(p[1].goal, 'Serve the API');
+  assert.equal(p[1].goal, 'Serve the API with sessions and tokens.', 'whole, as GSD reads it');
   assert.equal(p[1].dependsOn, 'Phase 1');
   assert.equal(p[2].dependsOn, 'Phase 2 (the API must exist)');
   assert.equal(p[3].dependsOn, null);

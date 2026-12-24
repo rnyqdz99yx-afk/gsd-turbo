@@ -84,6 +84,21 @@ test('who leads, and whether they deploy, is said with the yes and taken back al
   assert.deepEqual([agreedHere(root, env), agreed(root, env)], [null, true]);
 });
 
+test('a project that Claude leads keeps its leader when its folder is renamed, and with another Claude home; taken back, it is gone everywhere', () => {
+  const env = newHome();
+  const { root } = theirs({ core: false, config: { lead: true, way_deploy: true, notify: { desktop: false } } });
+  assert.equal(cli(root, ['config', 'apply', 'full', '--without', 'github', '--deploy', '--no-folder', '--yes'], env).code, 0);
+  assert.equal(gitIn(root, 'status', '--porcelain', '--', '.planning/turbo/run'), '');
+  const leads = (at, e) => /YOU LEAD THIS PROJECT[\s\S]*Deploys are yours/.test(cli(at, ['brief', '--session-start'], e).out);
+  assert.deepEqual([leads(root, env), leads(root, newHome())], [true, true]);
+  const moved = path.join(tmpDir('moved'), 'renamed');
+  fs.renameSync(root, moved);
+  assert.deepEqual([leads(moved, env), asks(moved)], [true, null]);
+  assert.deepEqual(agreedHere(moved, env), { deploy: true });
+  disagreeHere(moved, env);
+  assert.deepEqual([agreedHere(moved, env), agreedHere(moved, newHome())], [null, null]);
+});
+
 test('a project turbo ran in before counts as agreed, with the old yes to being led; the first command writes it down without a word', () => {
   for (const [name, text, lead] of [['supervisor.json', '{"pid":null}', null], ['build-p3.json', '{}', null], ['phase-p3.json', '{}', null], ['lead.json', '{"deploy":true}', { deploy: true }], ['lead.json', '{"deploy":false}', { deploy: false }]]) {
     const env = newHome();

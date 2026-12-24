@@ -90,7 +90,9 @@ test('the set-up of a new project is a yes to being led and to nothing else; a d
     assert.equal(deploysItself(loadConfig(root)), false, JSON.stringify(text));
   }
   fs.writeFileSync(file, '');
-  assert.equal(asksHere(root), true);
+  assert.equal(asksHere(root), false, 'the one the project keeps still holds');
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'run', 'lead.json'), '\0\0');
+  assert.equal(asksHere(root), true, 'both damaged');
   agreeHere(root);
   for (const env of [{ TURBO_LANE: '1' }, { TURBO_BUILD_LANE: '1' }]) {
     const lane = cli(root, ['config', 'folder', '--yes'], env);

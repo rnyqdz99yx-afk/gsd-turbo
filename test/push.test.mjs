@@ -2254,6 +2254,22 @@ test('a push the owner asks for again (their resume) after «I will push it myse
   assert.deepEqual(openCards(r).map((q) => q.id), [card]);
 });
 
+test('the resume of a phase whose refused push is asked on another phase\'s card, answered since, asks again too: one card for both (v0.13.2)', async () => {
+  const { r, ctx, rec, rec4, notes } = await sameFinding();
+  const again = (n) => requestPush({ root: r.root, phase: '4', settings: ctx.config.push, git: r.git, now: later(n), again: true });
+  // the card still waits: nothing is asked twice
+  again(20);
+  await pushTick(ctx, later(21));
+  assert.deepEqual(cardsOf(r), [`3/${rec.card}`]);
+  answerQuestion({ root: r.root, phase: '3', id: rec.card, option: handOpt(openCards(r)[0]), by: 'telegram', now: later(22), commit: NO_COMMIT });
+  await pushTick(ctx, later(23));
+  assert.deepEqual([rec4().outcome, cardsOf(r)], ['refused', []]);
+  again(24);
+  for (const n of [25, 26, 30]) await pushTick(ctx, later(n));
+  const open = cardsOf(r);
+  assert.deepEqual([open.length, open[0] === `3/${rec.card}`, notes.length], [1, false, 1]);
+});
+
 test('#43: the card\'s allow is never taken by turbo, a standing rule or the assistant, and an answer about another refusal allows nothing', async () => {
   const { r, ctx, rec } = await refusedWithCard();
   const id = rec.card;

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isTestFile, planRun, relatedTests } from '../lib/test-changed.mjs';
+import { isTestFile, planEntries, planRun, relatedTests } from '../lib/test-changed.mjs';
 import { reachOf, stringsOf } from '../lib/test-reach.mjs';
 
 // v0.13.2, H6-12 of the hunt of 2026-12-24: which files lead to a changed file. Every case is asked of planRun, as a merge asks.
@@ -197,6 +197,56 @@ test('#61: an alias for a folder leads to its index; with a part only the run kn
   assert.deepEqual(vitestOf(files, 'src/lib/words/ru.ts'), ['src/c.test.ts']);
   // a file the merge removed still leads to those who import it
   assert.deepEqual(vitestOf(files, 'src/lib/gone.ts'), ['src/d.test.ts']);
+});
+
+// The read before the release: the bare name counted for every file but an index, so with another test on that file the ones that
+// reach it so were passed by, green, where v0.13.1 had run them: SvelteKit's $lib, whose tsconfig git ignores, a folder of
+// components behind an alias of Babel's, and every package tested by what its build makes
+test('an index behind a path no file of the project ends in: an alias turbo cannot read, a build\'s output', () => {
+  const files = {
+    'src/index.ts': "export * from './lib/server';", 'src/lib/server/index.ts': "export * from './db';", 'src/lib/server/db.ts': '', 'src/lib/words/index.ts': '',
+    'src/lib/server/db.test.ts': "import './db';", 'src/index.test.ts': "import './index';", 'src/lib/words/words.test.ts': "import './index';", 'src/lib/index.ts': '', 'src/lib/lib.test.ts': "import './index';",
+  };
+  const own = ['src/index.test.ts', 'src/lib/server/db.test.ts'];
+  for (const say of ["import { x } from '$lib/server';", "import { x } from '$lib/server/index.js';", "import x from '@parts/server';", "require('../dist/lib/server/index.js');", "require('../dist/lib/server');", "import '../dist/esm/lib/server/index.js';", "spawnSync('node', ['dist/server/index.js']);", "spawnSync('node', ['dist/server.js']);"]) {
+    const all = { ...files, 'test/x.test.ts': say };
+    assert.deepEqual(vitestOf(all, 'src/lib/server/db.ts'), [...own, 'test/x.test.ts'], say);
+    assert.deepEqual(vitestOf(all, 'src/lib/words/index.ts'), ['src/lib/words/words.test.ts'], `${say}: the folder is named`);
+  }
+  assert.deepEqual(vitestOf({ ...files, 'test/x.test.ts': "import { x } from '$lib';" }, 'src/lib/index.ts'), ['src/lib/lib.test.ts', 'test/x.test.ts']);
+  // dist/index.js is made of any index: it runs for each, and never stands for a test of its own
+  for (const say of ["import { x } from '../dist/index.js';", "require('../dist');", "spawnSync('node', ['dist/index.js']);", "const CLI = path.join(__dirname, '..', 'dist', 'index.js');"]) {
+    const all = { ...files, 'test/x.test.ts': say };
+    assert.deepEqual(vitestOf(all, 'src/lib/server/db.ts'), [...own, 'test/x.test.ts'], say);
+    assert.equal(vitestOf({ 'src/page/index.ts': '', 'test/x.test.ts': say }, 'src/page/index.ts'), 'full: no related test for src/page/index.ts', say);
+  }
+  // an installed package's is none of the project's
+  const pad = { ...files, 'test/x.test.ts': "const P = path.join(root(), 'app', 'node_modules', 'pad', 'index.js'); say('left-pad/index.js');" };
+  assert.deepEqual(filesOf(plan(pad, 'src/index.ts', { packages: [{ dir: '', testScript: 'node --test', hooks: [], deps: ['left-pad'] }] })), ['src/index.test.ts']);
+  const main = plan({ ...files, 'test/x.test.ts': "require('..');" }, 'src/index.ts', { script: 'vitest run', packages: [{ dir: '', testScript: 'vitest run', hooks: [], main: './dist/index.js', name: 'my-pkg' }] });
+  assert.match(main.groups[0].args[1], /'test\/x\.test\.ts'/, 'the package itself, by its main file');
+});
+
+test('what a build makes, named without its extension, leads to its source', () => {
+  const files = { 'src/cli.ts': "import './run';", 'src/run.ts': '', 'src/run.test.ts': "import './run';", 'src/menu.ts': '', 'src/menu.test.ts': "import './menu';" };
+  for (const say of ["const cli = require('../dist/cli');", "import { main } from '../build/cli';", "require(path.join(__dirname, '..', 'dist', 'cli'));", "spawnSync('node', ['dist/cli']);"]) {
+    const all = { ...files, 'test/x.test.ts': say };
+    assert.deepEqual(vitestOf(all, 'src/run.ts'), ['src/run.test.ts', 'test/x.test.ts'], say);
+    assert.deepEqual(vitestOf(all, 'src/menu.ts'), ['src/menu.test.ts'], say);
+  }
+});
+
+test('several packages: an index behind an unread alias concerns the package that imports it; one\'s built index is made of its own files', () => {
+  const files = {
+    'web/src/page.ts': "import { x } from '@core/src';", 'web/src/page.test.ts': "import './page';", 'core/src/index.ts': '', 'core/src/index.test.ts': "import './index';",
+    'web/test/built.test.ts': "import '../dist/index.js';", 'web/src/index.ts': '', 'core/test/built.test.ts': "spawnSync('node', ['dist/index.js']);",
+  };
+  const entries = ['web', 'core'].map((dir) => ({ dir, command: 'npm test' }));
+  const of = (changed) => Object.fromEntries(planEntries({
+    entries, markers: { web: { fullSha: 'X', targetedSince: 0 }, core: { fullSha: 'X', targetedSince: 0 } }, windows: { web: { changed: [changed] }, core: { changed: [changed] } },
+    allFiles: Object.keys(files), packages: entries.map(({ dir }) => ({ dir, testScript: 'vitest run', hooks: [], main: '', name: `${dir}-part` })), readFile: (f) => files[f] ?? '', head: 'H',
+  }).plans.map(({ entry, plan: p }) => [entry.dir, p.mode === 'targeted' ? [...p.groups[0].args[1].matchAll(/'([^']+)'/g)].map((m) => m[1]) : p.mode]));
+  assert.deepEqual(of('core/src/index.ts'), { web: ['src/page.test.ts'], core: ['src/index.test.ts', 'test/built.test.ts'] }, 'web had nothing to run; v0.13.1 ran all of it');
 });
 
 test('#61: two packages with the same alias: each file goes by the config nearest to it', () => {

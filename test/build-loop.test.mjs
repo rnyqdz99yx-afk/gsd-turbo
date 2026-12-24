@@ -1082,7 +1082,8 @@ test('wideningOf: what a blocked slice takes, and why not the rest', () => {
   assert.deepEqual([own.take, own.left.map((x) => [x.path, x.why, typeof x.detail])], [[], [['.planning/STATE.md', 'path', 'string']]]);
 });
 
-test('a builder blocked for a file of GSD\'s own: the plan stays; one retry, then the owner, and the card says why', async (t) => {
+// v0.13.2 (seen twice in a live run: a second full session with the same list, blocked for the same file): no retry
+test('a builder blocked for a file of GSD\'s own: the plan stays; the owner is asked at once, and the card says why', async (t) => {
   const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { wave: 2, deps: ['05-01'] }) };
   for (const needed of ['.planning/STATE.md']) {
     const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a'), blocked: needed, blockedTimes: 2 }, '05-02': { files: files('b') } } });
@@ -1101,7 +1102,7 @@ test('a builder blocked for a file of GSD\'s own: the plan stays; one retry, the
     assert.equal(await runStep(r.ctx, 'build'), 'stopped', needed);
     assert.equal(r.ctx.state.slices['05-01'].widened, undefined, needed);
     assert.equal(read(r, `${REL}/05-01-PLAN.md`), plans['05-01'], needed);
-    assert.equal(r.a.acts().filter((x) => x.role === 'builder' && x.plan === '05-01').length, 2, needed);
+    assert.equal(r.a.acts().filter((x) => x.role === 'builder' && x.plan === '05-01').length, 1, needed);
   }
 });
 

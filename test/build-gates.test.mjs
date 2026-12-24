@@ -12,6 +12,7 @@ import { gsdCoreDir, runDir } from '../lib/paths.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
 import { gsdText } from '../lib/gates.mjs';
+import { appendInbox } from '../lib/inbox.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { setStrictComplete } from './helpers/fake-gsd.mjs';
 
@@ -279,6 +280,34 @@ test('a fresh session in place of one that failed after the owner\'s answer gets
   assert.equal(first.stdin.includes('## Owner answers so far'), false);
   assert.match(second.stdin, /## Owner answers so far\n[^\n]*\n- Earlier in this step the session before you asked the owner: "Which greeting should the bot use\?"\. .*Casual/);
   assert.equal(seen.length, 1);
+});
+
+// v0.13.2: turbo-run note promised every later step the note; the reviewer, the verifier and the auditor never had it
+test('a note to the phase is in the prompt of every step\'s session, once, and goes with an answer to a session that began before it (v0.13.2)', async (t) => {
+  const NOTE = 'the size warning goes to the admin only; it is no gap';
+  const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hi, ${n}`;\n' }, message: 'fix(05): CR-01 null', result: 'CR-01 — fixed abc1234' };
+  const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [fix], verifications: [verification('passed')] } });
+  const plain = await gatesRig(t, { script: { reviews: [clean] } });
+  assert.equal(await runStep(plain.ctx, 'review'), 'done');
+  assert.equal(byAgent(plain, 'gsd-code-reviewer')[0].stdin.includes('Notes for this phase'), false);
+  appendInbox(r.root, '5', { kind: 'note', by: 'owner', text: NOTE });
+  for (const s of ['review', 'verify', 'security']) assert.equal(await runStep(r.ctx, s), 'done', s);
+  const calls = r.f.calls();
+  assert.deepEqual(new Set(r.a.acts().map((x) => x.role)), new Set(['gsd-code-reviewer', 'fixer', 'gsd-verifier', 'gsd-security-auditor']));
+  for (const c of calls) assert.equal(c.stdin.split(NOTE).length, 2, c.stdin.slice(0, 80));
+
+  // a fixer that waits on its card when the note is written
+  const ASK = 'Need you.\n## OWNER QUESTION\nQuestion: Which greeting should the bot use?\nContext: Two styles fit.\nOptions:\n1. Formal — Hello, Ann (recommended)\n2. Casual — Hi, Ann';
+  const q = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [{ ...fix, ask: ASK }] } });
+  every(t, () => {
+    if (!readQuestions(q.root, '5').some((x) => x.state === 'open')) return false;
+    appendInbox(q.root, '5', { kind: 'note', by: 'owner', text: NOTE }, { now: new Date(Date.now() + 1000) });
+    answerQuestion({ root: q.root, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+    return true;
+  });
+  assert.equal(await runStep(q.ctx, 'review'), 'done');
+  const taken = q.f.calls().find((c) => c.argv.includes('--resume'));
+  assert.ok(taken.stdin.includes(NOTE), taken.stdin);
 });
 
 test('review: an old critical still open goes to the owner, never a second round', async (t) => {

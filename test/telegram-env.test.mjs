@@ -47,7 +47,7 @@ test('a test run has no bot token in its environment, whatever turbo-run was sta
   fs.writeFileSync(cmd, `require('fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify([process.env.TURBO_TELEGRAM_TOKEN ?? null, process.env.TURBO_TELEGRAM_CHAT ?? null]));\n`);
   fs.mkdirSync(path.join(root, '.planning', 'turbo'), { recursive: true });
   fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), JSON.stringify({ test: { full: 'node show.cjs' } }));
-  const r = spawnSync(process.execPath, [CLI, 'test-changed', '--full', '--project', root], { cwd: root, env: { ...ISOLATED, ...BOT }, encoding: 'utf8', windowsHide: true });
+  const r = spawnSync(process.execPath, [CLI, 'test-changed', '--project', root], { cwd: root, env: { ...ISOLATED, ...BOT }, encoding: 'utf8', windowsHide: true });
   assert.ok(fs.existsSync(seen), r.stdout + r.stderr);
   assert.deepEqual(JSON.parse(fs.readFileSync(seen, 'utf8')), [null, null]);
 });

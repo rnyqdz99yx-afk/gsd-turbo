@@ -938,8 +938,26 @@ test('a lockfile a merge changed is installed before the next tests, only while 
   assert.equal(await runStep(r.ctx, 'build'), 'done');
   assert.deepEqual(installs, [{ builders: 0, tested: null }], 'one install, with no builder running, before 05-01 was tested');
   assert.deepEqual([s['05-01'].tests, s['05-02'].tests], ['green', 'green']);
-  assert.ok(r.lines.some((l) => /a merged slice changed a lockfile: the install waits until no builder runs/.test(l)), r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => /a merged slice changed a lockfile, or the packages are gone: the install waits until no builder runs/.test(l)), r.lines.join('\n'));
   assert.ok(r.lines.some((l) => /installed backend after a lockfile change, before the tests/.test(l)), r.lines.join('\n'));
+
+  // v0.13.2: packages gone again and again under one lockfile (a builder's npm ci empties them through its link): installed
+  // before each run of the tests that would miss them
+  const g = await loopRig(t, { plans, slices: { '05-01': { files: files('a') }, '05-02': { files: files('b'), delayMs: 1500 } } });
+  fs.writeFileSync(path.join(g.root, '.git', 'turbo-deps.json'), '{"v":1,"entries":{}}');
+  const at = [];
+  const gs = g.ctx.state.slices;
+  const missing = () => Object.keys(gs).filter((id) => gs[id].state === 'merged').length > at.length;
+  Object.assign(g.ctx.deps, {
+    depsPlan: () => [{ dir: '', sha256: 'one', ...(missing() ? { action: 'install', gone: true } : { action: 'unchanged' }) }],
+    ensureDeps: () => {
+      at.push(Object.keys(gs).filter((id) => gs[id].state === 'merged'));
+      return [{ dir: '', action: 'installed' }];
+    },
+  });
+  assert.equal(await runStep(g.ctx, 'build'), 'done');
+  assert.equal(at.length, 2, g.lines.join('\n'));
+  assert.ok(g.lines.some((l) => /installed the project root because its packages were gone, before the tests/.test(l)), g.lines.join('\n'));
 
   // a checkout whose installs turbo does not record (a run by hand): its dependencies are never touched
   const h = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a') } } });

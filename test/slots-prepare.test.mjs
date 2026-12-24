@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { ISOLATED, gitIn, mainProject, slotFixture } from './helpers/slots.mjs';
-import { SlotRefused, slotGit, depsFile, freeSlot, jobBranch, listSlots, prepareSlot, readSlotRecord, releasePhaseDone, releaseSlot, removeSlot, setupSlots, slotForPhase, slotPath, sweepRemoving } from '../lib/slots.mjs';
+import { SlotRefused, slotGit, depsFile, depsPlan, freeSlot, jobBranch, listSlots, prepareSlot, readSlotRecord, releasePhaseDone, releaseSlot, removeSlot, setupSlots, slotForPhase, slotPath, sweepRemoving } from '../lib/slots.mjs';
 import { trustState, untrustSlot } from '../lib/trust.mjs';
 import { asideAllowed } from '../lib/prep.mjs';
 import { completePrepStep, nextPrepStep, readPrepProgress } from '../lib/phase-progress.mjs';
@@ -141,6 +141,34 @@ test('dependencies: a package.json dependency change installs again without a lo
   assert.equal(next('8', '{ not json'), 'installed', 'a package.json that does not parse counts whole');
   assert.equal(next('9', null), 'unchanged');
   assert.equal(t.calls.length, 4);
+});
+
+// v0.13.2 (seen live: `npm ci` in a slice's worktree empties the slot's node_modules through the link to it)
+test('dependencies: packages that are gone under the same lockfile are installed again; an install that makes none is not repeated', () => {
+  for (const [file, others] of [['.package-lock.json', ['dep']], ['.modules.yaml', []], [null, ['dep']], [null, []]]) {
+    const { p, t, s1 } = ready({ files: LOCK });
+    const nm = path.join(s1, 'node_modules');
+    const deps = { ...t.deps, run: (command, o) => {
+      t.calls.push({ command, cwd: o.cwd });
+      const names = [...others, ...(file ? [file] : [])];
+      for (const n of names) {
+        fs.mkdirSync(nm, { recursive: true });
+        fs.writeFileSync(path.join(nm, n), '');
+      }
+      return { code: 0, tail: '' };
+    } };
+    const next = (phase) => {
+      releaseSlot(p.root, 1, { config: t.config });
+      return prepareSlot(p.root, 1, { kind: 'phase', phase }, deps).deps[0].action;
+    };
+    prepareSlot(p.root, 1, { kind: 'phase', phase: '3' }, deps);
+    assert.equal(next('4'), 'unchanged');
+    for (const n of fs.existsSync(nm) ? fs.readdirSync(nm) : []) fs.unlinkSync(path.join(nm, n));
+    const made = Boolean(file) || others.length > 0;
+    assert.equal(depsPlan(s1, t.config)[0].action, made ? 'install' : 'unchanged', `${file} ${others}`);
+    assert.equal(next('5'), made ? 'installed' : 'unchanged');
+    assert.equal(next('6'), 'unchanged');
+  }
 });
 
 test('a failed install or a linked node_modules refuses the job: the slot stays free, the deps record unchanged, the link target untouched', () => {

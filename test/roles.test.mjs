@@ -82,11 +82,12 @@ test('ROLES names the three build-path roles', () => {
 
 // 2026-12-04: 6656 (the no-window rule, 475 bytes; the builder had 4 bytes left)
 // v0.11.19: 7296 (the owner's product-decision rule in the owner-question section); v0.13.1: 144 more here and in every
-// budget below (the rule on deletes, 176 bytes)
-test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 7440 bytes', () => {
+// budget below (the rule on deletes, 176 bytes); v0.13.2: 7808 (the packages behind the link, 366 bytes)
+test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 7808 bytes', () => {
   const p = rolePrompt('builder', builderCtx());
-  assert.ok(Buffer.byteLength(p) <= 7440, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 7808, `${Buffer.byteLength(p)} bytes`);
   for (const s of [
+    'node_modules here is a link to the folder every builder and test run of this phase uses. Never install through it',
     `.planning/phases/05-${SLUG}/05-02-PLAN.md`,
     `.planning/phases/05-${SLUG}/05-02-SUMMARY.md`,
     'You may create, change or delete only: lib/notify-telegram.mjs, lib/owner-cards.mjs, test/notify-telegram.test.mjs, test/owner-cards.test.mjs, docs/reference.md;',

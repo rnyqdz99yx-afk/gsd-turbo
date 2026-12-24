@@ -74,16 +74,16 @@ test('the card of a test run the time limit ended twice: plain words in both lan
 });
 
 // A build of one slice 05-01 whose test.full (node slow-tests.cjs) goes, run by run, as `runs` says: 'hang' (`shape`:
-// pytest's -q dots, or the node id -v prints before a result; then the time limit's line, exit 124), 'red' (RED_TEST
+// pytest's -q dots, or the node id -v prints before a result; then `mark`, by default the time limit's line, exit 124), 'red' (RED_TEST
 // fails, its output names no test file, exit 1), 'whole' (a crash: exit 1, its output names no test), 'green' (and
 // every run after the list). hangs: the first runs hang. The phase base is recorded green (no base run). fixes: the
 // fixer's work (by default it changes the slice's file). sandbox: a sandboxTmp the test made first, restored after the
 // build is released.
 const RED_TEST = 'a returns what its test expects';
-async function slowSlice(t, { hangs = 0, shape = '............................', runs = Array(hangs).fill('hang'), fixes = [{ files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: 'fix(05): the red test', result: 'fixed' }], sandbox = null } = {}) {
+async function slowSlice(t, { hangs = 0, mark = TREE_MARK, config = {}, shape = '............................', runs = Array(hangs).fill('hang'), fixes = [{ files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: 'fix(05): the red test', result: 'fixed' }], sandbox = null } = {}) {
   const counter = path.join(tmpDir('runs'), 'count').replace(/\\/g, '/');
   const r = await buildRig({
-    project: { config: { test: { full: 'node slow-tests.cjs' } } },
+    project: { config: { ...config, test: { full: 'node slow-tests.cjs' } } },
     script: {
       slices: { '05-01': { files: { 'src/a.js': 'module.exports = () => 1;\n' } } },
       fixes,
@@ -97,7 +97,7 @@ async function slowSlice(t, { hangs = 0, shape = '............................',
     `const run = ${JSON.stringify(runs)}[n - 1] ?? 'green';`,
     "if (run === 'hang') {",
     `  process.stdout.write(${JSON.stringify(shape)});`,
-    `  process.stderr.write(${JSON.stringify(`${TREE_MARK}\n`)});`,
+    `  process.stderr.write(${JSON.stringify(`${mark}\n`)});`,
     '  process.exitCode = 124;',
     "} else if (run === 'red') {",
     `  process.stdout.write(${JSON.stringify(`✖ ${RED_TEST} (1.2ms)\nℹ tests 5\nℹ fail 1\n`)});`,
@@ -339,4 +339,125 @@ test('Try again at the full run\'s time limit card runs the full run once, no fi
   assert.equal(red.length, 1, 'the time limit\'s card only');
   assert.equal(c.full().length, 4, 'two runs, Try again, the red run, the run after the fixer');
   assert.equal(fixers(c.r).length, 1);
+});
+
+// --- the guards of a test run (v0.13.1) ----------------------------------------------------------------------------------
+
+// #39, the part left open: nothing bounded a run's silence or its memory (a hung test held the machine for the whole time
+// limit and grew to 18.7 GB). lib/tree-timeout.mjs ends such a run as the time limit does (test/tree-timeout.test.mjs);
+// here: it goes the time limit's way everywhere, and the log and the card say what happened, never «time limit».
+const SILENT = 'turbo: no output for 10 min, process tree ended';
+const HUNGRY = 'turbo: out of memory (the run asked for 33.1 GB, this machine has 31.8 GB, 0.9 GB of it free), process tree ended';
+const GUARD_Q = {
+  silence: {
+    en: 'Phase 5: the test run stopped printing anything and was ended, so it says nothing about the code. What should the build do?',
+    ru: 'Фаза 5: прогон тестов перестал что-либо выводить и был остановлен, поэтому он ничего не говорит о коде. Что делать сборке?',
+  },
+  memory: {
+    en: "Phase 5: the test run took too much of this machine's memory and was ended, so it says nothing about the code. What should the build do?",
+    ru: 'Фаза 5: прогон тестов занял слишком много памяти этого компьютера и был остановлен, поэтому он ничего не говорит о коде. Что делать сборке?',
+  },
+};
+
+test('#39 treeTimedOut reads the line of each guard, with the test that was running, only as the run\'s last line', () => {
+  const silent = { started: null, by: 'silence', quiet: '10', mark: SILENT };
+  const hungry = { started: 'tests/test_slow.py::test_waits', by: 'memory', asked: '33.1', total: '31.8', free: '0.9', mark: HUNGRY };
+  assert.deepEqual(queue.treeTimedOut(`......${SILENT}\n`, 124), silent);
+  assert.deepEqual(queue.treeTimedOut(`tests/test_slow.py::test_waits ${HUNGRY}\n`, 124), hungry);
+  assert.deepEqual(queue.treeTimedOut(`......${SILENT}\n`, undefined), silent, 'a kept red without its code');
+  assert.equal(queue.treeTimedOut(`......${SILENT}\n`, 1), null);
+  assert.equal(queue.treeTimedOut(`${HUNGRY}\n✔ a test printed it (1ms)\n`, 124), null);
+  // the line is no part of a test's name, nor of the red line
+  for (const mark of [SILENT, HUNGRY]) {
+    assert.equal(queue.redLine(`......${mark}\n`), mark);
+    assert.deepEqual(queue.failingTests(`not ok 1 - hangs${mark}\n`), ['hangs']);
+  }
+});
+
+test('#39 the card of a run a guard ended: what happened and the numbers in plain words, both languages; its setting and the running test in the details', () => {
+  const words = {
+    silence: { en: /^The test run printed nothing for 10 min and was ended, so it names no red test: /, ru: /^Прогон тестов ничего не выводил 10 мин и был остановлен, поэтому он не называет ни одного красного теста: /, detail: 'no output for: 10 min (build.test_silence_min; 0 turns this limit off)' },
+    memory: { en: /^The test run was ended because it took this machine's memory: it had asked for 33\.1 GB, the machine has 31\.8 GB, and 0\.9 GB was still free\. /, ru: /^Прогон тестов остановлен, потому что занял память компьютера: он запросил 33\.1 ГБ, всего на компьютере 31\.8 ГБ, свободно оставалось 0\.9 ГБ\. /, detail: "memory: the run asked for 33.1 GB of the machine's 31.8 GB, 0.9 GB free (build.test_memory_pct; 0 turns this limit off)" },
+  };
+  const timedOut = { silence: { by: 'silence', quiet: '10' }, memory: { by: 'memory', asked: '33.1', total: '31.8', free: '0.9' } };
+  for (const by of ['silence', 'memory']) {
+    for (const lang of ['en', 'ru']) {
+      const facts = { variant: by, whole: false, now: [], line: SILENT, timedOut: { min: 30, started: 'tests/test_slow.py::test_waits', ...timedOut[by] }, log: '/w/run/build-p5/tests-retest-1.log', step: 'build' };
+      const h = haltQuestion('red', { phase: '5', lang, facts });
+      assert.equal(h.question, GUARD_Q[by][lang]);
+      assert.match(h.context, words[by][lang]);
+      assert.ok(h.details.includes(words[by].detail), h.details.join('\n'));
+      assert.ok(h.details.includes('the test running when the run was ended: tests/test_slow.py::test_waits'), h.details.join('\n'));
+      assert.doesNotMatch([h.question, h.context, ...h.details].join('\n'), /time limit|лимиту времени/);
+      assert.doesNotThrow(() => laneQuestion({ ...h, phase: '5', id: 'ask-1', lang }));
+    }
+  }
+});
+
+test('#39 a merge\'s test run a guard ended twice: no fixer, the tests once more, then the card of that guard; the stop names it too', LIMIT, async (t) => {
+  for (const [by, mark, said] of [
+    ['memory', HUNGRY, 'ran out of memory: turbo-run test-changed --merge [0-9a-f]{7} was ended, it had asked for 33\\.1 GB on a machine of 31\\.8 GB with 0\\.9 GB free \\(build\\.test_memory_pct\\); it names no red test'],
+    ['silence', SILENT, 'went silent: turbo-run test-changed --merge [0-9a-f]{7} was ended after 10 min without output \\(build\\.test_silence_min\\); it names no red test'],
+  ]) {
+    const { r, ctx, runs } = await slowSlice(t, { hangs: 2, mark });
+    const seen = answerAll(t, r.root, 2);
+    assert.equal(await runStep(ctx, 'build'), 'stopped', r.lines.join('\n'));
+    assert.equal(fixers(r).length, 0, 'no fixer for a run a guard ended');
+    assert.equal(runs(), 2);
+    assert.deepEqual(seen.map((q) => q.question), [GUARD_Q[by].en]);
+    const text = r.lines.join('\n');
+    assert.match(text, new RegExp(`: the tests after 05-01 ${said}$`, 'm'));
+    assert.match(text, new RegExp(`: the last test run ${said.split(':')[0]} and was ended: it names no red test, so no fixer; the tests run again$`, 'm'));
+    assert.doesNotMatch(text, /ran out of time|tests red after|time limit/);
+    assert.equal(readLaneStatus(r.root, '5').reason, `phase 5 build stopped at step build: ${GUARD_Q[by].en.replace(/^Phase 5: | What should the build do\?$/g, '').replace(/\.$/, '')}`);
+  }
+});
+
+test('#39 the full run a guard ended twice: no fixer, the full run once more, the guard\'s card', LIMIT, async (t) => {
+  const { r, ctx, full } = await fullRig(t, [{ code: 124, out: `............${HUNGRY}\n` }, { code: 124, out: `tests/test_slow.py::test_waits ${HUNGRY}\n` }]);
+  const seen = answerAll(t, r.root, 2);
+  assert.equal(await runStep(ctx, 'tests'), 'stopped', r.lines.join('\n'));
+  assert.equal(fixers(r).length, 0);
+  assert.equal(full().length, 2);
+  assert.deepEqual(seen.map((q) => q.question), [GUARD_Q.memory.en]);
+  assert.ok(seen[0].details.includes('the test running when the run was ended: tests/test_slow.py::test_waits'), seen[0].details.join('\n'));
+  const text = r.lines.join('\n');
+  assert.match(text, /: the full test run ran out of memory: TURBO_FULL=1 turbo-run test-changed was ended, it had asked for 33\.1 GB on a machine of 31\.8 GB with 0\.9 GB free \(build\.test_memory_pct\); it names no red test$/m);
+  assert.match(text, /: the last full test run ran out of memory and was ended: it names no red test, so nothing runs alone and no fixer; the full run runs again$/m);
+  assert.equal(readLaneStatus(r.root, '5').reason, "phase 5 build stopped at step tests: the test run took too much of this machine's memory and was ended, so it says nothing about the code");
+});
+
+// Every wrapper a build starts for a test run gets the guards of the config, with the log that run writes to: the merge's
+// run (runMergeTests) and the full run through the build's own turbo runner. The wrappers are seen through NODE_OPTIONS.
+test('#39 the test runs of a build get the guards the config names, each with its own log; a config that cannot be read gives none', LIMIT, async (t) => {
+  const dir = tmpDir('argv');
+  const seen = path.join(dir, 'argv.jsonl');
+  const spy = path.join(dir, 'spy.cjs').replace(/\\/g, '/');
+  fs.writeFileSync(spy, `if (/tree-timeout\\.mjs$/.test(process.argv[1] ?? '')) require('fs').appendFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`);
+  const before = process.env.NODE_OPTIONS;
+  t.after(() => {
+    if (before === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = before;
+  });
+  const { r, ctx } = await slowSlice(t, { config: { build: { test_silence_min: 10, test_memory_pct: 80 } } });
+  process.env.NODE_OPTIONS = `${before ?? ''} --require "${spy}"`.trim();
+  assert.equal(await runStep(ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.equal(await runStep(ctx, 'tests'), 'done', r.lines.join('\n'));
+  const runs = fs.readFileSync(seen, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((a) => a.includes('test-changed'));
+  assert.equal(runs.length, 2, JSON.stringify(runs));
+  for (const [i, name] of [[0, /^tests-[0-9a-f]{7}\.log$/], [1, /^tests-full-\d+\.log$/]]) {
+    const [, silence, log, memory, command] = runs[i];
+    assert.deepEqual([silence, memory, command], ['--silence-ms=600000', '--memory-pct=80', process.execPath]);
+    assert.match(path.basename(log), name);
+    assert.ok(log.startsWith('--log=') && fs.existsSync(log.slice(6)), log);
+  }
+  const root = tmpDir('guards');
+  fs.mkdirSync(path.join(root, '.planning', 'turbo'), { recursive: true });
+  const put = (text) => fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), text);
+  put('{}');
+  assert.deepEqual(queue.testGuards(root, 'x.log'), ['--memory-pct=100'], 'the defaults: no silence guard');
+  put(JSON.stringify({ build: { test_memory_pct: 0 } }));
+  assert.deepEqual(queue.testGuards(root, 'x.log'), []);
+  put('{ broken');
+  assert.deepEqual(queue.testGuards(root, 'x.log'), []);
 });

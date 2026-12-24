@@ -127,6 +127,10 @@ test('timed out: the build path\'s limit and its key, the test running then, and
   const some = await fullTestCheck({ root: p.root, deps: rig({ code: 124, log: LOG, whole: 'x', tests: ['tests/test_a.py::test_a', 'tests/test_b.py::test_b'], timedOut: { started: null, min: 45 } }).deps });
   assert.match(some.lines[0].detail, /45 min \(build\.timeout_min\); 2 tests were red until then \(tests\/test_a\.py::test_a; tests\/test_b\.py::test_b\); log: /);
   assert.deepEqual([some.fullTest.count, some.fullTest.tests], [2, ['tests/test_a.py::test_a', 'tests/test_b.py::test_b']]);
+  // #39: a guard of the run ended it, not the time limit
+  const full = await fullTestCheck({ root: p.root, deps: rig({ code: 124, log: LOG, whole: 'x', timedOut: { started: null, min: 45, by: 'memory', asked: '33.1', total: '31.8', free: '0.9' } }).deps });
+  assert.equal(full.lines[0].detail, `ran out of memory: the run on this commit (abc1234) was ended, it had asked for 33.1 GB on a machine of 31.8 GB with 0.9 GB free (build.test_memory_pct); it names no red test; log: ${LOG}. That limit is the setting in brackets (${p.config})`);
+  assert.deepEqual([full.ok, full.fullTest.result, full.fullTest.ran, full.fullTest.endedBy], [false, 'timeout', true, 'memory']);
 });
 
 test('exit 127: a command of the run was not found, the log shows which; no line of the output taken for the cause, nothing said of the tests, ran false', async () => {

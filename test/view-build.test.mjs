@@ -17,7 +17,7 @@ const SR = 'b4000000-0000-4000-8000-000000000009';
 
 // A checkout whose supervisor runs phase 5 on the build path: 05-01 merged, 05-02 building (its session edits
 // src/b.js, started 6 min ago), 05-03 waiting for the owner's card ask-1, 05-04 waiting. s2: fields of 05-02's record.
-function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, limitUnread = undefined, s2 = {}, role = 'reviewer', at = 'review', steps = {} } = {}) {
+function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, limitUnread = undefined, s1 = {}, s2 = {}, edges = [], settings = undefined, role = 'reviewer', at = 'review', steps = {} } = {}) {
   const root = tmpDir('view-build');
   const run = path.join(root, '.planning', 'turbo', 'run');
   fs.mkdirSync(run, { recursive: true });
@@ -29,9 +29,9 @@ function buildLaneProject({ step = 'build', red = null, pendingRed = null, path:
   const slice = (st, fields = {}) => ({ state: st, plan: '', summary: '', base: null, sessions: [], pid: null, worktree: null, branch: null, links: [], merge: null, tests: null, question: null, ownerQuestion: null, reason: null, retries: 0, rebuilds: 0, salvage: [], leftover: null, at: {}, ...fields });
   if (state) {
     fs.writeFileSync(path.join(run, 'build-p5.json'), JSON.stringify({
-      v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, edges: [], order: ['05-01', '05-02', '05-03', '05-04'], red, pendingRed, hold: null, ...(limitWaits ? { limitWaits } : {}), ...(limitUnread ? { limitUnread } : {}),
+      v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, ...(settings ? { settings } : {}), edges, order: ['05-01', '05-02', '05-03', '05-04'], red, pendingRed, hold: null, ...(limitWaits ? { limitWaits } : {}), ...(limitUnread ? { limitUnread } : {}),
       slices: {
-        '05-01': slice('merged', { tests: 'green' }),
+        '05-01': slice('merged', { tests: 'green', ...s1 }),
         '05-02': slice('running', { worktree: wt, pid: 777, sessions: [{ id: S2, role: 'builder', at: ago(6), transcript: t2 }], ...s2 }),
         '05-03': slice('owner', { question: 'ask-1' }),
         '05-04': slice('waiting'),
@@ -126,6 +126,30 @@ test("a build lane's view: step, active slices with their last action, the count
   assert.deepEqual(review.session, { role: 'reviewer', action: { tool: 'Read', detail: 'src/a.js' }, elapsedMs: 180000, lastAt: ago(2) });
   assert.equal(viewOf(buildLaneProject({ path: null, state: false })).lanes[0].build, null);
   assert.equal(viewOf(buildLaneProject({ state: false })).lanes[0].build.step, 'begin');
+});
+
+test('#62: a free seat and a ready slice, and no builder starts because a merge is being tested: status and the pane say so', () => {
+  const testing = { tests: null, merge: 'abc1234' };
+  const build = (o) => viewOf(buildLaneProject({ s1: testing, ...o })).lanes[0].build;
+  assert.deepEqual(build().untested, ['05-01']);
+  for (const rows of [buildRows, paneBuildRows]) {
+    assert.match(rows(build(), 'en')[0], / · 1 waiting · no new one starts until the tests after 05-01 are done · 1 waits for you$/);
+    assert.match(rows(build(), 'ru')[0], / · в очереди 1 · новые не запускаются, пока не закончатся тесты после 05-01 · ждут вас 1$/);
+  }
+  assert.ok(formatView(viewOf(buildLaneProject({ s1: testing }))).split('\n').includes('  Slices   ██░░░░░░░░  1 of 4 · 1 building · 1 waiting · no new one starts until the tests after 05-01 are done · 1 waits for you'));
+  // never when something else is the reason: the tests are over, no free seat, a slice that waits for another one, a red, the usage limit,
+  // a build that no longer runs
+  const none = (o, why) => assert.equal('untested' in build(o), false, why);
+  none({ s1: {} }, 'tested');
+  none({ settings: { build: { max_builders: 1 } } }, 'the seats as the running build has them');
+  none({ edges: [{ from: '05-02', to: '05-04', kind: 'depends', why: '' }] }, 'its predecessor is still built');
+  none({ red: { after: '05-01', tries: 1 } }, 'red');
+  none({ limitWaits: { 'slice 05-02': new Date(NOW.getTime() + 60000).toISOString() } }, 'the usage limit');
+  none({ step: 'review' }, 'past the build step');
+  assert.ok('untested' in build({ settings: { build: { max_builders: 1 } }, s2: { built: ago(1) } }), 'a slice that is built has given its seat back');
+  const gone = buildLaneProject({ s1: testing });
+  writeLaneStatus(gone.root, '5', 'failed', { reason: 'x' });
+  assert.equal('untested' in viewOf(gone).lanes[0].build, false);
 });
 
 test('the text view and the pane print the same build lines', async () => {

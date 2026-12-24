@@ -131,6 +131,8 @@ const VIEW_WORDS = {
     sliceBuilt: 'built, waits for its merge',
     sliceBuiltRed: 'the phase tests are red',
     slicesWaiting: (k) => `${k} waiting`,
+    // #62: seats are free and slices are ready, and no builder starts: a merge is being tested
+    slicesUntested: (ids) => `no new one starts until the tests after ${ids} are done`,
     slicesYours: (k) => `${k} ${k === 1 ? 'waits' : 'wait'} for you`,
     slicesRed: 'tests red, fixing',
     // v0.8.1: a red put off (tests a later part of the work updates): said, so a build that goes on with red tests is no surprise
@@ -267,6 +269,7 @@ const VIEW_WORDS = {
     sliceBuilt: 'собран, ждёт слияния',
     sliceBuiltRed: 'тесты фазы красные',
     slicesWaiting: (k) => `в очереди ${k}`,
+    slicesUntested: (ids) => `новые не запускаются, пока не закончатся тесты после ${ids}`,
     slicesYours: (k) => `ждут вас ${k}`,
     slicesRed: 'тесты красные, чиню',
     slicesRedOff: (n, loose = 0) => [n - loose ? `красных по плану тестов: ${n - loose} (их обновит одна из следующих частей)` : '', loose ? `красных тестов отложено: ${loose} (до сборки следующих частей)` : ''].filter(Boolean).join(', '),
@@ -877,6 +880,7 @@ export function buildRows(build, lang, { lead = false } = {}) {
     building ? t.slicesBuilding(building) : null,
     built ? t.slicesBuilt(built) : null,
     count(build.waiting) ? t.slicesWaiting(build.waiting) : null,
+    list(build.untested).length ? t.slicesUntested(build.untested.join(', ')) : null,
     yours ? t.slicesYours(yours) : null,
     build.red ? t.slicesRed : null,
     !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff, build.redOffLoose) : null,
@@ -941,6 +945,7 @@ export function buildBlock(build, lang, { columns = null, lead = false } = {}) {
       building ? t.slicesBuilding(building) : null,
       built ? t.slicesBuilt(built) : null,
       count(build.waiting) ? t.slicesWaiting(build.waiting) : null,
+      list(build.untested).length ? t.slicesUntested(build.untested.join(', ')) : null,
       yours ? t.slicesYours(yours) : null,
       build.red ? t.slicesRed : null,
       !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff, build.redOffLoose) : null,

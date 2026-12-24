@@ -45,6 +45,17 @@ test('forbiddenName matches the spec list by base name, any case; ordinary files
   }
 });
 
+// H4-10 of the hunt of 2026-12-24: the usual names of a database and of a key store were not on the list, whose class they are
+test('v0.13.2: a database under its other names, its write-ahead files and a key store are forbidden and hard; the Android debug key is not', () => {
+  const cases = {
+    'db.sqlite3': '*.sqlite', 'data/app.sqlite-wal': '*.sqlite', 'app.sqlite3-journal': '*.sqlite', 'data/app.db3': '*.db', 'app.db-wal': '*.db', 'app.db-shm': '*.db',
+    'certs/site.p12': '*.p12', 'certs/site.PFX': '*.pfx', 'app/release.jks': '*.jks', 'app/release.keystore': '*.keystore', 'team.kdbx': '*.kdbx',
+  };
+  for (const [file, glob] of Object.entries(cases)) assert.deepEqual([forbiddenName(file), nameIsSoft(file)], [`forbidden name ${glob}`, false], file);
+  // every Android project has the same one, its password is public, and the usual template commits it
+  for (const file of ['android/app/debug.keystore', 'src/keystore.js', 'docs/p12.md', 'src/db-journal.mjs', 'lib/sqlite3.js']) assert.equal(forbiddenName(file), null, file);
+});
+
 test('#20: the committed .env templates are no forbidden names (their lines are still scanned); every other .env* name is', () => {
   for (const file of ['.env.example', 'app/.env.sample', '.env.template', 'cfg/.env.dist', '.ENV.Example']) assert.equal(forbiddenName(file), null, file);
   for (const file of ['.env', '.env.local', '.env.production', '.env.example.local', '.env.local.example', '.env.examples', '.env.example.bak', '.env-example', '.envrc']) {

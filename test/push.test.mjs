@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { createGit, scanRange, scanFingerprint, allowFile, allowRefusal, readAllowed, requestPush, requestFile, recordFile, pushTick, describeRecord, raisePushCard, hardHits } from '../lib/push.mjs';
+import { createGit, scanRange, scanFingerprint, allowFile, allowRefusal, readAllowed, requestPush, requestFile, recordFile, pushTick, describeRecord, raisePushCard, hardHits, standingRefusals } from '../lib/push.mjs';
 import { lineRuleIsSoft } from '../lib/push-guard.mjs';
 import { SECRET_RULES } from '../lib/secrets.mjs';
 import { DEFAULTS, pushSettings } from '../lib/config.mjs';
@@ -2188,6 +2188,50 @@ test('#43: answering the card with its allow option allows exactly that refusal,
   await pushTick(ctx, later(2));
   assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, r.remoteHead()], ['pushed', sha]);
   assert.deepEqual(openCards(r), []);
+});
+
+// H4-11 of the hunt of 2026-12-24: the phases merged after a refused one push the same commits, so each got a card and a
+// notice of its own for one finding; answered differently, or one of them only, the others stood on
+const cardsOf = (r) => ['3', '4', '5'].flatMap((p) => readQuestions(r.root, p).filter((q) => q.state === 'open').map((q) => `${p}/${q.id}`));
+async function sameFinding() {
+  const s = await refusedWithCard();
+  const { r, ctx } = s;
+  for (const phase of ['4', '5']) {
+    r.commit(`src/p${phase}.mjs`, `export const p = ${phase};\n`);
+    requestPush({ root: r.root, phase, settings: ctx.config.push, git: r.git });
+    await pushTick(ctx, later(Number(phase)));
+  }
+  return { ...s, rec4: () => readJson(recordFile(r.root, '4')), rec5: () => readJson(recordFile(r.root, '5')) };
+}
+test('v0.13.2: one finding held in the pushes of three phases is one card and one notice; its allow pushes them all', async () => {
+  const { r, ctx, rec, notes, rec4, rec5 } = await sameFinding();
+  assert.deepEqual([rec4().refusal, rec4().sameAs, rec4().card, rec5().sameAs], [rec.refusal, '3', undefined, '3']);
+  assert.deepEqual([cardsOf(r), notes.map((n) => [n.key, n.vars.phase])], [[`3/${rec.card}`], [['pushRefused', '3']]]);
+  // each stands until it is pushed, and is named by status and the brief
+  assert.deepEqual(standingRefusals(r.root).map((x) => [x.phase, x.same]), [['3', null], ['4', '3'], ['5', '3']]);
+  // the checks in between ask nothing again
+  await pushTick(ctx, later(9));
+  assert.deepEqual([cardsOf(r).length, notes.length], [1, 1]);
+  answerQuestion({ root: r.root, phase: '3', id: rec.card, option: allowOpt(openCards(r)[0]), by: 'telegram', now: later(10), commit: NO_COMMIT });
+  await pushTick(ctx, later(11));
+  assert.deepEqual([rec4().outcome, rec5().outcome, r.remoteHead()], ['pushed', 'pushed', r.sh('rev-parse', 'HEAD')]);
+  assert.deepEqual([cardsOf(r), notes.map((n) => [n.key, n.vars.phase])], [[], [['pushRefused', '3'], ['pushAllowed', '3']]]);
+});
+
+test('v0.13.2: once the phase that holds the card is pushed by hand, the others are scanned again: pushed when the remote holds the lines, else asked on a card of their own', async () => {
+  const { r, ctx, sha, notes, rec4, rec5 } = await sameFinding();
+  // the user pushes phase 3's commit alone: what the scan found is on the remote now
+  r.sh('push', '-q', 'origin', `${sha}:refs/heads/main`);
+  await pushTick(ctx, later(20));
+  await pushTick(ctx, later(21));
+  assert.deepEqual([rec4().outcome, rec5().outcome, r.remoteHead(), cardsOf(r)], ['pushed', 'pushed', r.sh('rev-parse', 'HEAD'), []]);
+  assert.deepEqual(notes.map((n) => n.key), ['pushRefused']);
+  // a refusal whose holder went another way (its push failed, say) is asked by the next phase, and told
+  const b = await sameFinding();
+  const rec3 = readJson(recordFile(b.r.root, '3'));
+  writeJsonAtomic(recordFile(b.r.root, '3'), { ...rec3, outcome: 'failed', reason: 'made up', card: undefined });
+  await pushTick(b.ctx, later(20));
+  assert.deepEqual([Boolean(b.rec4().card), b.rec4().sameAs, b.rec5().card, b.notes.filter((n) => n.key === 'pushRefused').map((n) => n.vars.phase)], [true, undefined, undefined, ['3', '4']]);
 });
 
 test('#43: the card\'s allow is never taken by turbo, a standing rule or the assistant, and an answer about another refusal allows nothing', async () => {

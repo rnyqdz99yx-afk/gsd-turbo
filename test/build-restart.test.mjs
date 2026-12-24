@@ -9,7 +9,7 @@ import { tmpDir } from './helpers/tmp.mjs';
 import { adoptRound, openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
 import { readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
-import { loadBuildState, setSlice } from '../lib/build-queue.mjs';
+import { clearCutGit, loadBuildState, setSlice } from '../lib/build-queue.mjs';
 import { runDir, slotRecordFile } from '../lib/paths.mjs';
 import { lintSlices } from '../lib/slice-lint.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
@@ -146,6 +146,43 @@ test('a slice merge that was ended while git wrote the files is taken back; a ch
   assert.equal(res.outcome, 'failed');
   assert.match(res.cards[0]?.question ?? '', /cannot be merged/);
   assert.equal(fs.readFileSync(path.join(o.root, 'package.json'), 'utf8'), '{"name":"mine"}\n');
+});
+
+// a sitting in the slot, or the user in their own checkout: a conflict of a slice solved by hand and not committed yet. Taking
+// that merge back would throw the solution away, and git keeps no copy of it
+test('a merge of a slice in which somebody solved a conflict by hand is never taken back; one that is git\'s own work is', async () => {
+  const r = await rig();
+  r.write('src/a.js', 'module.exports = () => 0;\n');
+  r.write('src/keep.js', 'module.exports = 0;\n');
+  r.commit('feat: an older a');
+  const { branch } = built(r, '05-01', { ...sliceFiles('a'), 'src/keep.js': 'module.exports = 1;\n' });
+  r.write('src/a.js', 'module.exports = () => 7;\n');
+  r.write('src/keep.js', 'module.exports = 2;\n');
+  r.commit('feat: another a');
+  const tip = r.git('rev-parse', branch);
+  const merge = (what) => assert.throws(() => r.git('merge', '--no-ff', '-m', 'x', what));
+  const inMerge = () => fs.existsSync(gitPath(r, 'MERGE_HEAD'));
+  const clear = (slot) => clearCutGit(r.root, { slot }, { sleep() {} });
+  const solutions = [
+    // solved in one file, the marks still in the other; both taken as this side has them; staged or not
+    () => r.write('src/a.js', 'module.exports = () => [0, 7];\n'),
+    () => r.git('checkout', '-q', '--ours', '--', 'src/a.js', 'src/keep.js'),
+    () => { r.write('src/a.js', 'module.exports = () => [0, 7];\n'); r.write('src/keep.js', 'module.exports = 3;\n'); r.git('add', '-A'); },
+  ];
+  for (const solve of solutions) {
+    for (const slot of [true, false]) {
+      merge(tip);
+      solve();
+      const was = ['src/a.js', 'src/keep.js'].map((x) => fs.readFileSync(path.join(r.root, x), 'utf8'));
+      assert.deepEqual([clear(slot), inMerge()], [[], true], String(solve));
+      assert.deepEqual(['src/a.js', 'src/keep.js'].map((x) => fs.readFileSync(path.join(r.root, x), 'utf8')), was);
+      r.git('merge', '--abort');
+    }
+  }
+  // the build's own, ended before it could take the conflict back itself
+  merge(tip);
+  assert.match(clear(true).join('\n'), /took back the merge of turbo-build\/05-01, ended before its commit/);
+  assert.deepEqual([inMerge(), r.git('status', '--porcelain', '--untracked-files=no')], [false, '']);
 });
 
 test('a finished slice whose merge a held lock blocked is merged after Try again, never built a second time; in a checkout of the user\'s own the lock stays', { timeout: 180000 }, async (t) => {

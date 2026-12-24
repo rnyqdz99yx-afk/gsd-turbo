@@ -981,6 +981,14 @@ function runSection(t, view, v, columns) {
   return box({ flexDirection: 'column' }, rows);
 }
 
+// v0.13.2: one address per card, its phase and its id. A phase's own questions are numbered within the phase, so two
+// lanes that each ask their first one show two cards ask-1: by the id alone «Your own answer…» opened a field in both, and
+// the words went to the phase drawn first. The controls carry the revision too: Claude Code finds a pressed button
+// again by its key after a redraw, and one pressed under the old text must not reach the new.
+export const cardKey = (q) => clean(`${q?.phase ?? ''}:${q?.id}`);
+const revOf = (q) => (Number.isInteger(q?.rev) && q.rev > 0 ? q.rev : 1);
+const shownKey = (q) => `${cardKey(q)}:${revOf(q)}`;
+
 // One question as a card: whether the phase waits for it (red) or it can be answered ahead (dim), the question in bold
 // with where it comes from, its context dim, the options listed in full when a button would cut one or an option has a
 // description, a row of option buttons (number and text, ★ and the primary look for the recommended one) and, on a row
@@ -988,7 +996,8 @@ function runSection(t, view, v, columns) {
 function questionCard(t, view, q, field) {
   const id = String(q.id);
   // the revision drawn (S1: every question starts at rev 1); turbo-run answer gets it as --rev
-  const question = { id, phase: String(q.phase ?? ''), rev: Number.isInteger(q.rev) && q.rev > 0 ? q.rev : 1 };
+  const question = { id, phase: String(q.phase ?? ''), rev: revOf(q) };
+  const key = shownKey(question);
   const plain = planWords(t, { plan: q.plan == null ? null : cut(q.plan, 20), task: q.task == null ? null : cut(q.task, 10) }) ?? (question.phase === 'annotate' ? t.markup : question.phase ? t.phaseOnly(cut(question.phase, 20)) : null);
   // Stage 4 (spec §8): the lane the question's phase runs in (`plan 34-02, task 3 · lane 2`)
   const slot = laneSlot(view, question.phase);
@@ -997,10 +1006,10 @@ function questionCard(t, view, q, field) {
   const running = Boolean(view.supervisor?.running) && list(view.lanes).some((l) => String(l.phase) === question.phase && l.status === 'running');
   const options = list(q.options).map((o, i) => ({ n: i + 1, label: cut(typeof o === 'string' ? o : o?.label ?? '', LABEL_MAX), description: cut(o?.description ?? '', CARD_TEXT_MAX), recommended: o?.recommended === true }));
   const listed = options.some((o) => o.description || textWidth(o.label) > BUTTON_MAX);
-  const buttons = options.map((o) => ({ type: 'Button', props: { key: `q:${id}:${o.n}`, label: `${o.n}. ${cut(o.label, BUTTON_MAX)}${o.recommended ? ' ★' : ''}`, ...(o.recommended ? { variant: 'primary' } : {}) }, press: { question, option: o.n, label: o.label } }));
-  const other = q.allowOther === false ? null : field.inputFor === id
-    ? { type: 'Input', props: { key: `q:${id}:text`, label: t.answer, placeholder: t.answerHint, value: field.draft, submitLabel: t.send, autoFocus: true }, input: { question } }
-    : { type: 'Button', props: { key: `q:${id}:other`, label: t.other }, press: { question, other: true } };
+  const buttons = options.map((o) => ({ type: 'Button', props: { key: `q:${key}:${o.n}`, label: `${o.n}. ${cut(o.label, BUTTON_MAX)}${o.recommended ? ' ★' : ''}`, ...(o.recommended ? { variant: 'primary' } : {}) }, press: { question, option: o.n, label: o.label } }));
+  const other = q.allowOther === false ? null : field.inputFor === key
+    ? { type: 'Input', props: { key: `q:${key}:text`, label: t.answer, placeholder: t.answerHint, value: field.draft, submitLabel: t.send, autoFocus: true }, input: { question } }
+    : { type: 'Button', props: { key: `q:${key}:other`, label: t.other }, press: { question, other: true } };
   return box({ flexDirection: 'column', borderStyle: 'round', borderColor: (holds ? TONES.bad : TONES.warn).color, paddingX: 1 },
     holds ? text(toned('bad', { bold: true }), t.holds) : text(TONES.dim, t.ahead(running)),
     text({ bold: true, wrap: 'wrap' }, cut(q.question || q.header || '', QUESTION_MAX), where ? text(TONES.dim, ` (${where})`) : null),
@@ -1378,8 +1387,8 @@ export function diffViews(prev, next, seen = lanesSeen(prev)) {
   if (!prev) return { toasts: [], seen: { ...seen, ...lanesSeen(next) } };
   const t = textOf(next);
   const out = [];
-  const asked = new Set(shownQuestions(prev).map((q) => q.id));
-  const fresh = shownQuestions(next).filter((q) => !asked.has(q.id));
+  const asked = new Set(shownQuestions(prev).map(cardKey));
+  const fresh = shownQuestions(next).filter((q) => !asked.has(cardKey(q)));
   const asks = (q) => cut(q.question || q.header || '', 80);
   if (fresh.length === 1) out.push(fresh[0].phase === 'annotate' ? t.newMarkupQuestion(asks(fresh[0])) : t.newQuestion(cut(fresh[0].phase ?? '', 20), asks(fresh[0])));
   else if (fresh.length > 1) out.push(t.newQuestions(fresh.length));
@@ -1556,20 +1565,21 @@ export function nodeCandidates({ pathVar, windows }) {
   return out;
 }
 
-// The "Other…" field: { inputFor (the question whose field is open), draft (what is typed), draftFor (its question) }.
+// The "Other…" field: { inputFor (the card whose field is open, as drawn: shownKey, so a question that changed closes
+// it), draft (what is typed), draftFor (its card: cardKey, so the draft outlives the change) }.
 export const NO_FIELD = Object.freeze({ inputFor: null, draft: '', draftFor: null });
 
-// Opens the field of question id, with the text typed for it before (kept after a changed question), else empty.
-export const openField = (field, id) => ({ inputFor: id, draft: field.draftFor === id ? field.draft : '', draftFor: id });
+// Opens the field of a card's question ({ id, phase, rev }, as its controls carry it), with the text typed for it before (kept after a changed question), else empty.
+export const openField = (field, q) => ({ inputFor: shownKey(q), draft: field.draftFor === cardKey(q) ? field.draft : '', draftFor: cardKey(q) });
 
 // After `turbo-run answer` exits (S1's codes): 0 answered and 3 already answered close the field and drop its
 // draft; 4 (the question changed since it was drawn) closes it and keeps the draft; 1 refused and 2 usage leave
 // both, so the owner can rephrase.
-export function afterAnswer(field, id, code) {
+export function afterAnswer(field, q, code) {
   const settled = code === 0 || code === 3;
-  const drop = settled && field.draftFor === id;
+  const drop = settled && field.draftFor === cardKey(q);
   return {
-    inputFor: field.inputFor === id && (settled || code === 4) ? null : field.inputFor,
+    inputFor: field.inputFor === shownKey(q) && (settled || code === 4) ? null : field.inputFor,
     draft: drop ? '' : field.draft,
     draftFor: drop ? null : field.draftFor,
   };
@@ -1577,8 +1587,8 @@ export function afterAnswer(field, id, code) {
 
 // A draft lives as long as its question is open in the view.
 export function keepDraft(field, view) {
-  if (field.draftFor === null || shownQuestions(view).some((q) => String(q.id) === field.draftFor)) return field;
-  return { inputFor: field.inputFor === field.draftFor ? null : field.inputFor, draft: '', draftFor: null };
+  if (field.draftFor === null || shownQuestions(view).some((q) => cardKey(q) === field.draftFor)) return field;
+  return { inputFor: field.inputFor?.startsWith(`${field.draftFor}:`) ? null : field.inputFor, draft: '', draftFor: null };
 }
 
 // Joins with "/", which Windows accepts too; a trailing separator of dir is dropped (C:\ → C:/x, / → /x).

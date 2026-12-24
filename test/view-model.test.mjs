@@ -149,7 +149,7 @@ test('the pane is coloured by state with real element props: verdict, sign of li
   assert.deepEqual([ask.props.bold, ask.children[1].props], [true, { dimColor: true }], 'the question bold, where it comes from dim');
   const [optionsRow, otherRow] = card.children.slice(-2);
   assert.deepEqual(optionsRow.props, { flexDirection: 'row', columnGap: 2, flexWrap: 'wrap', paddingLeft: 2 }, 'option buttons on their own indented row');
-  assert.deepEqual([otherRow.props, otherRow.children.map((c) => c.props.key)], [{ flexDirection: 'row', paddingLeft: 2 }, ['q:q1:other']], 'Other… on a row of its own');
+  assert.deepEqual([otherRow.props, otherRow.children.map((c) => c.props.key)], [{ flexDirection: 'row', paddingLeft: 2 }, ['q:32:q1:1:other']], 'Other… on a row of its own');
   assert.deepEqual(controls(tree).map((c) => [c.props.label, c.props.variant]), [['1. Yes, by the gate ★', 'primary'], ['2. Stop', undefined], ['Your own answer…', undefined]]);
   assert.equal(textNode(tree, 'Supervisor running').props.dimColor, true);
   assert.deepEqual(TONES, { ok: { color: 'success' }, warn: { color: 'warning' }, bad: { color: 'error' }, dim: { dimColor: true }, plain: {} }, 'theme keys: the colours follow the theme');
@@ -359,9 +359,9 @@ test('the pane width cuts what a helper does, never its time (review nit: a 131-
 test('question cards: the press carries the phase, the id, the rev drawn and the 1-based option; keys stay unique per question', () => {
   const tree = render(view());
   const [one, two, other] = controls(tree);
-  assert.deepEqual(one, { type: 'Button', props: { key: 'q:q1:1', label: '1. Yes, by the gate' }, press: { question: { id: 'q1', phase: '32', rev: 1 }, option: 1, label: 'Yes, by the gate' } });
-  assert.deepEqual([two.props.key, two.press.option], ['q:q1:2', 2]);
-  assert.deepEqual(other, { type: 'Button', props: { key: 'q:q1:other', label: 'Your own answer…' }, press: { question: { id: 'q1', phase: '32', rev: 1 }, other: true } });
+  assert.deepEqual(one, { type: 'Button', props: { key: 'q:32:q1:1:1', label: '1. Yes, by the gate' }, press: { question: { id: 'q1', phase: '32', rev: 1 }, option: 1, label: 'Yes, by the gate' } });
+  assert.deepEqual([two.props.key, two.press.option], ['q:32:q1:1:2', 2]);
+  assert.deepEqual(other, { type: 'Button', props: { key: 'q:32:q1:1:other', label: 'Your own answer…' }, press: { question: { id: 'q1', phase: '32', rev: 1 }, other: true } });
   assert.equal(controls(render(view({ questions: [{ ...view().questions[0], rev: 3 }] })))[0].press.question.rev, 3);
   const noOther = render(view({ questions: [{ id: 'q9', phase: '7', question: 'Plug in the device', options: [{ label: 'I will when asked' }], allowOther: false, state: 'open' }] }));
   assert.deepEqual(controls(noOther).map((c) => c.props.label), ['1. I will when asked']);
@@ -401,12 +401,41 @@ test('a sign-off card shows its whole context; other cards stay cut at 400 with 
   assert.ok(shownContext(q).endsWith('…'));
 });
 
+// review of 2026-12-24: a phase's own questions are numbered within the phase, so with two lanes both first ones are
+// ask-1. By the id alone «Your own answer…» opened a field in both cards (the first drawn took the keyboard, so the words
+// went to the other phase), their buttons had one key, and the second question raised no toast.
+test('two phases that each ask ask-1: every control has its own key, one field opens, on the card it was pressed on, and the second question has its toast', () => {
+  const ask = (phase) => ({ id: 'ask-1', phase, plan: null, task: null, kind: 'decision', header: '', question: `Phase ${phase}: which one?`, options: [{ label: 'Yes' }, { label: 'No' }], allowOther: true, state: 'open', rev: 1 });
+  const one = view({ questions: [ask('34')] });
+  const both = view({ questions: [ask('34'), ask('36')] });
+  assert.deepEqual(toastsFor(one, both), ['New question (phase 36): “Phase 36: which one?”']);
+  const keys = controls(render(both)).map((c) => c.props.key);
+  assert.equal(new Set(keys).size, 6, keys.join(' '));
+  const press = controls(render(both)).filter((c) => c.press?.other)[1].press;
+  assert.equal(press.question.phase, '36');
+  const field = { ...openField(NO_FIELD, press.question), draft: 'only for signed-in people' };
+  const inputs = (f, v = both) => controls(render(v, { field: f })).filter((c) => c.type === 'Input');
+  assert.deepEqual(inputs(field).map((c) => [c.input.question.phase, c.props.value]), [['36', 'only for signed-in people']]);
+  // an answer to the other phase's ask-1 leaves the field, and what is typed in it, alone
+  assert.deepEqual(afterAnswer(field, { id: 'ask-1', phase: '34', rev: 1 }, 0), field);
+  assert.deepEqual(keepDraft(field, one), NO_FIELD, 'its own question left the view');
+  assert.equal(keepDraft(field, both), field);
+  // the question changed while the owner types: the field closes over the new text, the draft waits for them
+  const moved = view({ questions: [ask('34'), { ...ask('36'), question: 'Phase 36: another one?', rev: 2 }] });
+  assert.deepEqual(inputs(field, moved), []);
+  const again = controls(render(moved, { field })).filter((c) => c.press?.other)[1].press.question;
+  assert.deepEqual(inputs(openField(field, again), moved).map((c) => [c.input.question.rev, c.props.value]), [[2, 'only for signed-in people']]);
+  // nor does a button pressed under the old text reach the new one: its key is gone with the revision
+  const at = (v) => controls(render(v)).filter((c) => c.press?.question.phase === '36').map((c) => c.props.key);
+  assert.equal(at(moved).some((k) => at(both).includes(k)), false);
+});
+
 test('the Other… field is drawn open, with what was typed, for the question it belongs to', () => {
-  const typing = { inputFor: 'q1', draft: 'go on', draftFor: 'q1' };
+  const typing = { inputFor: '32:q1:1', draft: 'go on', draftFor: '32:q1' };
   const field = controls(render(view(), { field: typing })).at(-1);
-  assert.deepEqual(field, { type: 'Input', props: { key: 'q:q1:text', label: 'Your answer', placeholder: 'type and press Enter', value: 'go on', submitLabel: 'send', autoFocus: true }, input: { question: { id: 'q1', phase: '32', rev: 1 } } });
+  assert.deepEqual(field, { type: 'Input', props: { key: 'q:32:q1:1:text', label: 'Your answer', placeholder: 'type and press Enter', value: 'go on', submitLabel: 'send', autoFocus: true }, input: { question: { id: 'q1', phase: '32', rev: 1 } } });
   assert.deepEqual(controls(render(view(RU), { field: typing })).at(-1).props.label, 'Ваш ответ');
-  assert.equal(controls(render(view(), { field: { ...typing, inputFor: 'q7' } })).at(-1).props.key, 'q:q1:other');
+  assert.equal(controls(render(view(), { field: { ...typing, inputFor: '32:q7:1' } })).at(-1).props.key, 'q:32:q1:1:other');
 });
 
 test('render before the first read, after a failed read (the last good view below the error), and without a supervisor; the mod\'s own errors in the view\'s language', () => {
@@ -688,15 +717,16 @@ test('node is looked for in absolute PATH directories only: a node.exe in the pr
 });
 
 test('the Other… field after an answer: 0 and 3 close it and drop the draft, 4 closes it and keeps the draft, 1 and 2 leave both; a draft dies with its question (Review Focus 3)', () => {
-  const typing = { inputFor: 'q1', draft: 'go on', draftFor: 'q1' };
-  assert.deepEqual(openField(NO_FIELD, 'q1'), { inputFor: 'q1', draft: '', draftFor: 'q1' });
-  for (const code of [0, 3]) assert.deepEqual(afterAnswer(typing, 'q1', code), NO_FIELD, String(code));
-  const changed = afterAnswer(typing, 'q1', 4);
-  assert.deepEqual(changed, { inputFor: null, draft: 'go on', draftFor: 'q1' });
-  assert.deepEqual(openField(changed, 'q1'), typing, 'reopened with the kept text');
-  assert.deepEqual(openField(changed, 'q2'), { inputFor: 'q2', draft: '', draftFor: 'q2' });
-  for (const code of [1, 2]) assert.deepEqual(afterAnswer(typing, 'q1', code), typing, String(code));
-  assert.deepEqual(afterAnswer(typing, 'q2', 0), typing, 'an answer to another question leaves the field alone');
+  const [q1, q2] = ['q1', 'q2'].map((id) => ({ id, phase: '32', rev: 1 }));
+  const typing = { inputFor: '32:q1:1', draft: 'go on', draftFor: '32:q1' };
+  assert.deepEqual(openField(NO_FIELD, q1), { inputFor: '32:q1:1', draft: '', draftFor: '32:q1' });
+  for (const code of [0, 3]) assert.deepEqual(afterAnswer(typing, q1, code), NO_FIELD, String(code));
+  const changed = afterAnswer(typing, q1, 4);
+  assert.deepEqual(changed, { inputFor: null, draft: 'go on', draftFor: '32:q1' });
+  assert.deepEqual(openField(changed, q1), typing, 'reopened with the kept text');
+  assert.deepEqual(openField(changed, q2), { inputFor: '32:q2:1', draft: '', draftFor: '32:q2' });
+  for (const code of [1, 2]) assert.deepEqual(afterAnswer(typing, q1, code), typing, String(code));
+  assert.deepEqual(afterAnswer(typing, q2, 0), typing, 'an answer to another question leaves the field alone');
   assert.equal(keepDraft(changed, view()), changed);
   assert.deepEqual(keepDraft(changed, view({ questions: [] })), NO_FIELD);
   assert.deepEqual(keepDraft(typing, view({ questions: [] })), NO_FIELD);
@@ -1619,7 +1649,7 @@ test('review: remaining [] says nothing about the end of the run; a lane being m
 test('a live sitting\'s stop card has no Done button: the way in as its question and only the own-words field (journal 2026-10-14)', () => {
   const q = { id: '33-16-t2', phase: '33', plan: '33-16', task: '2', kind: 'human-action', sitting: true, stopped: true, question: 'A live sitting with you: run /turbo-autonomous attend 33 in a new Claude Code window, and the phase conducts this step there together with you.', context: 'The step: Live check of the tray app.', options: [], allowOther: true, state: 'open', rev: 3 };
   const tree = render(view({ questions: [q] }));
-  assert.deepEqual(controls(tree).map((c) => c.props.key), ['q:33-16-t2:other']);
+  assert.deepEqual(controls(tree).map((c) => c.props.key), ['q:33:33-16-t2:3:other']);
   assert.ok(paneLines(tree).some((l) => l.includes('/turbo-autonomous attend 33')), paneLines(tree).join('\n'));
 });
 

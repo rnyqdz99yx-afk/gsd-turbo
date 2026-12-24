@@ -146,7 +146,7 @@ test('preflight words: plain, in the config language, the mark the build reads, 
 
 // A committed project: src/a.js and its green test (b: red with red: true), test.full node --test, and lanes.preflight.
 function project({ pf = { check: 'ready', command: 'up', timeout_seconds: 2 }, red = false, lang = 'en' } = {}) {
-  const repo = tmpGitRepo();
+  const repo = agree(tmpGitRepo());
   const w = (f, t) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), t); };
   w('package.json', JSON.stringify({ name: 't', type: 'module', scripts: { test: 'node --test' } }));
   w('src/a.js', 'export const a = 1;\n');

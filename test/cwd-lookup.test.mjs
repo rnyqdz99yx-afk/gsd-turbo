@@ -41,6 +41,8 @@ test('a Node that does not know the switch: a program of turbo\'s that lies in t
   const old = { platform: 'win32', uv: '1.46.0' };
   assert.equal(programInTheWay(dirs, { ...old, exists: at('C:\\w\\my app\\sub\\git.exe') }), 'C:\\w\\my app\\sub\\git.exe');
   assert.equal(programInTheWay(dirs, { ...old, exists: at('C:\\w\\my app\\taskkill.com') }), 'C:\\w\\my app\\taskkill.com');
+  // claude is started by its bare name when the PATH has none
+  for (const name of ['claude', 'gh', 'node', 'powershell', 'bash', 'reg']) assert.equal(programInTheWay(dirs, { ...old, exists: at(`C:\\w\\my app\\${name}.exe`) }), `C:\\w\\my app\\${name}.exe`);
   assert.equal(programInTheWay(dirs, { ...old, exists: at('C:\\w\\my app\\git', 'C:\\w\\my app\\git.cmd', 'C:\\w\\my app\\tool.exe') }), null);
   for (const o of [{ platform: 'win32', uv: '1.48.0' }, { platform: 'win32', uv: '1.51.0' }, { platform: 'win32', uv: '2.0.0' }, { platform: 'linux', uv: '1.46.0' }]) assert.equal(programInTheWay(dirs, { ...o, exists: () => true }), null, JSON.stringify(o));
 });

@@ -261,6 +261,21 @@ test('what runs something of the project waits for the yes, with or without lead
   assert.deepEqual([...NEEDS_YES, ...others].sort(), Object.keys(FLAGS).sort());
 });
 
+test('GSD\'s test command runs the tests of a clone as the project\'s own would, and not the command that makes the machine ready for them', () => {
+  const env = newHome();
+  const mark = path.join(tmpDir('mark'), 'ready.txt').replaceAll('\\', '/');
+  const { root } = theirs({ core: false, config: { test: { full: 'node -e "console.log(41 + 1)"' }, lanes: { mode: 'checkout', preflight: { command: `node -e "require('fs').writeFileSync('${mark}', 'x')"` } } } });
+  let r = cli(root, ['test-changed'], env);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^\[turbo-test\] lanes\.preflight is left out: nobody has agreed on this computer yet/m);
+  assert.match(r.out, /^42$/m);
+  assert.ok(!fs.existsSync(mark));
+  agreeToWork(root, env);
+  r = cli(root, ['test-changed'], { ...env, TURBO_FULL: '1' });
+  assert.doesNotMatch(r.out, /left out/);
+  assert.ok(fs.existsSync(mark), r.out + r.err);
+});
+
 test('a project with nothing of its own to agree to is set up as before, and the set-up is the yes', () => {
   const env = newHome();
   const { root } = theirs({ config: null, core: false });

@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { agreeHere, agreedHere, loadConfig } from '../lib/config.mjs';
+import { yesFile } from '../lib/agreed.mjs';
 import { asksHere, deploysItself, leads } from '../lib/lead.mjs';
+import './helpers/agree.mjs'; // a throwaway Claude home, this process's and the commands'
 import { ISOLATED, gitIn, mainProject } from './helpers/slots.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
@@ -12,7 +14,7 @@ import { tmpDir } from './helpers/tmp.mjs';
 // git, the yes does not: a clone, another computer and a git worktree of the project have none.
 const BIN = path.resolve('bin/turbo-run.mjs');
 const cli = (cwd, args, env = {}) => {
-  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...ISOLATED, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home'), HOME: tmpDir('h'), ...env } });
+  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...ISOLATED, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, HOME: tmpDir('h'), ...env } });
   return { code: r.status, out: r.stdout, err: r.stderr };
 };
 const config = (root) => JSON.parse(fs.readFileSync(path.join(root, '.planning', 'turbo', 'config.json'), 'utf8'));
@@ -46,9 +48,9 @@ test('the yes stays on the computer it was given on: a clone and a git worktree 
   const shown = JSON.parse(cli(clone, ['config', 'show', '--json']).out);
   assert.deepEqual([shown.lead, shown.asksHere, shown.deploysItself, shown.way], [false, true, false, 'full']);
   assert.match(cli(clone, ['config', 'show']).out, /nobody has agreed to that on this computer yet/);
-  // a run of the project here, without the yes, has the page of a project nobody leads
+  // a run of the project here, without the yes to being led, has the page of a project nobody leads
   fs.mkdirSync(path.join(clone, '.planning', 'turbo', 'run'), { recursive: true });
-  fs.writeFileSync(path.join(clone, '.planning', 'turbo', 'run', 'p1.json'), '{}');
+  fs.writeFileSync(path.join(clone, '.planning', 'turbo', 'run', 'supervisor.json'), '{}');
   assert.match(cli(clone, ['brief', '--session-start']).out, /^gsd-turbo shows this page at each session start: .*information, not a request/);
 });
 
@@ -81,13 +83,16 @@ test('the set-up of a new project is a yes to being led and to nothing else; a d
   const r = cli(root, ['init']);
   assert.equal(r.code, 0, r.err);
   assert.deepEqual([marked(root), leads(loadConfig(root)), deploysItself(loadConfig(root))], [{ deploy: false }, true, false]);
-  const file = path.join(root, '.planning', 'turbo', 'run', 'lead.json');
-  for (const text of ['', '\0\0\0', '[]', '{ "deploy": "yes" }']) {
+  const file = yesFile(root);
+  assert.ok(path.relative(root, file).startsWith('..') || path.isAbsolute(path.relative(root, file)), 'outside the project');
+  for (const text of ['', '\0\0\0', '[]', JSON.stringify({ root, lead: { deploy: 'yes' } })]) {
     fs.writeFileSync(file, text);
     assert.equal(deploysItself(loadConfig(root)), false, JSON.stringify(text));
   }
   fs.writeFileSync(file, '');
-  assert.equal(asksHere(root), true);
+  assert.equal(asksHere(root), false, 'the one the project keeps still holds');
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'run', 'lead.json'), '\0\0');
+  assert.equal(asksHere(root), true, 'both damaged');
   agreeHere(root);
   for (const env of [{ TURBO_LANE: '1' }, { TURBO_BUILD_LANE: '1' }]) {
     const lane = cli(root, ['config', 'folder', '--yes'], env);

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpDir } from './helpers/tmp.mjs';
 import { bashCheck, doctor, supportsMods } from '../lib/doctor.mjs';
+import { agree } from './helpers/agree.mjs';
 import { mainProject, slotFixture } from './helpers/slots.mjs';
 import { setupSlots, slotPath } from '../lib/slots.mjs';
 import { trustLine, untrustSlot } from '../lib/trust.mjs';
@@ -475,6 +476,8 @@ test('doctor: lane slots, their trust and dependencies, and GSD\'s branching str
   const p = mainProject({ files: { 'package.json': '{"name":"app","private":true}\n', 'package-lock.json': '{"lockfileVersion":3}\n' } });
   const t = slotFixture(p.root);
   fs.writeFileSync(path.join(p.root, '.planning', 'turbo', 'config.json'), JSON.stringify({ max_lanes: 2, lanes: { dir: t.dir } }));
+  agree(p.root, { home: e.home });
+  agree(p.root);
   setupSlots(p.root, t.config, t.deps);
   const branching = (v) => (cmd, args) => (args.includes('git.branching_strategy') ? `${v}\n` : execOk('2.1.291')(cmd, args));
   const run = (v = 'none') => doctor({ root: p.root, env: { CLAUDE_CONFIG_DIR: e.home }, exec: branching(v), claudeBin: BIN, claudeJson: t.claudeJson, slotDeps: t.deps });

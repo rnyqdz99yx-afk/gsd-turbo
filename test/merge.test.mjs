@@ -98,7 +98,7 @@ test('HEAD != base only by other phases\' planning files (prep merges): merged a
 });
 
 // the leading session commits its journal the hour something is decided, also while a phase waits for its merge
-test('HEAD != base only by the journal and its archive: merged at once, no round, and the merge holds main\'s journal as it was; beside a code file, or changed by the lane too, it still reintegrates', async () => {
+test('HEAD != base only by the journal and its archive: merged at once, no round, and the merge holds main\'s journal as it was; beside a code file it still reintegrates; changed by the lane too, it is main\'s', async () => {
   const files = Object.values(JOURNAL_PLACES).flatMap((x) => [x.journal, x.archive]);
   assert.deepEqual(files, ['.planning/CONTROLLER-JOURNAL.md', '.planning/milestones/controller-journal-archive.md', '.claude/CONTROLLER-JOURNAL.md', '.claude/controller-journal-archive.md']);
   const p = laneProject({ files: { [files[0]]: '- NOW (t1): one\n' } });
@@ -125,18 +125,19 @@ test('HEAD != base only by the journal and its archive: merged at once, no round
   code.commitMain('feat: a small fix, with the journal');
   assert.equal((await mergeReady(mergeCtx(code).ctx, laneOf(code))).outcome, 'reintegrate');
 
-  // the lane changed it too: the merge could conflict
+  // the lane changed it too: main's stands all the same (v0.13.3, lib/main-owns.mjs)
   const own = laneProject({ files: { [files[2]]: '- NOW (t1): one\n' } });
   finishPhase(own, { code: { 'src/feature.js': 'export const feature = 1;\n', [files[2]]: '- NOW (lane): mine\n' } });
   reportReady(own);
   own.writeMain(files[2], '- NOW (t2): two\n');
   own.commitMain('docs: the journal');
-  assert.equal((await mergeReady(mergeCtx(own).ctx, laneOf(own))).outcome, 'reintegrate');
+  assert.equal((await mergeReady(mergeCtx(own).ctx, laneOf(own))).outcome, 'merged');
+  assert.equal(own.inMain('show', `HEAD:${files[2]}`), '- NOW (t2): two');
 });
 
 // #32: an answer given while a phase waits for its merge is committed on main as turbo's own record («docs(turbo): …
 // answer …»); each one cost the closing phase a reintegrate round and a full test run, three used the rounds up
-test('HEAD != base only by turbo\'s own records under .planning/turbo (answer commits): merged at once, no round; beside a code file, or in a record the lane changed too, it still reintegrates', async () => {
+test('HEAD != base only by turbo\'s own records under .planning/turbo (answer commits): merged at once, no round; beside a code file, or in a record the lane changed too, it still reintegrates; the others the lane changed are main\'s', async () => {
   const p = laneProject({ files: { '.planning/turbo/answers/p3.json': '[]\n' } });
   finishPhase(p);
   const rec = reportReady(p) && readLaneStatus(p.root, '3');
@@ -173,13 +174,18 @@ test('HEAD != base only by turbo\'s own records under .planning/turbo (answer co
   code.commitMain('feat: another phase merged first, with an answer');
   assert.equal((await mergeReady(mergeCtx(code).ctx, laneOf(code))).outcome, 'reintegrate');
 
-  // a record the lane changed too could conflict: a round as before
-  const own = laneProject({ files: { '.planning/turbo/answers/p3.json': '[]\n' } });
-  finishPhase(own, { code: { 'src/feature.js': 'export const feature = 1;\n', '.planning/turbo/answers/p3.json': '[{"id":"ask-0"}]\n' } });
-  reportReady(own);
-  own.writeMain('.planning/turbo/answers/p3.json', '[{"id":"ask-2"}]\n');
-  own.commitMain('docs(turbo): assistant\'s answer ask-2 (phase 3)');
-  assert.equal((await mergeReady(mergeCtx(own).ctx, laneOf(own))).outcome, 'reintegrate');
+  // the one record that is the lane's own, changed on both sides, could conflict: a round as before. The others never do
+  // (v0.13.3): main's copy stands
+  for (const [record, outcome] of [['.planning/turbo/gates/p3.json', 'reintegrate'], ['.planning/turbo/DECISIONS.md', 'merged'], ['.planning/turbo/answers/p3.json', 'merged']]) {
+    const own = laneProject({ files: { [record]: '[]\n' } });
+    finishPhase(own, { code: { 'src/feature.js': 'export const feature = 1;\n', [record]: '[{"id":"ask-0"}]\n' } });
+    reportReady(own);
+    own.writeMain(record, '[{"id":"ask-2"}]\n');
+    own.commitMain('docs(turbo): assistant\'s answer ask-2 (phase 3)');
+    const r = await mergeReady(mergeCtx(own).ctx, laneOf(own));
+    assert.equal(r.outcome, outcome, r.reason);
+    assert.equal(own.inMain('show', `HEAD:${record}`), '[{"id":"ask-2"}]');
+  }
 });
 
 test('more than merge_rounds in a row: a card for the owner instead; the owner\'s wait (a hold) gives a fresh budget', async () => {

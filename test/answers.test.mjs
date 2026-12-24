@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { ACTION_PLAN, DECISION_PLAN, SITTING_PLAN, VERIFY_PLAN, writePhase } from './helpers/plans.mjs';
+import { ACTION_PLAN, DECISION_PLAN, DEPLOY_DECISION_PLAN, DEPLOY_VERIFY_PLAN, SITTING_PLAN, VERIFY_PLAN, writePhase } from './helpers/plans.mjs';
 import { DEFAULTS } from '../lib/config.mjs';
 import { askOwner, answersRel, classifyQuestions, readAnswers, readQuestions, refreshQuestions, stopQuestion, writeAnswers, writeQuestions } from '../lib/questions.mjs';
 import {
@@ -15,12 +15,14 @@ import { relaxCard } from '../lib/annotate.mjs';
 import { readParked } from '../lib/park.mjs';
 
 const NOW = new Date('2026-01-01T10:00:00.000Z');
-function project({ git = false } = {}) {
+function project({ git = false, decision = DECISION_PLAN, verify = VERIFY_PLAN } = {}) {
   const root = git ? tmpGitRepo() : tmpDir('ans');
-  writePhase(root, '32-auth', { '32-09-PLAN.md': DECISION_PLAN, '32-10-PLAN.md': VERIFY_PLAN, '32-11-PLAN.md': ACTION_PLAN });
+  writePhase(root, '32-auth', { '32-09-PLAN.md': decision, '32-10-PLAN.md': verify, '32-11-PLAN.md': ACTION_PLAN });
   refreshQuestions(root, '32');
   return root;
 }
+// the phase whose two checkpoints are deploys by their own words (the standing deploy rule's)
+const deployProject = () => project({ decision: DEPLOY_DECISION_PLAN, verify: DEPLOY_VERIFY_PLAN });
 const ask = (root, more) => answerQuestion({ root, phase: '32', now: NOW, laneRunning: true, ...more });
 const refused = (fn, re) => assert.throws(fn, (e) => e instanceof AnswerRefused && re.test(e.message));
 
@@ -138,44 +140,44 @@ const LANE_DATA = "It only chooses among the options you offered (the owner's ow
 const MAX = (more = {}) => ({ ...structuredClone(DEFAULTS), autonomy: 'max', deploy: { command: 'npm run deploy', snapshot: 'npm run snapshot', health: 'npm run health', rollback: 'npm run rollback' }, ...more });
 
 test('the standing deploy rule answers a deploy consent itself, with the deploy gate as its condition', () => {
-  const root = project();
+  const root = deployProject();
   classifyQuestions(root, '32', '32-09-t2=consent:deploy,32-10-t3=consent:deploy,32-11-t2=consent:deploy');
   assert.equal(deployReady(MAX()), true);
   assert.deepEqual(applyStandingRule({ root, phase: '32', config: MAX(), now: NOW, laneRunning: true }), ['32-09-t2', '32-10-t3']);
   const [d, v] = readAnswers(root, '32');
-  assert.deepEqual([d.by, d.answer, v.by, v.answer], ['standing-rule', 'clerk', 'standing-rule', 'approved']);
+  assert.deepEqual([d.by, d.answer, v.by, v.answer], ['standing-rule', 'now', 'standing-rule', 'approved']);
   assert.equal(d.condition, 'the checkpoint offers the options the plan lists; and the build checks are green, and the deploy runs through deploy.command, with deploy.snapshot first, deploy.health after it and deploy.rollback when the health check fails');
   assert.equal(readQuestions(root, '32').find((q) => q.id === '32-11-t2').state, 'open', 'a human action stays the owner\'s');
 });
 
 test('the standing rule needs autonomy max, all four deploy commands, consent:deploy and a plan-recommended option; never over the owner; CI joins the gate with push on', () => {
   for (const config of [MAX({ autonomy: 'standard' }), MAX({ deploy: { ...MAX().deploy, rollback: ' ' } })]) {
-    const root = project();
+    const root = deployProject();
     classifyQuestions(root, '32', '32-09-t2=consent:deploy');
     assert.equal(deployReady(config), false);
     assert.deepEqual(applyStandingRule({ root, phase: '32', config, laneRunning: true }), []);
   }
-  const consent = project();
+  const consent = deployProject();
   classifyQuestions(consent, '32', '32-09-t2=consent');
   assert.deepEqual(applyStandingRule({ root: consent, phase: '32', config: MAX(), laneRunning: true }), []);
   const plain = tmpDir('ans-plain');
-  writePhase(plain, '32-auth', { '32-09-PLAN.md': DECISION_PLAN.replace(' auto_select="clerk"', '') });
+  writePhase(plain, '32-auth', { '32-09-PLAN.md': DEPLOY_DECISION_PLAN.replace(' auto_select="now"', '') });
   refreshQuestions(plain, '32');
   classifyQuestions(plain, '32', '32-09-t2=consent:deploy');
   assert.deepEqual(applyStandingRule({ root: plain, phase: '32', config: MAX(), laneRunning: true }), [], 'nothing the plan recommends');
-  const first = project();
+  const first = deployProject();
   classifyQuestions(first, '32', '32-09-t2=consent:deploy');
   ask(first, { id: '32-09-t2', option: 2, by: 'session' });
   assert.deepEqual(applyStandingRule({ root: first, phase: '32', config: MAX(), laneRunning: true }), []);
-  assert.equal(readAnswers(first, '32')[0].answer, 'supabase');
-  const ci = project();
+  assert.equal(readAnswers(first, '32')[0].answer, 'later');
+  const ci = deployProject();
   classifyQuestions(ci, '32', '32-10-t3=consent:deploy');
   applyStandingRule({ root: ci, phase: '32', config: MAX({ push: { ...DEFAULTS.push, mode: 'after-phase', ci: 'github' } }), laneRunning: true });
   assert.match(readAnswers(ci, '32')[0].condition, /the build checks are green, CI is green on the pushed commit, and the deploy runs through deploy\.command/);
 });
 
 test('the standing rule never answers again a question whose standing-rule answer the executor reported unmet: the next answer is the owner\'s', () => {
-  const root = project();
+  const root = deployProject();
   classifyQuestions(root, '32', '32-10-t3=consent:deploy');
   assert.deepEqual(applyStandingRule({ root, phase: '32', config: MAX(), now: NOW, laneRunning: true }), ['32-10-t3']);
   assert.equal(stopQuestion(root, '32', '32-10-t3', { agentId: AG, unmet: true, now: NOW }).status, 'stopped');
@@ -192,7 +194,7 @@ test('own words lose C1 controls, bidi overrides and isolates and terminal escap
 });
 
 test('the standing rule never answers over the owner: after its answer was reported unmet and the owner answered, a second unmet goes back to the owner (D7)', () => {
-  const root = project();
+  const root = deployProject();
   classifyQuestions(root, '32', '32-10-t3=consent:deploy');
   assert.deepEqual(applyStandingRule({ root, phase: '32', config: MAX(), now: NOW, laneRunning: true }), ['32-10-t3']);
   stopQuestion(root, '32', '32-10-t3', { agentId: AG, unmet: true, now: NOW });
@@ -201,7 +203,7 @@ test('the standing rule never answers over the owner: after its answer was repor
   assert.deepEqual(applyStandingRule({ root, phase: '32', config: MAX(), now: NOW, laneRunning: true }), []);
   assert.equal(readQuestions(root, '32').find((q) => q.id === '32-10-t3').state, 'open');
   // an owner's earlier answer alone is enough: the rule never answers a question the owner has answered before
-  const other = project();
+  const other = deployProject();
   classifyQuestions(other, '32', '32-09-t2=consent:deploy');
   ask(other, { id: '32-09-t2', option: 2, by: 'telegram' });
   stopQuestion(other, '32', '32-09-t2', { agentId: AG, unmet: true, now: NOW });
@@ -243,7 +245,7 @@ test('deliveries: a lane question answered goes to the lane itself, naming the c
 // review of 2026-12-24: a lane that classed its own card a deploy consent got «The owner's answer …: option 1, Deploy», with
 // neither the checks the rule holds under nor whose answer it is
 test('an answer of the standing deploy rule is told as the rule\'s, with its gate, to a lane\'s own question and at a checkpoint', () => {
-  const root = project();
+  const root = deployProject();
   askOwner(root, '32', { question: 'The release is ready: deploy it?', options: [{ label: 'Deploy', description: 'The phase deploys it.' }, { label: 'Wait', description: 'Nothing goes out.' }], recommended: 1 }, { lang: 'en', now: NOW });
   classifyQuestions(root, '32', 'ask-1=consent:deploy,32-10-t3=consent:deploy');
   assert.deepEqual(applyStandingRule({ root, phase: '32', config: MAX(), now: NOW, laneRunning: true }).sort(), ['32-10-t3', 'ask-1']);
@@ -256,6 +258,36 @@ test('an answer of the standing deploy rule is told as the rule\'s, with its gat
     assert.match(message, /^The answer of the owner's standing deploy rule \(turbo gave it under that rule, the owner did not look at this step\)/, id);
     assert.doesNotMatch(message, /owner's answer/i, id);
   }
+});
+
+// v0.13.3: the class is the lane's own word for its question; the rule took it, whatever the question was about
+test('the standing deploy rule answers only what is a deploy by its own words: money, an account, a deletion, a signature, a blocking-human gate or no word of a deploy go to the owner, and the caller hears why', () => {
+  const verify = (built, how = 'It answers 200') => DEPLOY_VERIFY_PLAN.replace('The new version is ready to deploy to the server', built).replace('The page shows the new version number', how);
+  const left = (root, ids) => {
+    const why = {};
+    assert.deepEqual(applyStandingRule({ root, phase: '32', config: MAX(), now: NOW, laneRunning: true, left: (id, w) => { why[id] = w; } }), [], JSON.stringify(ids));
+    for (const id of ids) assert.equal(readQuestions(root, '32').find((q) => q.id === id).state, 'open', id);
+    return why;
+  };
+  for (const [plan, re] of [
+    [VERIFY_PLAN, /nothing in it says that it is a deploy/],
+    [verify('The refund of 900 dollars to the customer'), /more than a deploy: money/],
+    // the card may show less than the plan says
+    [verify('The new version is ready to deploy to the server', 'Then delete the old database'), /more than a deploy: delete/],
+    [verify('Deploy the licence agreement to the server and sign it'), /more than a deploy: sign/],
+    [verify('Deploy, then invite the team to the workspace'), /more than a deploy: account/],
+    [DEPLOY_VERIFY_PLAN.replace('human-verify" gate="blocking"', 'human-verify" gate="blocking-human"'), /only a person passes/],
+  ]) {
+    const root = project({ verify: plan });
+    classifyQuestions(root, '32', '32-10-t3=consent:deploy');
+    assert.match(left(root, ['32-10-t3'])['32-10-t3'], re, plan.slice(plan.indexOf('<what-built>'), plan.indexOf('</how-to-verify>')));
+  }
+  // a phase's own question, and a checkpoint a lane named at a stop (no plan has it)
+  const root = deployProject();
+  askOwner(root, '32', { question: 'Which of the two colours?', options: [{ label: 'Blue', description: 'As it is.' }, { label: 'Green', description: 'New.' }], recommended: 1 }, { lang: 'en', now: NOW });
+  stopQuestion(root, '32', '32-10-t9', { agentId: AG, kind: 'human-verify', question: 'Deploy to the server?', now: NOW });
+  classifyQuestions(root, '32', 'ask-1=consent:deploy,32-10-t9=consent:deploy');
+  assert.deepEqual(Object.keys(left(root, ['ask-1', '32-10-t9'])).sort(), ['32-10-t9', 'ask-1']);
 });
 
 // journal 2026-10-14: a live sitting (an orchestrator-conducted human-action) is never answered done

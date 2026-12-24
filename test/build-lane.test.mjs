@@ -12,7 +12,7 @@ import { writeAttend } from '../lib/attend.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { gsdCoreDir, runDir } from '../lib/paths.mjs';
 import { pidAlive, processAlive } from '../lib/merge-lock.mjs';
-import { buildPathFor, buildLaneDeps, buildLogFile, claimRunner, doctorRunAlive, doctorRunFile, launchBuild, processAlive as laneProcessAlive, runnerAlive, runnerFile, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
+import { buildPathFor, buildLaneDeps, buildLogFile, claimRunner, doctorRunAlive, doctorRunFile, launchBuild, strangersPid, processAlive as laneProcessAlive, runnerAlive, runnerFile, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
 
 const DEAD = 2147483644;
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
@@ -183,6 +183,10 @@ test('runnerAlive and the supervisor\'s alive', () => {
   assert.equal(runnerAlive({ pid: process.pid, beat: ago(0) }), true);
   assert.equal(runnerAlive({ pid: DEAD, beat: ago(0) }), false);
   assert.equal(runnerAlive({ pid: process.pid, beat: ago(6 * 60000) }), false);
+  assert.deepEqual([runnerAlive({ pid: process.pid, beat: ago(-60000) }), runnerAlive({ pid: process.pid, beat: ago(-6 * 60000) })], [true, false], 'a clock a little apart, and a beat from ahead of now');
+  const table = (cmd) => ({ table: () => ({ rows: [{ pid: 7, cmd }] }) });
+  assert.deepEqual([strangersPid(7, '5', table('node C:/x/turbo-run.mjs build 5 --project C:/a')), strangersPid(7, '5', table('node C:/x/turbo-run.mjs build 55 --project C:/a')), strangersPid(7, '5', table('notepad.exe'))], [false, true, true]);
+  assert.deepEqual([strangersPid(8, '5', table('x')), strangersPid(7, '5', { table: () => null })], [false, false], 'nothing known of it');
   const deps = buildLaneDeps(p.root, loadConfig(p.root));
   assert.equal(deps.alive({ phase: '5', pid: process.pid, launchedAt: ago(0) }), true, 'just launched');
   assert.equal(deps.alive({ phase: '5', pid: process.pid, launchedAt: ago(6 * 60000) }), false);

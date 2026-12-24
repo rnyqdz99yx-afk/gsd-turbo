@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { agree } from './helpers/agree.mjs';
 import { sandboxTmp, tmpDir } from './helpers/tmp.mjs';
 import { SITTING_PLAN } from './helpers/plans.mjs';
 import { GUARD_SCRIPT, laneSessionName, projectHash } from '../lib/claude.mjs';
@@ -22,7 +23,7 @@ const NO_BOT = { TURBO_TELEGRAM_TOKEN: '', TURBO_TELEGRAM_CHAT: '' }; // v0.13.2
 
 const CLI = path.resolve('bin/turbo-run.mjs');
 // NOT_LANE: turbo's own tests may run inside a turbo lane; a CLI call is the owner's unless a test says otherwise
-const NOT_LANE = { ...process.env, TURBO_LANE: '' };
+const NOT_LANE = { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '' };
 const run = (args, cwd, env = NOT_LANE, nodeArgs = []) => execFileSync(process.execPath, [...nodeArgs, CLI, ...args], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 // Async, so this process keeps reaping children the CLI kills (no POSIX zombies).
 const runAsync = (args, cwd, env = NOT_LANE, nodeArgs = []) => new Promise((resolve) => {
@@ -53,10 +54,15 @@ function writeLock(root, obj) {
 const readLines = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const pidExists = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
+// A yes to turbo's work in a fakeProject: in the commands' home, and in this process's.
+function yes(root) {
+  for (const home of [path.join(root, 'claude-home'), undefined]) agree(root, { home });
+}
+
 function plainProject() {
   const root = tmpDir('cli');
   fs.mkdirSync(path.join(root, '.planning'));
-  return root;
+  return agree(root);
 }
 
 // Stand-ins written into the fake project; they run as CommonJS scripts.
@@ -158,7 +164,8 @@ function fakeProject({
   agents = [],
 } = {}) {
   const root = tmpDir('cli');
-  const bin = path.join(root, 'fake-bin');
+  // outside the project: turbo takes no claude from inside it
+  const bin = path.join(tmpDir('cli-bin'), 'fake-bin');
   const core = path.join(root, '.claude', 'gsd-core');
   fs.mkdirSync(bin, { recursive: true });
   fs.mkdirSync(path.join(core, 'bin'), { recursive: true });
@@ -182,8 +189,10 @@ function fakeProject({
   fs.mkdirSync(path.join(home, 'agents'), { recursive: true });
   fs.writeFileSync(path.join(home, 'agents', 'turbo-uat.md'), 'x');
   const env = { ...process.env, TURBO_LANE: '', TURBO_ATTEND_SETTLE_MS: '0', [PATH_KEY]: `${bin}${path.delimiter}${process.env[PATH_KEY]}`, CLAUDE_CONFIG_DIR: path.join(root, 'claude-home') };
+  yes(root);
   return {
     root,
+    bin,
     env,
     setClaude,
     gsdCalls: () => readLines(path.join(core, 'bin', 'gsd-argv.jsonl')),
@@ -853,7 +862,7 @@ test('start passes doctor\'s full mode to the daemon: the lane runs the turbo-ph
   assert.match(r.stdout, /started supervisor pid \d+ \(mode full\)/);
   const bg = await waitFor(() => p.claudeCalls().find((a) => a[0] === '--bg'), 15000);
   assert.ok(bg, logOf(p.root));
-  assert.deepEqual(readLines(path.join(p.root, 'fake-bin', 'claude-env.jsonl')), [{ sid: null, job: null }]);
+  assert.deepEqual(readLines(path.join(p.bin, 'claude-env.jsonl')), [{ sid: null, job: null }]);
   assert.equal(bg.at(-1), 'Run the turbo-phase skill with arguments: 4');
   assert.match(bg[bg.indexOf('--append-system-prompt') + 1], /lane-status 4 done .*close step/);
   // the settings JSON crosses a real process boundary intact (on win32 too: the shim resolves to node, no cmd.exe)
@@ -1219,8 +1228,9 @@ test('doctor --json --full-test runs the phase-base run at HEAD for real: red as
   fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), test: { full: `node -e "console.log('cwd: ' + process.cwd()); console.error('demo: the database is not set'); process.exit(3)"` } }));
   // what turbo-run init writes, and the fakes kept out of git
   fs.writeFileSync(path.join(p.root, '.planning', 'turbo', '.gitignore'), 'run/\nlogs/\nlocks/\n');
-  fs.writeFileSync(path.join(p.root, '.gitignore'), 'fake-bin/\n.claude/\nclaude-home/\n');
+  fs.writeFileSync(path.join(p.root, '.gitignore'), '.claude/\nclaude-home/\n');
   git('init', '-q');
+  yes(p.root);
   for (const [k, v] of [['user.email', 'test@example.invalid'], ['user.name', 'test'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) git('config', k, v);
   git('add', '-A');
   git('commit', '-q', '-m', 'init');
@@ -1278,13 +1288,14 @@ test('init aborts before config-set when config-get fails, and on a corrupt turb
 
 // --- 0.2.2: nested packages and test.full as a list ---------------------------------------------
 
-// Writes the files and tracks them in a new git repository in the project.
+// Writes the files and tracks them in a new git repository in the project (a new repository: a new yes).
 function tracked(root, files) {
   for (const [rel, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), text);
   }
   execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
+  yes(root);
   execFileSync('git', ['add', '--', ...Object.keys(files)], { cwd: root, stdio: 'ignore' });
 }
 const pkgJson = (test) => JSON.stringify({ scripts: { test } });
@@ -1640,8 +1651,7 @@ test('lane-status N needs-owner with no owner question waiting hints at turbo-ru
 });
 
 test('review 1 (MAJOR 1): resume drops the phase\'s lane questions not yet delivered, so a stale one never blocks or answers the restarted step', () => {
-  const root = tmpDir('cli');
-  fs.mkdirSync(path.join(root, '.planning'));
+  const root = plainProject();
   askOwner(root, '4', { action: 'Plug the phone in.' }, { lang: 'en' });
   const out = run(['resume', '4'], root);
   assert.match(out, /^dropped questions: ask-1 \(the restarted step asks again\)$/m);
@@ -1825,7 +1835,7 @@ test('attend N where Claude leads the project: the leading session takes the slo
   p.setClaude({ agents: [{ id: 'abc111', name: laneSessionName(p.root, '4'), cwd: slot(1), state: 'working' }] });
   const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
   fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), lead: true }));
-  fs.writeFileSync(path.join(runDirOf(p.root), 'lead.json'), '{"deploy":false}');
+  agree(p.root, { home: p.env.CLAUDE_CONFIG_DIR, lead: true });
   const me = '11111111-2222-4333-8444-555555555555';
   const attend = (id) => runAsync(['attend', '4'], p.root, { ...env, CLAUDE_CODE_SESSION_ID: id });
   let r = await attend(me);
@@ -1949,10 +1959,11 @@ function parkedStartProject(t) {
     if (pid) try { process.kill(pid); } catch { /* gone */ }
   });
   const git = (...a) => execFileSync('git', a, { cwd: p.root, env: ISOLATED, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  fs.writeFileSync(path.join(p.root, '.gitignore'), 'fake-bin/\nclaude-home/\nempty-home/\n.claude/\n');
+  fs.writeFileSync(path.join(p.root, '.gitignore'), 'claude-home/\nempty-home/\n.claude/\n');
   fs.writeFileSync(path.join(p.root, '.planning', 'turbo', '.gitignore'), 'run/\nlogs/\nlocks/\n');
   fs.writeFileSync(path.join(p.root, '.planning', 'ROADMAP.md'), '# Roadmap\n');
   git('init', '-q', '-b', 'main');
+  yes(p.root);
   git('config', 'user.email', 'test@example.invalid');
   git('config', 'user.name', 'test');
   git('config', 'commit.gpgsign', 'false');
@@ -1974,6 +1985,7 @@ test('start (slots mode, doctor full): every unfinished phase of the range parke
 test('start: no parked warning where parking holds nothing (doctor safe: one lane in this checkout, which launches a parked phase)', async (t) => {
   const p = parkedStartProject(t);
   const home = path.join(p.root, 'empty-home');
+  agree(p.root, { home });
   fs.mkdirSync(home, { recursive: true });
   const r = await runAsync(['start', '--only', '45'], p.root, { ...p.env, CLAUDE_CONFIG_DIR: home });
   assert.match(r.stdout, /^warn lanes\.mode slots needs full mode/m, r.stdout + r.stderr);

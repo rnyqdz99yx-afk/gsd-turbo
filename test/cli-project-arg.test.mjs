@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { agree } from './helpers/agree.mjs';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 import { readProgress } from '../lib/phase-progress.mjs';
@@ -13,7 +14,7 @@ import { DECISION_PLAN, writePhase } from './helpers/plans.mjs';
 import { fakeGsdCore } from './helpers/fake-gsd.mjs';
 
 const CLI = path.resolve('bin/turbo-run.mjs');
-const run = (args, cwd) => execFileSync(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, CLAUDE_CONFIG_DIR: tmpDir('home') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const run = (args, cwd) => execFileSync(process.execPath, [CLI, ...args], { cwd, env: { ...process.env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 // Two projects: the one named with --project draws in Russian, the one the command runs in in English.
 function projects() {
@@ -22,7 +23,7 @@ function projects() {
   fs.writeFileSync(path.join(named, '.planning', 'turbo', 'config.json'), JSON.stringify({ lang: 'ru' }));
   const here = tmpDir('here');
   fs.mkdirSync(path.join(here, '.planning', 'turbo', 'run'), { recursive: true });
-  return { named, here };
+  return { named: agree(named), here: agree(here) };
 }
 
 test('a flag value is never read as a flag: an answer text that says --project, --by, --rev or -x leaves the project named by --project', () => {
@@ -62,7 +63,7 @@ test('a lane-status reason that reads --project is the reason, not the project',
 // supervisor ran on, and `status` made a second .planning/ there, which every later command in that folder then took for
 // the project
 const files = (dir) => fs.readdirSync(dir, { recursive: true }).map((f) => String(f).split(path.sep).join('/')).sort();
-const any = (args, cwd, extra = {}) => spawnSync(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', TURBO_UPDATE_CHECK: 'off', CLAUDE_CONFIG_DIR: tmpDir('home'), ...extra }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+const any = (args, cwd, extra = {}) => spawnSync(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', TURBO_UPDATE_CHECK: 'off', ...extra }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
 
 test('--project names the project a folder lies in; a folder in none, or one that is not there, is refused and gets nothing written', () => {
   const { named } = projects();
@@ -132,7 +133,7 @@ test('turbo-run questions and answer take their values through cli-phase VALUE_F
   // a git repository: with no lane running, turbo-run answer commits the answers file
   const named = tmpGitRepo();
   writePhase(named, '32-auth', { '32-09-PLAN.md': DECISION_PLAN });
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: tmpDir('home'), TURBO_LANE: '' };
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: tmpDir('home'), TURBO_LANE: '', TURBO_BUILD_LANE: '' };
   const cli = (args) => execFileSync(process.execPath, [CLI, ...args], { cwd: here, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   cli(['questions', '--project', named, '32']);
   // the argv the turbo-view pane builds (mod/hooks/view-model.mjs answerArgv): the text last, after every real flag

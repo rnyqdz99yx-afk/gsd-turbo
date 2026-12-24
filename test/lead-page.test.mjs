@@ -4,24 +4,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { LEAD_PAGE_MAX, PAGE_BREAK, SESSION_START_HEAD, leadHead, leadPages, nextSteps } from '../lib/brief.mjs';
-import { agreeHere, initConfig } from '../lib/config.mjs';
+import { initConfig } from '../lib/config.mjs';
 import { NEW_WAY } from '../lib/lead-offer.mjs';
 import { journalText, untoldOfFull } from '../lib/lead.mjs';
 import { slotRecordFile } from '../lib/paths.mjs';
+import { agree } from './helpers/agree.mjs';
 import { controlProject, gitIn } from './helpers/slots.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
 // v0.13.0: the page a session starts with where Claude leads the project: its orders, the measured state, the journal.
 const BIN = path.resolve('bin/turbo-run.mjs');
 const start = (cwd, env = {}, args = []) => {
-  const r = spawnSync(process.execPath, [BIN, 'brief', '--session-start', ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home'), ...env } });
+  const r = spawnSync(process.execPath, [BIN, 'brief', '--session-start', ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', ...env } });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout;
 };
 function led(over = { lead: true }) {
   const root = controlProject();
   initConfig(root, over);
-  if (over.lead) agreeHere(root, { deploy: over.way_deploy === true });
+  agree(root, { lead: over.lead === true, deploy: over.way_deploy === true });
   gitIn(root, 'add', '-A');
   gitIn(root, 'commit', '-qm', 'config');
   return root;
@@ -147,7 +148,7 @@ test('whose stop it was: the user\'s is said in status and on the page, and nobo
   fs.writeFileSync(path.join(bin, 'claude.cmd'), '@"%dp0%\\claude-fake.cjs" %*\r\n');
   fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env node\n${none}`, { mode: 0o755 });
   const run = (root, args) => {
-    const r = spawnSync(process.execPath, [BIN, ...args], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home'), [pathKey]: `${bin}${path.delimiter}${process.env[pathKey]}` } });
+    const r = spawnSync(process.execPath, [BIN, ...args], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', [pathKey]: `${bin}${path.delimiter}${process.env[pathKey]}` } });
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
   const stopped = (over, args) => {

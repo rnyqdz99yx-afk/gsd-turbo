@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { agree } from './helpers/agree.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { laneUserPrompt, laneSystemPrompt } from '../lib/lane-prompt.mjs';
 import { inferStatus, writeLaneStatus } from '../lib/run-status.mjs';
@@ -351,7 +352,7 @@ function doctorSetup({ skill = true, agent = true } = {}) {
   fs.writeFileSync(path.join(root, '.claude', 'gsd-core', 'VERSION'), '1.16.0\n');
   if (skill) { fs.mkdirSync(path.join(home, 'skills', 'turbo-phase'), { recursive: true }); fs.writeFileSync(path.join(home, 'skills', 'turbo-phase', 'SKILL.md'), 'x'); }
   if (agent) { fs.mkdirSync(path.join(home, 'agents'), { recursive: true }); fs.writeFileSync(path.join(home, 'agents', 'turbo-uat.md'), 'x'); }
-  return { home, root };
+  return { home, root: agree(root, { home }) };
 }
 // Answers every call doctor makes; if the stage-1 fix wave added calls, extend this fake, not the assertions.
 const fakeExec = (hooks = { activeHooks: [] }) => (cmd, args) => {

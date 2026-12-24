@@ -142,7 +142,7 @@ test('prep-answer: the owner\'s answers for a prep that stopped for the owner, f
   for (const args of [[], ['5'], ['5', '--by', 'session'], ['5', '--file', file], ['5', '--file', file, '--text', 'x', '--by', 'session'], ['5', '--text', 'x', '--by', 'auto'], ['5/x', '--text', 'x', '--by', 'session']]) {
     const [code, text] = await run(args);
     assert.equal(code, 2, args.join(' '));
-    assert.match(text, /usage: turbo-run prep-answer <phase> \(--file <answers file> \| --text <text>\) --by <session\|pane\|telegram>/);
+    assert.match(text, /usage: turbo-run prep-answer <phase> \(--file <answers file> \| --text <text>\) --by <session\|pane>/);
   }
   for (const [args, deps, re] of [
     [['5', '--text', 'my own choice', '--by', 'agent'], {}, /^refused: what a prep stops for is the owner's own decision, never the assistant's: ask the owner, then give their answers with --by session$/],
@@ -163,7 +163,7 @@ test('prep-answer: the owner\'s answers for a prep that stopped for the owner, f
   assert.deepEqual(readJobStatus(root, { kind: 'prep', phase: '5' }), { ...rec, answers: { by: 'session', at: '2026-12-20T11:00:00.000Z', file: '.planning/turbo/run/p5-owner-answers.md' } });
   assert.match(fs.readFileSync(path.join(root, '.planning', 'turbo', 'logs', 'supervisor.log'), 'utf8'), /^2026-12-20T11:00:00\.000Z phase 5: the owner's answers to what its prep stopped for are in \(session\): its prep is due again\n$/);
   alive = false;
-  assert.deepEqual(await run(['05', '--text', 'D-04: a week', '--by', 'telegram']), [0, 'prep 5: the owner\'s answers are kept in .planning/turbo/run/p5-owner-answers.md (telegram, 2026-12-20T11:00:00.000Z); the phase is prepared again in its turn once a supervisor runs (turbo-run start)']);
+  assert.deepEqual(await run(['05', '--text', 'D-04: a week', '--by', 'pane']), [0, 'prep 5: the owner\'s answers are kept in .planning/turbo/run/p5-owner-answers.md (pane, 2026-12-20T11:00:00.000Z); the phase is prepared again in its turn once a supervisor runs (turbo-run start)']);
 
   // prepared or discussed meanwhile: nothing would read them
   const dir = path.join(root, '.planning', 'phases', '05-search');

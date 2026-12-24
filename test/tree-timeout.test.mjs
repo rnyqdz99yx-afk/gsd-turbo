@@ -5,6 +5,10 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpDir } from './helpers/tmp.mjs';
+import { resolveBash } from '../lib/which.mjs';
+import { NO_JOB, endLinked } from '../lib/win-job.mjs';
+import { runMergeTests, treeTimedOut } from '../lib/build-queue.mjs';
+import { gitIn } from './helpers/slots.mjs';
 
 const TREE = path.resolve('lib/tree-timeout.mjs');
 
@@ -28,6 +32,24 @@ test('the time limit ends the whole process tree, not only the command', async (
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));
   for (let i = 0; i < 50 && alive(pid); i++) await delay(100);
   assert.equal(alive(pid), false, `grandchild ${pid} survived the time limit`);
+});
+
+// #63: only a test run's own output says that it turned out to be the whole suite: the limit it has then
+test('a run whose output has the line asked for has the longer limit; one without it, or with no longer limit, the first', () => {
+  const run = (say, ...more) => {
+    const log = path.join(tmpDir('tree-log'), 'run.log');
+    const fd = fs.openSync(log, 'w');
+    const child = `process.stdout.write(${JSON.stringify(say)}); setTimeout(() => console.log('done'), 2500);`;
+    const r = spawnSync(process.execPath, [TREE, '1000', `--log=${log}`, ...more, process.execPath, '-e', child], { stdio: ['ignore', fd, fd], timeout: 30000, windowsHide: true });
+    fs.closeSync(fd);
+    return [r.status, fs.readFileSync(log, 'utf8').split('\n').at(-2)];
+  };
+  const line = '--full-line=^\\[t\\] (?:.+: )?full: ';
+  const ended = 'turbo: timed out, process tree ended';
+  assert.deepEqual(run('[t] warn: x\n[t] web: full: a config changed\n', '--full-ms=20000', line), [0, 'done']);
+  assert.deepEqual(run('[t] web: full: a config changed\n', '--full-ms=1500', line), [124, ended], 'the longer one holds as well');
+  assert.deepEqual(run('[t] targeted: 2 files\n', '--full-ms=20000', line), [124, ended]);
+  assert.deepEqual(run('[t] full: x\n'), [124, ended]);
 });
 
 // review 2 of 0.11.10: on Windows the tree is ended with taskkill, which ran with no time limit of its own: one that
@@ -148,4 +170,178 @@ test('#39 a wrapper without guards never looks: git, a preflight and a refresh r
 test('within the time limit the command\'s status, stdout and stderr pass through', () => {
   const r = spawnSync(process.execPath, [TREE, '30000', process.execPath, '-e', "process.stdout.write('out'); process.stderr.write('err'); process.exit(3)"], { encoding: 'utf8', windowsHide: true });
   assert.deepEqual([r.status, r.stdout, r.stderr], [3, 'out', 'err']);
+});
+
+// --- a test run on Windows (#64) --------------------------------------------------------------------------------------------
+
+// A made-up test run, as lib/test-changed.mjs makes one: a service (its preflight's), the join, then its tests, `npm test` through
+// Git Bash. The runner starts a worker, one that is detached, and one whose own parent has gone. Each writes its pid.
+const bash = process.platform === 'win32' ? resolveBash({ env: process.env, exclude: [] }).bash : null;
+const noJob = !bash && 'a job object is Windows\' own, and the run goes through Git Bash';
+const NAMES = ['runner', 'worker', 'detached', 'orphan'];
+function madeUp({ ms = 0 } = {}) {
+  const dir = tmpDir('tree-run');
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  put('package.json', JSON.stringify({ name: 'made-up', scripts: { test: 'node runner.cjs' } }));
+  put('runner.cjs', [
+    "const { spawn } = require('node:child_process');",
+    "const fs = require('node:fs');",
+    'const [, me, what, name] = process.argv;',
+    "const note = (n) => fs.writeFileSync(require('node:path').join(__dirname, n + '.pid'), String(process.pid));",
+    'const start = (args, o = {}) => spawn(process.execPath, [me, ...args], { windowsHide: true, stdio: \'inherit\', ...o });',
+    "if (what === 'leaf') { note(name); setTimeout(() => {}, 90000); }",
+    "else if (what === 'middle') { start(['leaf', 'orphan'], { detached: true, stdio: 'ignore' }).unref(); process.exit(0); }",
+    "else { start(['leaf', 'detached'], { detached: true, stdio: 'ignore' }).unref(); start(['middle']);",
+    `  ${ms ? `note('runner'); setTimeout(() => process.exit(7), ${ms});` : "start(['leaf', 'worker']); note('runner'); setInterval(() => process.stdout.write('.'), 200);"} }`,
+    '',
+  ].join('\n'));
+  put('run.mjs', [
+    "import { execFileSync, spawn } from 'node:child_process';",
+    `import { joinRun } from ${JSON.stringify(new URL('../lib/win-job.mjs', import.meta.url).href)};`,
+    // (the real one has asked git before: Node has a job of its own for what it starts from then on)
+    "execFileSync('git', ['--version'], { windowsHide: true });",
+    "spawn(process.execPath, ['runner.cjs', 'leaf', 'service'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();",
+    'const start = await joinRun();',
+    'if (!start) process.exit(9);',
+    `process.exitCode = (await start(${JSON.stringify(bash)}, ['-c', 'npm test'], { env: process.env })).code;`,
+    '',
+  ].join('\n'));
+  return dir;
+}
+const pidOf = (dir, name) => {
+  try {
+    return Number(fs.readFileSync(path.join(dir, `${name}.pid`), 'utf8')) || null;
+  } catch {
+    return null;
+  }
+};
+const until = async (what, ms = 45000) => {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    if (what()) return true;
+    await delay(50);
+  }
+  return false;
+};
+// The wrapper over that run. preload: code it loads first. -> { w, out(), over: its exit code, alive(): who of the run is there }
+function wrapped(t, dir, { limit = 90000, preload = '', args = ['run.mjs'] } = {}) {
+  const pre = path.join(dir, 'pre.cjs');
+  fs.writeFileSync(pre, `const cp = require('node:child_process');\n${preload}\nrequire('node:module').syncBuiltinESMExports();\n`);
+  const w = spawn(process.execPath, ['--require', pre, TREE, String(limit), `--whole-tree=${path.join(dir, 'no-job')}`, process.execPath, ...args], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  let out = '';
+  for (const s of [w.stdout, w.stderr]) s.on('data', (d) => { out += d; });
+  t.after(() => {
+    for (const n of [...NAMES, 'service']) {
+      const pid = pidOf(dir, n);
+      if (pid && alive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  });
+  return { w, out: () => out, over: new Promise((resolve) => w.on('exit', resolve)), alive: () => [...NAMES, 'service'].filter((n) => pidOf(dir, n) && alive(pidOf(dir, n))) };
+}
+
+test('#64 the time limit ends a whole test run that goes through Git Bash and npm, also what is detached and what lost its parent; a service its preflight started stays', { skip: noJob, timeout: 120000 }, async (t) => {
+  const dir = madeUp();
+  // (the limit counts from the wrapper's start: long enough for npm on a loaded machine)
+  const r = wrapped(t, dir, { limit: 20000 });
+  assert.ok(await until(() => NAMES.every((n) => pidOf(dir, n)), 19000), `the run began: ${r.out()}`);
+  const pids = NAMES.map((n) => pidOf(dir, n));
+  assert.equal(await r.over, 124, r.out());
+  // at once: the line stands for what a look found
+  assert.deepEqual(r.alive(), ['service'], `${JSON.stringify(pids)} ${r.out()}`);
+  assert.match(r.out(), /\.turbo: timed out, process tree ended\n$/);
+});
+
+test('#64 a run that ends by itself leaves what its tests started and left, with its own exit code; a wrapper that is killed leaves nothing of the run', { skip: noJob, timeout: 120000 }, async (t) => {
+  const done = madeUp({ ms: 3000 });
+  const r = wrapped(t, done);
+  assert.equal(await r.over, 7, r.out());
+  await delay(500);
+  assert.deepEqual(r.alive(), ['detached', 'orphan', 'service']);
+
+  const dir = madeUp();
+  const k = wrapped(t, dir);
+  assert.ok(await until(() => NAMES.every((n) => pidOf(dir, n))), k.out());
+  k.w.kill();
+  assert.ok(await until(() => k.alive().length === 1, 15000), k.alive().join(', '));
+  assert.deepEqual(k.alive(), ['service']);
+});
+
+test('#64 the real way, from the build to npm: a green run leaves the daemon its tests started', { skip: noJob, timeout: 120000 }, async (t) => {
+  const root = tmpDir('tree-real');
+  const put = (name, text) => {
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+    fs.writeFileSync(path.join(root, name), text);
+  };
+  put('package.json', JSON.stringify({ name: 'made-up', scripts: { test: 'node tests.cjs' } }));
+  put('tests.cjs', "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true, stdio: 'ignore', windowsHide: true });\nc.unref();\nconsole.log('daemon ' + c.pid + ' ' + process.env.TURBO_TREE_JOIN);\n");
+  put('.planning/turbo/config.json', JSON.stringify({ test: { full: 'npm test' } }));
+  gitIn(root, 'init', '-q');
+  gitIn(root, 'add', '-A');
+  gitIn(root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'x');
+  const r = await runMergeTests(root, tmpDir('tree-real-run'), '5');
+  const text = fs.readFileSync(r.log, 'utf8');
+  const [, pid, join] = /^daemon (\d+) (\S+)/m.exec(text) ?? [];
+  assert.deepEqual([r.green, join], [true, 'undefined'], text);
+  t.after(() => alive(Number(pid)) && process.kill(Number(pid), 'SIGKILL'));
+  await delay(1000);
+  assert.equal(alive(Number(pid)), true, text);
+  assert.equal(fs.existsSync(NO_JOB), false, 'it had its job');
+});
+
+test('#64 a PowerShell that never answers costs its time once: the note it leaves keeps the next run from asking', { skip: noJob, timeout: 120000 }, async (t) => {
+  const dir = madeUp();
+  fs.writeFileSync(path.join(dir, 'joins.mjs'), `import { joinRun } from ${JSON.stringify(new URL('../lib/win-job.mjs', import.meta.url).href)};\nconst start = await joinRun();\nconsole.log(start ? 'asked' : 'not asked');\n`);
+  const mute = "const { spawn } = cp; cp.spawn = (cmd, a, o) => (cmd === 'powershell.exe' ? (console.log('powershell'), spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], o)) : spawn(cmd, a, o));";
+  const first = wrapped(t, dir, { preload: mute, args: ['joins.mjs'] });
+  assert.equal(await first.over, 0);
+  assert.equal(first.out(), 'powershell\nasked\n');
+  const next = wrapped(t, dir, { preload: mute, args: ['joins.mjs'] });
+  assert.equal(await next.over, 0);
+  assert.equal(next.out(), 'not asked\n');
+});
+
+test('#64 a run whose processes went with their holder is red, though Windows gives them exit code 0', { skip: noJob, timeout: 120000 }, async (t) => {
+  const dir = madeUp();
+  const holder = path.join(dir, 'holder.pid').replace(/\\/g, '/');
+  const r = wrapped(t, dir, { preload: `const { spawn } = cp; cp.spawn = (cmd, ...a) => { const c = spawn(cmd, ...a); if (cmd === 'powershell.exe') require('fs').writeFileSync(${JSON.stringify(holder)}, String(c.pid)); return c; };` });
+  assert.ok(await until(() => NAMES.every((n) => pidOf(dir, n))), r.out());
+  process.kill(Number(fs.readFileSync(holder, 'utf8')), 'SIGKILL');
+  assert.equal(await r.over, 1, r.out());
+  assert.match(r.out(), /the run has no result\n$/);
+});
+
+test('#64 without a job the line says only what Windows still links to the run', { skip: noJob, timeout: 120000 }, async (t) => {
+  const dir = madeUp();
+  const none = "const { spawn } = cp; cp.spawn = (cmd, ...a) => (cmd === 'powershell.exe' ? spawn('no-such-program.exe', ...a) : spawn(cmd, ...a));";
+  const r = wrapped(t, dir, { limit: 4000, preload: none, args: ['runner.cjs'] });
+  assert.equal(await r.over, 124, r.out());
+  assert.match(r.out(), /turbo: timed out, process tree ended as far as Windows links it\n$/);
+  assert.deepEqual(r.alive(), ['orphan'], 'no parent pid leads to that one');
+});
+
+test('#64 what cannot be ended is named by its pid', { skip: noJob, timeout: 60000 }, async (t) => {
+  const dir = madeUp();
+  // a holder that ends the command and says that two others are still there
+  const holder = "let pid; console.log('ready'); require('readline').createInterface({ input: process.stdin }).on('line', (l) => { if (l.startsWith('add')) pid = Number(l.slice(4)); if (l === 'end') process.kill(pid); console.log(l === 'end' ? 'ok 4711 node|4712 cmd' : 'ok'); });";
+  const fake = `const { spawn } = cp; cp.spawn = (cmd, a, o) => (cmd === 'powershell.exe' ? spawn(process.execPath, ['-e', ${JSON.stringify(holder)}], o) : spawn(cmd, a, o));`;
+  fs.writeFileSync(path.join(dir, 'joins.mjs'), `import { joinRun } from ${JSON.stringify(new URL('../lib/win-job.mjs', import.meta.url).href)};\nawait joinRun();\nsetTimeout(() => {}, 60000);\n`);
+  const r = wrapped(t, dir, { limit: 4000, preload: fake, args: ['joins.mjs'] });
+  assert.equal(await r.over, 124, r.out());
+  assert.match(r.out(), /^turbo: timed out, process tree not ended, still there: 4711 node, 4712 cmd\n$/);
+  assert.deepEqual(treeTimedOut(`....${r.out()}`, 124), { started: null, left: '4711 node, 4712 cmd' });
+  assert.deepEqual(treeTimedOut('turbo: no output for 10 min, process tree ended as far as Windows links it\n', 124), { started: null, by: 'silence', quiet: '10', mark: 'turbo: no output for 10 min, process tree ended as far as Windows links it' });
+});
+
+test('#64 a pid that Windows has given to another process since is left alone: its time of birth is compared', { skip: process.platform !== 'win32' && 'Windows\' process table' }, async (t) => {
+  const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
+  t.after(() => c.kill());
+  const { execFile } = await import('node:child_process');
+  // the table as it was: that pid, born a second earlier
+  const born = (n) => new Promise((resolve) => execFile('powershell.exe', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${n}').CreationDate.Ticks`], { windowsHide: true }, (e, out) => resolve(BigInt(out.trim()))));
+  const real = await born(c.pid);
+  const exec = (table) => (cmd, args, o, done) => (/Get-CimInstance/.test(args.at(-1)) ? done(null, table) : execFile(cmd, args, o, done));
+  assert.deepEqual(await endLinked(c.pid, { exec: exec(`${c.pid} 1 ${real - 10000000n} 1 1\r\n`) }), []);
+  assert.equal(alive(c.pid), true);
+  assert.deepEqual(await endLinked(c.pid, { exec: exec(`${c.pid} 1 ${real} 1 1\r\n`) }), []);
+  assert.ok(await until(() => !alive(c.pid), 5000));
+  assert.equal(await endLinked(c.pid, { exec: (cmd, args, o, done) => done(new Error('no')) }), null);
 });

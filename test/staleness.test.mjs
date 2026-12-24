@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { agree } from './helpers/agree.mjs';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { extractRefs, classifyArtifact, stalenessReport, recordBases, gitRunner, BASE_FILE } from '../lib/staleness.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
@@ -212,6 +213,7 @@ test('staleness CLI fails on a phase-plan-index error instead of checking no pla
   fs.mkdirSync(path.join(core, 'bin'), { recursive: true });
   fs.writeFileSync(path.join(core, 'VERSION'), '1.16.0');
   fs.writeFileSync(path.join(core, 'bin', 'gsd-tools.cjs'), "process.stdout.write(JSON.stringify({ phase: '3', error: 'Phase not found', plans: [] }));\n");
+  agree(r.root);
   const lines = [];
   assert.equal(await runPhaseCommand('staleness', ['3'], { root: r.root, out: (l) => lines.push(l), err: (l) => lines.push(l) }), 1);
   assert.match(lines.at(-1), /phase-plan-index 3: Phase not found/);

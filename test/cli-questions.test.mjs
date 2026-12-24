@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { ACTION_PLAN, DECISION_PLAN, VERIFY_PLAN, writePhase } from './helpers/plans.mjs';
+import { ACTION_PLAN, DECISION_PLAN, DEPLOY_VERIFY_PLAN, VERIFY_PLAN, writePhase } from './helpers/plans.mjs';
 import { laneRuns, runPhaseCommand } from '../lib/cli-phase.mjs';
 import { askOwner, readAnswers, readQuestions, stopQuestion, writeQuestions } from '../lib/questions.mjs';
 import { slotRecordFile } from '../lib/paths.mjs';
@@ -157,7 +157,7 @@ test('turbo-run answer --rev: the revision the pane or Telegram showed; another 
   r = await run(root, ['answer', '32', '32-10-t3', '--option', '1', '--by', 'pane', '--rev', '2']);
   assert.equal(r.code, 0);
   assert.match(r.text, /^answered 32-10-t3: Approved, pane, /);
-  assert.equal((await run(root, ['answer', '32', '32-10-t3', '--text', 'late', '--by', 'telegram', '--rev', '1'])).code, 3, 'already answered comes first');
+  assert.equal((await run(root, ['answer', '32', '32-10-t3', '--text', 'late', '--by', 'session', '--rev', '1'])).code, 3, 'already answered comes first');
 });
 
 test('the lane\'s side: --preanswers, --stop, --deliver, --delivered; --open lists every phase\'s open questions', async () => {
@@ -225,13 +225,13 @@ test('two channels answer the same question at the same moment: one record, the 
   const at = String(Date.now() + 2500);
   const answer = (k, by) => new Promise((resolve) => {
     const args = ['--input-type=module', '-e', AT_BARRIER, bin, warm, at, 'answer', '32', '32-09-t2', '--option', String(k), '--by', by, '--project', root];
-    const c = spawn(process.execPath, args, { cwd: root, env: { ...process.env, TURBO_LANE: '' }, windowsHide: true, timeout: 30000, killSignal: 'SIGKILL' });
+    const c = spawn(process.execPath, args, { cwd: root, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '' }, windowsHide: true, timeout: 30000, killSignal: 'SIGKILL' });
     let out = '';
     c.stdout.on('data', (d) => { out += d; });
     c.stderr.on('data', (d) => { out += d; });
     c.on('close', (code) => resolve({ code, out }));
   });
-  const both = await Promise.all([answer(1, 'session'), answer(2, 'telegram')]);
+  const both = await Promise.all([answer(1, 'session'), answer(2, 'pane')]);
   assert.deepEqual(both.map((x) => x.code).sort(), [0, 3], JSON.stringify(both));
   assert.match(both.find((x) => x.code === 0).out, /^answered 32-09-t2: /);
   assert.match(both.find((x) => x.code === 3).out, /^already answered: /);
@@ -240,6 +240,7 @@ test('two channels answer the same question at the same moment: one record, the 
 
 test('a deploy consent the standing rule answered and the executor reported unmet goes to the owner: no loop of standing-rule answers', async () => {
   const root = project();
+  writePhase(root, '32-auth', { '32-10-PLAN.md': DEPLOY_VERIFY_PLAN });
   withLane(root);
   writeJsonAtomic(path.join(root, '.planning', 'turbo', 'config.json'), { autonomy: 'max', deploy: { command: 'd', snapshot: 's', health: 'h', rollback: 'r' } });
   await run(root, ['questions', '32']);
@@ -249,6 +250,23 @@ test('a deploy consent the standing rule answered and the executor reported unme
     assert.equal(r.text, 'stopped: 32-10-t3 waits for the owner; stop for the owner with the reason: owner question 32-10-t3', `stop ${i + 1}`);
   }
   assert.deepEqual(readAnswers(root, '32').map((r) => [r.by, Boolean(r.superseded)]), [['standing-rule', true]]);
+});
+
+// v0.13.3: the rule is the owner's, set in the main folder; a lane's slot has a config of its own, which its branch may change
+test('the standing deploy rule is read in the main folder, never in the lane\'s copy of the config; a question it leaves is said to the lane', async () => {
+  const RULE = { autonomy: 'max', deploy: { command: 'd', snapshot: 's', health: 'h', rollback: 'r' } };
+  for (const [main, mine, state] of [[{}, RULE, 'open'], [RULE, {}, 'answered']]) {
+    const { control, slot: root } = fakeSlot();
+    project(root);
+    writePhase(root, '32-auth', { '32-10-PLAN.md': DEPLOY_VERIFY_PLAN });
+    writeJsonAtomic(path.join(control, '.planning', 'turbo', 'config.json'), main);
+    writeJsonAtomic(path.join(root, '.planning', 'turbo', 'config.json'), mine);
+    await run(root, ['questions', '32']);
+    const r = await run(root, ['questions', '32', '--class', '32-10-t3=consent:deploy,32-09-t2=consent:deploy']);
+    assert.match(r.text, new RegExp(`32-10-t3 · human-verify · ${state}`));
+    assert.match(r.text, /32-09-t2 · decision · open/);
+    assert.equal(/^ERR note: 32-09-t2 is classed a deploy consent, but .* \(it is about more than a deploy: account .*\): the owner is asked$/m.test(r.text), state === 'answered', r.text);
+  }
 });
 
 test('turbo-run questions N warns about a plan whose name cannot make a question id, and lists the others', async () => {
@@ -271,6 +289,7 @@ test('while a lane runs, an answer to another phase is not committed by turbo-ru
 
 test('turbo-run questions --stop --unmet after the owner answered a deploy consent the rule had answered: the owner is asked again, the rule stays out', async () => {
   const root = project();
+  writePhase(root, '32-auth', { '32-10-PLAN.md': DEPLOY_VERIFY_PLAN });
   withLane(root);
   writeJsonAtomic(path.join(root, '.planning', 'turbo', 'config.json'), { autonomy: 'max', deploy: { command: 'd', snapshot: 's', health: 'h', rollback: 'r' } });
   await run(root, ['questions', '32']);
@@ -403,7 +422,7 @@ test('laneRuns: only v0.3\'s lane commits in this checkout; slots lanes never do
 test('the owner takes back their own answer given ahead: the card opens again with a new rev, the record keeps the answer, who withdrew it and when; no executor gets it', async () => {
   const root = project();
   await run(root, ['questions', '32']);
-  assert.equal((await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'telegram', '--rev', '1'])).code, 0);
+  assert.equal((await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'pane', '--rev', '1'])).code, 0);
   let r = await run(root, ['answer', '32', '32-09-t2', '--option', '2', '--by', 'session']);
   assert.equal(r.code, 3);
   assert.match(r.lines[1], /turbo-run answer 32 32-09-t2 --undo takes it back/);
@@ -413,11 +432,11 @@ test('the owner takes back their own answer given ahead: the card opens again wi
   assert.equal(r.code, 0, r.text);
   assert.match(r.text, /^reopened 32-09-t2: your answer “Clerk” is taken back and counts no more; the question is open again and waits for you, turbo will not answer it by itself/);
   const [rec] = readAnswers(root, '32');
-  assert.deepEqual([rec.label, rec.by, rec.undone, rec.undoneBy, rec.superseded], ['Clerk', 'telegram', now.toISOString(), 'session', now.toISOString()]);
+  assert.deepEqual([rec.label, rec.by, rec.undone, rec.undoneBy, rec.superseded], ['Clerk', 'pane', now.toISOString(), 'session', now.toISOString()]);
   const q = readQuestions(root, '32').find((x) => x.id === '32-09-t2');
   assert.deepEqual([q.state, q.answer, q.rev, q.askedAt], ['open', null, 2, now.toISOString()]);
   assert.equal((await run(root, ['questions', '32', '--preanswers', '32-09'])).text, '');
-  assert.equal((await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'telegram', '--rev', '1'])).code, 4, 'a button of its first showing');
+  assert.equal((await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'pane', '--rev', '1'])).code, 4, 'a button of its first showing');
   // only a person answers it from then on, also after a refresh
   await run(root, ['questions', '32']);
   r = await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'agent']);
@@ -506,6 +525,21 @@ test('taking back and handing over at the same moment: one of them wins, never a
   await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'session']);
   assert.match(handPreAnswers(root, '32', '32-09'), /clerk/);
   assert.throws(() => withdrawAnswer({ root, phase: '32', id: '32-09-t2', laneRunning: true }), /too late/);
+});
+
+// v0.13.3: the answers file names the channel an answer came by; the command took anybody's word for it
+test('--by telegram is refused on the command line: turbo records what it got in Telegram itself; nothing is recorded or taken back', async () => {
+  const root = project();
+  await run(root, ['questions', '32']);
+  const by = ['--by', 'telegram'];
+  const re = /^refused: an answer given in Telegram is recorded by turbo itself, .*--by session$/;
+  let r = await run(root, ['answer', '32', '32-09-t2', '--option', '1', ...by]);
+  assert.deepEqual([r.code, re.test(r.text), readAnswers(root, '32')], [1, true, []], r.text);
+  await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'session']);
+  r = await run(root, ['answer', '32', '32-09-t2', '--undo', ...by]);
+  assert.deepEqual([r.code, re.test(r.text), readAnswers(root, '32')[0].undone], [1, true, undefined], r.text);
+  r = await run(root, ['prep-answer', '33', '--text', 'everybody', ...by]);
+  assert.deepEqual([r.code, re.test(r.text)], [1, true], r.text);
 });
 
 test('taking an answer back is never a lane\'s, a prep\'s or a build session\'s, nor the assistant\'s own idea', async () => {

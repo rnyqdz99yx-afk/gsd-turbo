@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { agree } from './helpers/agree.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { MANAGER, adoptProject, closedRow, commitAll, write } from './helpers/adopt.mjs';
 
@@ -28,6 +29,7 @@ function env(root) {
   fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env node\n(${fakeClaude})();\n`, { mode: 0o755 });
   const e = { ...process.env, TURBO_LANE: '', GIT_CONFIG_GLOBAL: path.join(root, '.git', 'no-global'), GIT_CONFIG_NOSYSTEM: '1', CLAUDE_CONFIG_DIR: tmpDir('adopt-home'), [PATH_KEY]: `${bin}${path.delimiter}${process.env[PATH_KEY]}` };
   delete e.TURBO_CONTROL_ROOT;
+  agree(root, { home: e.CLAUDE_CONFIG_DIR });
   return e;
 }
 const run = (args, root, e = env(root)) => new Promise((resolve) => {
@@ -95,7 +97,7 @@ test('adopt plan, reverify and apply: the questions as JSON, the change list wit
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.lines[0], /^committed [0-9a-f]{7,} chore\(turbo\): adopt$/);
   assert.equal(r.lines.at(-1), '/turbo-autonomous');
-  assert.deepEqual(fs.readdirSync(e.CLAUDE_CONFIG_DIR), []);
+  assert.deepEqual([fs.readdirSync(e.CLAUDE_CONFIG_DIR), fs.readdirSync(path.join(e.CLAUDE_CONFIG_DIR, 'turbo'))], [['turbo'], ['agreed']], 'the yes and nothing else');
   r = await run(['adopt', 'apply', '--answers', '', '--plan-sha', 'f'.repeat(64)], p.root, e);
   assert.equal(r.code, 1);
   assert.match(r.stderr, /^refused: the plan changed since it was shown/m);

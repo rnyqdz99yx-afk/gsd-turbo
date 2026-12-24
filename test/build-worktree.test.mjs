@@ -257,9 +257,12 @@ test('removeSliceWorktree names the refusal and the tries when the delete never 
   fs.mkdirSync(wt, { recursive: true });
   const sleeps = [];
   const eperm = () => { const e = new Error('operation not permitted'); e.code = 'EPERM'; throw e; };
-  const r = removeSliceWorktree(l.root, { path: wt, branch: null, deleteBranch: false }, { rm: eperm, sleep: (ms) => sleeps.push(ms) });
+  // (#64) who runs from there, by the command line: never one of a folder whose name only begins the same
+  const table = () => ({ rows: [{ pid: 11, cmd: `"C:\\Program Files\\nodejs\\node.exe" ${wt}\\node_modules\\vitest\\vitest.mjs run` }, { pid: 12, cmd: `node ${wt}0/x.js` }, { pid: 13, cmd: '' }, { pid: 14, cmd: `cmd /c "${wt.replace(/\\/g, '/').toUpperCase()}/a.cmd"` }] });
+  const r = removeSliceWorktree(l.root, { path: wt, branch: null, deleteBranch: false }, { rm: eperm, sleep: (ms) => sleeps.push(ms), table });
   assert.equal(r.leftover, wt);
-  assert.match(r.why, /cannot be deleted yet \(EPERM, 7 tries over 16 s: a process still holds a file in it\)/);
+  assert.match(r.why, /cannot be deleted yet \(EPERM, 7 tries over 16 s: a process still holds a file in it; from there: 11 node\.exe, 14 cmd\)/);
+  assert.match(removeSliceWorktree(l.root, { path: wt, branch: null, deleteBranch: false }, { rm: eperm, sleep: () => {}, table: () => null }).why, /holds a file in it\)/);
   assert.deepEqual(sleeps, [250, 500, 1000, 2000, 4000, 8000]);
   const other = [];
   const einval = () => { const e = new Error('bad'); e.code = 'EINVAL'; throw e; };

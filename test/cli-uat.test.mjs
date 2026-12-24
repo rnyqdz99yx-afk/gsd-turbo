@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { agree } from './helpers/agree.mjs';
 import { tmpGitRepo } from './helpers/tmp.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { parseUat } from '../lib/uat.mjs';
@@ -19,6 +20,7 @@ function project(uat = UAT) {
   fs.writeFileSync(path.join(dir, '03-UAT.md'), uat);
   fs.mkdirSync(path.join(root, '.planning', 'turbo'), { recursive: true });
   fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), JSON.stringify({ lang: 'en', autonomy: 'standard', uat: { base_url: 'http://localhost:3000', forbidden_hosts: ['api.example.com'] } }));
+  agree(root);
   const notes = [];
   const lines = [];
   const run = (...a) => runPhaseCommand('uat', a, { root, out: (l) => lines.push(l), err: (l) => lines.push(l), deps: { notify: async (key, vars) => { notes.push({ key, vars }); } } });
@@ -426,7 +428,7 @@ test('F1: ask --sign asks for the rows that wait for a signature; uat sign signs
   assert.equal(parseUat(before).tests[1].result, 'pending', 'nothing signed so far');
   // the owner's Accept signs test 2, and only test 2
   assert.equal((await cmd('ask', '3', '--sign', '2', ...Q)).code, 0);
-  assert.equal((await cmd('answer', '3', 'ask-5', '--option', '1', '--by', 'telegram')).code, 0);
+  assert.equal((await cmd('answer', '3', 'ask-5', '--option', '1', '--by', 'pane')).code, 0);
   // the row changed after the owner was asked: nothing is signed until it is as they saw it
   fs.writeFileSync(uatFile, before.replace('expected: the release is signed', 'expected: the contract is signed'));
   [code, line] = await sign('ask-5');
@@ -440,7 +442,7 @@ test('F1: ask --sign asks for the rows that wait for a signature; uat sign signs
   assert.equal(line, 'signed 1 row(s) in .planning/phases/03-demo/03-UAT.md: 2 (owner answer ask-5)');
   const tests = parseUat(fs.readFileSync(uatFile, 'utf8')).tests;
   assert.deepEqual([tests[1].result, tests[1].fields.source, tests[1].fields.class], ['pass', 'owner', 'D']);
-  assert.match(tests[1].fields.signed, /^owner answer ask-5 \(telegram, \d{4}-\d\d-\d\dT[\d:.]+Z\)$/);
+  assert.match(tests[1].fields.signed, /^owner answer ask-5 \(pane, \d{4}-\d\d-\d\dT[\d:.]+Z\)$/);
   assert.deepEqual([tests[0].fields.source, tests[0].fields.harness], ['turbo-uat', 'static']);
   assert.equal(await p.run('owner-request', '3', '--json'), 0);
   assert.equal(JSON.parse(p.lines.at(-1)).needsOwner, false);
@@ -566,7 +568,7 @@ test('#30: uat fix records a sign-off card\'s rows as issues on a Fix answer, th
 
 // F1 (controller): a lane can clear TURBO_LANE, so the owner's sign-off also checks the calling session against the
 // lane sessions turbo recorded (supervisor.json): the lane's job id, a transcript named after it, and the session ids its
-// job state names. Empty TURBO_LANE still means "not a lane" for everything else.
+// job state names.
 test('F1: a sign-off card refuses an answer from a recorded lane session even with TURBO_LANE empty; the owner\'s own session answers it', async () => {
   const p = project();
   fs.writeFileSync(path.join(p.root, 'r.json'), JSON.stringify([{ test: 2, result: 'owner', class: 'D' }]));
@@ -639,7 +641,9 @@ test('F1: a card with an option that accepts verification gaps refuses an answer
   // the owner's own session answers it
   const r = await cmd({ CLAUDE_CODE_SESSION_ID: '5e55a0e0-2222-4222-8222-222222222222' }, '3', id, '--option', '1', '--by', 'session');
   assert.equal(r.code, 0, r.text);
-  // a card with no such option is not checked
+  // since v0.13.3 the lane answers no other card either (lib/owner-only.mjs)
   const plain = askOwner(p.root, '3', { question: 'Which greeting should the bot use?', options: [{ label: 'Formal', description: 'Hello, Ann' }, { label: 'Casual', description: 'Hi, Ann' }], recommended: 1 }, { lang: 'en', keepRunning: true }).question.id;
-  assert.equal((await cmd(LANE, '3', plain, '--option', '1', '--by', 'session')).code, 0);
+  const own = await cmd(LANE, '3', plain, '--option', '1', '--by', 'session');
+  assert.equal(own.code, 1);
+  assert.match(own.text, /^refused: this is the session of the lane of phase 3: a question to the owner is the owner's to answer/);
 });

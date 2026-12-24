@@ -73,7 +73,7 @@ test('turbo-run cost: no data, and usage errors', () => {
   }
 });
 
-test('turbo-run cost --project before --log measures the named project from anywhere; after --log it measures nothing', () => {
+test('turbo-run cost --log measures the project --project names, before --log or after it, from anywhere', () => {
   const p = project();
   const other = tmpDir('cli-cost-other');
   fs.mkdirSync(path.join(other, '.planning'));
@@ -81,8 +81,7 @@ test('turbo-run cost --project before --log measures the named project from anyw
   const logOf = (root) => path.join(root, '.planning', 'turbo', 'logs', 'supervisor.log');
   assert.match(run(['cost', '4', '--project', p.root, '--log'], elsewhere), /^phase 4 cost: path build · /);
   assert.match(fs.readFileSync(logOf(p.root), 'utf8'), /Z phase 4 cost: path build · /);
-  const r = failure(['cost', '4', '--log', '--project', p.root], elsewhere);
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /--project .* was not taken \(it must come before --log\); nothing measured/);
+  // --log takes a value in the phase commands, none here
+  assert.match(run(['cost', '4', '--log', '--project', p.root], elsewhere), /^phase 4 cost: path build · /);
   assert.equal(fs.existsSync(logOf(other)), false, 'the working directory\'s project is never written');
 });

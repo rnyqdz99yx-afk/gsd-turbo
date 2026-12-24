@@ -26,7 +26,8 @@ import { runDaemon, resumableLane, resumableLanes, sweepLeftoverTmp } from '../l
 import { comparePhase, inRange, isFinished, rangeLabel } from '../lib/scheduler.mjs';
 import { msg } from '../lib/messages.mjs';
 import { notify } from '../lib/notify.mjs';
-import { PHASE_COMMANDS, PHASE_USAGE, VALUE_FLAGS as PHASE_VALUE_FLAGS, runPhaseCommand } from '../lib/cli-phase.mjs';
+import { PHASE_COMMANDS, PHASE_USAGE, runPhaseCommand } from '../lib/cli-phase.mjs';
+import { FLAGS, SELF_REFUSING, flagUsage, positional, projectNamed, unknownFlag, valueFlags } from '../lib/cli-flags.mjs';
 import { ownerRequestFiles } from '../lib/uat.mjs';
 import { nextStep, readProgress } from '../lib/phase-progress.mjs';
 import { indexRepairHint } from '../lib/git-repair.mjs';
@@ -56,7 +57,7 @@ import { WORKTREES_USAGE, runWorktreesCommand } from '../lib/worktrees.mjs';
 import { watchSupervisor } from '../lib/watchdog.mjs';
 import { readSupervisor } from '../lib/sup-state.mjs';
 import { recoverSupervisor } from '../lib/sup-recover.mjs';
-import { WHATIF_USAGE, WHATIF_VALUE_FLAGS, runExecWhatif } from '../lib/exec-whatif.mjs';
+import { WHATIF_USAGE, runExecWhatif } from '../lib/exec-whatif.mjs';
 import { gitRunner } from '../lib/staleness.mjs';
 import { COST_USAGE, runCostCommand, spawnCostLog } from '../lib/cost.mjs';
 import { buildLaneDeps, doctorRunAlive, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
@@ -78,7 +79,6 @@ import { aheadNow, aheadRecords, aheadWorking, dropAhead, launchAhead } from '..
 const SELF = fileURLToPath(import.meta.url);
 const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|prep-answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config|wait|journal> [args]';
 const SUPERVISOR_LOG = '.planning/turbo/logs/supervisor.log';
-const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', '--with', '--without', '--quiet-min', '--by', ...WHATIF_VALUE_FLAGS]);
 // D12: commands of the owner's that act on the run; typed in a slot (an attend sitting) they act on the control root
 const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 'limit-reset', 'resume', 'attend', 'away', 'back', 'autostart', 'lean', 'update', 'config', 'wait']);
 // No path separators: a phase id only ever names p<id>.json inside the run directory.
@@ -139,59 +139,38 @@ const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // v0.10.2: a refusal over a damaged git index says how to repair it (autostart after a power cut)
 function die(text, code = 1) { process.stderr.write(text + indexRepairHint(text) + '\n'); process.exit(code); }
 function flag(args, name, fallback = '') { const i = args.indexOf(name); return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback; }
-function positional(args) {
-  const out = [];
-  for (let i = 0; i < args.length; i++) {
-    if (VALUE_FLAGS.has(args[i])) i++;
-    else if (!args[i].startsWith('--')) out.push(args[i]);
-  }
-  return out;
-}
-// Flags of any command whose next argument is their value: bin's and the phase commands' (cli-phase, turbo-run
-// questions and answer among them, so a flag added there is covered here too).
-const ARG_VALUE_FLAGS = new Set([...VALUE_FLAGS, ...PHASE_VALUE_FLAGS]);
-// --project read in order: the value of another flag is skipped, so an answer text or a reason that says --project
-// never names the project, and nothing after -- is a flag. --project may still follow the positional arguments.
-function projectArg(args) {
-  let p = '';
-  for (let i = 0; i < args.length && args[i] !== '--'; i++) {
-    if (args[i] === '--project') {
-      p = args[i + 1] ?? '';
-      break;
-    }
-    if (ARG_VALUE_FLAGS.has(args[i])) i++;
-  }
+// --project names the project; without it, the one around the working directory (lib/cli-flags.mjs projectNamed: the
+// value of another flag never reads as --project)
+function projectArg(cmd, args) {
+  const p = projectNamed(cmd, args);
   return p ? path.resolve(p) : findProjectRoot(process.cwd());
 }
-// --help or -h asked for: an argument of its own before any --, never the value of a flag that takes one. The command's
-// own value flags (cli-phase's for its commands, bin's for the rest), so a flag that takes a value in one command and
-// none in another (update --check, cost --log, attend --done) never hides a --help after it.
+// --help or -h asked for: an argument of its own before any --, never the value of a flag that takes one in this command
+// (update --check, cost --log and attend --done take none, though another command's --check, --log and --done do).
 function helpAsked(cmd, args) {
-  const values = PHASE_COMMANDS.has(cmd) ? PHASE_VALUE_FLAGS : VALUE_FLAGS;
+  const values = valueFlags(cmd);
   for (let i = 0; i < args.length && args[i] !== '--'; i++) {
     if (args[i] === '--help' || args[i] === '-h') return true;
     if (values.has(args[i])) i++;
   }
   return false;
 }
-// v0.11.10 (live run 2026-12-04: a probe of the usage ran the commands): start and stop take no argument of their own
-// and only these flags; anything else is refused with the usage before the command does anything (start's lane check,
-// stop's owner-stop mark). daemon, which start spawns, keeps its own reading (rangeFlags).
+// v0.11.10 (live run 2026-12-04: a probe of the usage ran the commands), v0.13.2 every command: a flag the command does
+// not know (lib/cli-flags.mjs FLAGS) is refused with its usage before it does anything, the owner-stop mark and the
+// watchdog's look included. The commands of NO_ARGS take no argument of their own either; they exit 1, as they did
+// before (doctor's 2 is mode unsupported); the others exit 2, their usage code: a 1 of test-changed reads as red tests,
+// one of uat net-check as a request that left the machine. note's and notify's words are
+// their text: a -x among them is no flag.
 const STOP_USAGE = 'usage: turbo-run stop [--by agent] [--project <root>]';
-// #35: limit-reset too (no phase: the limit is the account's). #42: doctor too, since a mistyped --full-test ran plain
-// doctor and exited 0, which read as green (every caller in turbo runs it bare)
-const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--by', '--project'], 'limit-reset': ['--project'], doctor: ['--json', '--full-test', '--project'], wait: ['--once', '--quiet-min', '--project'] };
-const OWN_USAGE = { start: START_USAGE, stop: STOP_USAGE, 'limit-reset': LIMIT_RESET_USAGE, doctor: usageLine(DOCTOR_USAGE), wait: usageLine(WAIT_USAGE) };
+const NO_ARGS = new Set(['start', 'stop', 'limit-reset', 'doctor', 'wait', 'init']);
 function refuseStrays(cmd, args) {
-  const own = OWN_FLAGS[cmd];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (own.includes(a)) {
-      if (VALUE_FLAGS.has(a)) i++;
-      continue;
-    }
-    die(`turbo-run ${cmd}: ${a.startsWith('-') ? `unknown flag ${a}` : `it takes no argument (got ${JSON.stringify(a)})`}; nothing was done\n${OWN_USAGE[cmd]}`);
-  }
+  const bare = NO_ARGS.has(cmd);
+  const pos = positional(cmd, args);
+  const stray = unknownFlag(cmd, args) ?? (['note', 'notify'].includes(cmd) ? undefined : pos.find((a) => /^-[A-Za-z]$/.test(a)));
+  const words = stray !== undefined ? `unknown flag ${/^--?[\w-]*$/.test(stray) ? stray : JSON.stringify(stray)}` : bare && pos.length ? `it takes no argument (got ${JSON.stringify(pos[0])})` : null;
+  if (!words) return;
+  const usage = cmd === 'stop' ? STOP_USAGE : usageLine(Object.hasOwn(COMMAND_USAGE, cmd) ? COMMAND_USAGE[cmd] : flagUsage(cmd));
+  die(`turbo-run ${cmd}: ${words}; nothing was done\n${usage}`, bare ? 1 : 2);
 }
 // The range flags of start (and of the daemon it spawns): undefined without any (start keeps the
 // stored range), null for --all, else { from, to } of normalized ids, a missing end null (open).
@@ -1425,11 +1404,10 @@ async function main() {
     out(usageLine(u));
     return 0;
   }
-  if (Object.hasOwn(OWN_FLAGS, cmd ?? '')) refuseStrays(cmd, args);
-  // attend's --done takes no value (phase-step's does): it never hides a --project after it
-  const found = projectArg(cmd === 'attend' ? args.filter((a) => a !== '--done') : args);
+  if (Object.hasOwn(FLAGS, cmd ?? '') && !SELF_REFUSING.has(cmd)) refuseStrays(cmd, args);
+  const found = projectArg(cmd, args);
   const root = found && OWNER_COMMANDS.has(cmd) ? stateRoot(found) : found;
-  const pos = positional(args);
+  const pos = positional(cmd, args);
   // the watchdog's lane side: a lane looks at its inbox (every step and wave), ask and lane-status (it stops for the owner)
   if (root && process.env.TURBO_LANE && LANE_LOOKS.has(cmd)) {
     const line = await supervisorLook(root, `the lane of phase ${pos[0] && PHASE_ID.test(pos[0]) ? normalizePhaseId(pos[0]) : '?'} (${cmd})`);

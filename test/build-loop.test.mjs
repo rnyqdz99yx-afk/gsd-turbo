@@ -2618,3 +2618,25 @@ test('the retest after a fixer and the test of the phase as it stands wait for t
   const still = at(/the tests are still red/);
   assert.ok(first >= 0 && first < putOff && putOff < second && second < still, r.lines.join('\n'));
 });
+
+// the third caller: packages that go while a merge's tests run (a builder's npm ci empties them through its link) make them
+// red, and the red tests ran alone beside the install, on the same empty folder: a fixer for a red that was nobody's
+test('the red tests run alone only once the packages that were gone are installed again', async (t) => {
+  const pkg = path.join(tmpDir('pkg'), 'installed');
+  fs.writeFileSync(pkg, '');
+  const needs = `const test = require('node:test');\nconst fs = require('node:fs');\ntest('a', () => {\n  const there = fs.existsSync(${JSON.stringify(pkg)}) && !fs.existsSync(${JSON.stringify(`${pkg}-first`)});\n  if (!there) return;\n  fs.unlinkSync(${JSON.stringify(pkg)});\n  fs.writeFileSync(${JSON.stringify(`${pkg}-first`)}, '');\n});\ntest('b', () => fs.statSync(${JSON.stringify(pkg)}));\n`;
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': needs } } } });
+  fs.writeFileSync(path.join(r.root, '.git', 'turbo-deps.json'), '{"v":1,"entries":{}}');
+  Object.assign(r.ctx.deps, {
+    depsPlan: () => [{ dir: '', sha256: 'one', ...(fs.existsSync(pkg) ? { action: 'unchanged' } : { action: 'install', gone: true }) }],
+    ensureDeps: async () => {
+      await new Promise((done) => setTimeout(done, 5000));
+      fs.writeFileSync(pkg, '');
+      return [{ dir: '', action: 'installed' }];
+    },
+  });
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([asked, fixerActs(r)], [[], 0], r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => /flake: 1 red test passes when run again alone/.test(l)), r.lines.join('\n'));
+});

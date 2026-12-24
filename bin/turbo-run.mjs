@@ -1277,6 +1277,21 @@ function attendSettleMs() {
   return process.env.TURBO_ATTEND_SETTLE_MS && Number.isInteger(v) && v >= 0 && v <= 60000 ? v : 5000;
 }
 
+// A daemon that ran (or a lease that named one) may have left a claude --bg child that registers a lane late. Asked before
+// stopDaemon, which clears both.
+const ranDaemon = (root, sup) => [sup?.pid, readJson(lockPath(root), null)?.pid].some((p) => Number.isInteger(p) && p > 0);
+// The sessions such a child registers after the stop's own look are stopped too (lib/attend.mjs sweepLateLanes): attend's,
+// and since v0.13.2 stop's, where a stop right after a start left the phase running with no supervisor. -> false: one is
+// left, or the sessions could not be listed
+async function stopLateLanes(root, sups) {
+  const claude = ownerClaude(root);
+  const where = laneWhere(root, sups);
+  const late = await sweepLateLanes({ list: () => claude.list(), stop: (x) => claude.stop(x), isLane: (a) => projectLaneAgents([a], root, where).length === 1, settleMs: attendSettleMs() });
+  for (const x of late.stopped) out(`stopped late lane session ${x} (started by the stopped supervisor)`);
+  for (const f of late.failed) process.stderr.write(`warn: ${f.id ? `late lane session ${f.id} not stopped` : 'cannot list sessions after the stop'}: ${f.error}\n`);
+  return !late.failed.length;
+}
+
 // spec §8 (S4): the owner takes the rest of phase N's plans into their own session (/turbo-autonomous attend N).
 // Only the supervisor's own lane, and only while it has plans without a summary: refusals change nothing. The daemon
 // stops first, so no tick (a wake, a relaunch) runs alongside; then the mark, which holds every lane of any later
@@ -1325,20 +1340,12 @@ async function attend(root, id) {
   // GSD's gates in the sitting, decided here from the lane's mode and next step; the skill follows the gates: line
   const gates = attendGates({ mode: sup.lane.mode, next: nextStep(readProgress(root, id)) });
   if (gates.refuse) die(`phase ${id} is not ready to attend: ${gates.refuse}; nothing was stopped`);
-  // a daemon that ran (or a lease that named one) may have left a claude --bg child that registers a lane late
-  const hadDaemon = [sup.pid, readJson(lockPath(root), null)?.pid].some((p) => Number.isInteger(p) && p > 0);
+  const hadDaemon = ranDaemon(root, sup);
   stopDaemon(root, sup);
   writeAttend(root, id, { sessionId: sup.lane.sessionId || null, owner: sittingSession(root) });
   cancelResume(root, id);
   let code = stopLanes(root, sup);
-  if (hadDaemon) {
-    const claude = ownerClaude(root);
-    const late = await sweepLateLanes({ list: () => claude.list(), stop: (x) => claude.stop(x), isLane: (a) => projectLaneAgents([a], root).length === 1, settleMs: attendSettleMs() });
-    for (const x of late.stopped) out(`stopped late lane session ${x} (started by the stopped supervisor)`);
-    for (const f of late.failed) process.stderr.write(`warn: ${f.id ? `late lane session ${f.id} not stopped` : 'cannot list sessions after the stop'}: ${f.error}
-`);
-    if (late.failed.length) code = 1;
-  }
+  if (hadDaemon && !(await stopLateLanes(root, [sup]))) code = 1;
   const released = releaseStops(root, id);
   out(`phase ${id}: attended in this session; no lane starts, relaunches or wakes until turbo-run attend ${id} --done`);
   out(`open plans: ${plans.join(', ')}`);
@@ -1577,10 +1584,12 @@ async function main() {
       if (by && by !== 'agent') die(`${STOP_USAGE}; nothing was done`, 2);
       if (fs.existsSync(path.dirname(runDir(root)))) writeOwnerStop(root, undefined, by ? { by } : {});
       const sup = readJson(supPath(root), null);
+      const hadDaemon = ranDaemon(root, sup);
       stopDaemon(root, sup);
       // supervisor.json may be missing (never started) or unreadable for any reason: this
       // project's lane sessions are swept either way
-      const code = stopLanes(root, sup, { prevStop });
+      let code = stopLanes(root, sup, { prevStop });
+      if (hadDaemon && !(await stopLateLanes(root, [sup, readJson(supPath(root), null)]))) code = 1;
       // v0.10.2: a slot's dependency install ends with its process tree (lib/slot-install.mjs)
       try {
         for (const r of stopInstalls(slotPaths(root, loadConfig(root)))) out(`slot ${r.k}: dependency install pid ${r.pid} ended`);

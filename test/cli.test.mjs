@@ -180,7 +180,7 @@ function fakeProject({
   fs.writeFileSync(path.join(home, 'skills', 'turbo-phase', 'SKILL.md'), 'x');
   fs.mkdirSync(path.join(home, 'agents'), { recursive: true });
   fs.writeFileSync(path.join(home, 'agents', 'turbo-uat.md'), 'x');
-  const env = { ...process.env, TURBO_LANE: '', [PATH_KEY]: `${bin}${path.delimiter}${process.env[PATH_KEY]}`, CLAUDE_CONFIG_DIR: path.join(root, 'claude-home') };
+  const env = { ...process.env, TURBO_LANE: '', TURBO_ATTEND_SETTLE_MS: '0', [PATH_KEY]: `${bin}${path.delimiter}${process.env[PATH_KEY]}`, CLAUDE_CONFIG_DIR: path.join(root, 'claude-home') };
   return {
     root,
     env,
@@ -1544,6 +1544,25 @@ test('attend stops a lane session the killed supervisor registers after the firs
   assert.equal(r.code, 0, r.stderr);
   assert.deepEqual(p.claudeCalls().filter((a) => a[0] === 'stop'), [['stop', 'abc123'], ['stop', 'late01']]);
   assert.match(r.stdout, /^stopped late lane session late01 \(started by the stopped supervisor\)$/m);
+});
+
+// v0.13.2: so does stop: a start by mistake and a stop right after it is the very moment of a launch, and the phase went on
+// alone, with no supervisor, for as long as it liked.
+test('stop stops a lane session the killed supervisor registers after the first look', async (t) => {
+  const { p, env } = attendProject(t);
+  const lane = laneSessionName(p.root, '4');
+  p.setClaude({ agentsSeq: [
+    [{ id: 'abc123', name: lane, cwd: p.root, state: 'blocked' }],
+    [{ id: 'abc123', name: lane, cwd: p.root, state: 'stopped' }, { id: 'late01', name: lane, cwd: p.root, state: 'working' }, { id: 'other9', name: 'another session', cwd: p.root, state: 'working' }],
+  ] });
+  const r = await runAsync(['stop'], p.root, { ...env, TURBO_ATTEND_SETTLE_MS: '1500' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(p.claudeCalls().filter((a) => a[0] === 'stop'), [['stop', 'abc123'], ['stop', 'late01']]);
+  assert.match(r.stdout, /^stopped late lane session late01 \(started by the stopped supervisor\)$/m);
+  // with no supervisor there is nobody whose launch could still be on its way
+  const calls = p.claudeCalls().length;
+  await runAsync(['stop'], p.root, { ...env, TURBO_ATTEND_SETTLE_MS: '1500' });
+  assert.equal(p.claudeCalls().slice(calls).filter((a) => a[0] === 'agents').length, 1);
 });
 
 test('attend goes on when the lane session is a stale record of a stopped background service with no process: one plain line in lang, exit 0 (journal 2026-10-14 15:34Z)', async (t) => {

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
-import { openBuild } from '../lib/build.mjs';
+import { openBuild, runBuild } from '../lib/build.mjs';
+import { writeOwnerStop } from '../lib/autostart.mjs';
 import { runnerFile, runnerOf } from '../lib/build-lane.mjs';
 import { loadBuildState } from '../lib/build-queue.mjs';
 import { runDir } from '../lib/paths.mjs';
@@ -46,4 +47,25 @@ test('a build that finds its runner record taken over ends, and writes the phase
   assert.ok(r.lines.some((l) => /another build of this phase runs now/.test(l)), r.lines.join('\n'));
   ctx.release();
   assert.equal(runnerOf(r.root, '5').token, 'the other build', 'its record stays');
+});
+
+// The owner's stop in the seconds between the supervisor's launch of a build and the build's own first line (node's start,
+// its claim, its state): it was older than the build's start, so the build took it for a stop of the run before.
+test('a stop given while the build was only starting pauses it before its first step; one from before its launch does not', async () => {
+  const at = (ms) => new Date(Date.now() + ms).toISOString();
+  const run = async (launched, stopped) => {
+    const r = await buildRig();
+    writeOwnerStop(r.root, stopped);
+    process.env.TURBO_BUILD_LAUNCHED = launched;
+    try {
+      const out = await runBuild({ root: r.root, phase: '5', deps: { ...r.deps, checkpoint: () => { throw new Error('its first step is done'); } } });
+      return [out.outcome, out.step, out.why];
+    } catch (err) {
+      return err.message;
+    } finally {
+      delete process.env.TURBO_BUILD_LAUNCHED;
+    }
+  };
+  assert.deepEqual(await run(at(-4000), at(-2000)), ['paused', 'begin', 'stop']);
+  assert.equal(await run(at(-2000), at(-4000)), 'its first step is done');
 });

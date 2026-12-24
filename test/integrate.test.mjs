@@ -284,6 +284,21 @@ test('issue #50: the hunk check, the entry names; turbo-run integrate prints wha
   assert.deepEqual(missingHunks([h(1, 1, [], ['import c;', 'import a;'])], res, ''), [h(1, 1, [], ['import c;', 'import a;'])], 'out of order');
   // together (a's report): the added lines only together, as before
   assert.deepEqual(missingHunks([h(1, 1, [], ['import a;', 'import c;']), h(1, 1, [], ['import a;', 'import b;  '])], res, '', { together: true }), [h(1, 1, [], ['import a;', 'import c;'])], 'together');
+  // v0.13.1 (live run 2026-12-23): one line both sides changed, joined in the result by its resolution
+  const lost = (b, l, m, r) => missingHunks([h(1, 1, [b], [l])], `${r}\n`, `${l}\n`, { main: `${m}\n`, base: `${b}\n` }).length === 1;
+  const B = "const { a, b } = require('./x');";
+  assert.equal(lost(B, "const { a, b, c } = require('./x');", "const { a, d, b } = require('./x');", "const { a, d, b, c } = require('./x');"), false, 'both names');
+  assert.equal(lost(B, "const { a, b, c } = require('./x');", "const { a, d, b } = require('./x');", "const { a, d, b } = require('./x');"), true, "main's alone");
+  assert.equal(lost(B, "const { a, b, c } = require('./x');", "const { a, d, b } = require('./x');", "const { a, d, b, c, e } = require('./x');"), true, 'a name of neither side');
+  assert.equal(lost('assert.equal(n, 40);', 'assert.equal(n, 42);', 'assert.equal(n, 41);', 'assert.equal(n, 43);'), false, 'a count each side raised');
+  assert.equal(lost('assert.equal(n, 40);', 'assert.equal(n, 42);', 'assert.equal(n, 41);', 'assert.equal(n, 41);'), true, "main's count");
+  assert.equal(lost('assert.equal(n, 40);', 'assert.equal(n, 42);', 'assert.equal(n, 41);', 'assert.equal(n, 44);'), true, 'another count');
+  assert.equal(lost('f(1, 2);', 'f(1, 3);', 'f(5, 2);', 'f(5, 3);'), false, 'each its own number');
+  assert.equal(lost('f(1, 2);', 'f(1, 3);', 'f(5, 2);', 'f(3, 5);'), true, 'the numbers at other places');
+  // numbers alone, in a file of many such lines: some other line's sum is no proof
+  assert.equal(lost('40', '42', '41', '43'), true, 'a bare number');
+  assert.equal(lost('"line": 40', '"line": 42', '"line": 41\n"line": 7', '"line": 43\n"line": 7'), true, 'one of several of its kind');
+  assert.equal(missingHunks([h(1, 1, [B], ["const { a, b, c } = require('./x');"])], "const { a, d, b, c } = require('./x');\n", '').length, 1, "without main's copy as before");
   // a heading rewritten (the base's words), a new entry (the lane's), a body line (the heading above it in the base)
   const base = '# R\n\n### 1: One\nbody\n### 2: Two\nbody\n';
   assert.deepEqual(hunkEntries([h(3, 3, ['### 1: One'], ['### 1: One ✓']), h(6, 7, [], ['### 3: Three']), h(6, 6, ['body'], ['body 2'])], base, ''), ['1: One', '3: Three', '2: Two']);

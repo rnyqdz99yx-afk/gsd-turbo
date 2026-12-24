@@ -262,6 +262,23 @@ test('a resume never redoes the failed merge of an earlier phase of the same num
   assert.deepEqual(h.notes, []);
 });
 
+// v0.13.2: the same phase had been completed once (its CI turned red, and the merge of the fix was the one git refused).
+test('the merge record of an earlier phase of the same number never makes the new one look completed: GSD completes it', async () => {
+  const p = laneProject();
+  const calls = [];
+  const { h, s } = supervised(p, mergeCtx(p, { gsd: fakeGsd({ calls }) }));
+  const old = p.inMain('rev-parse', 'HEAD');
+  writeJsonAtomic(merge.mergeFile(p.root, '3'), { v: 1, phase: '3', state: 'needs-owner', readyAt: '2025-12-01T00:00:00.000Z', laneHead: old, base: old, slot: 1, branch: 'turbo/p3', mergeSha: null, rounds: 2, completed: true, afterMerge: false, outcome: 'needs-owner', reason: 'merging phase 3 into main failed: changed files are in the way: a.js; nothing was merged' });
+  finishPhase(p);
+  reportReady(p);
+  h.advance(1);
+  await tick(s, h.ctx);
+  const mr = mergeState(p.root, '3');
+  assert.deepEqual([completes(calls), mr.state, mr.completed, mr.completeSha === p.inMain('rev-parse', 'HEAD')], [1, 'merged', true, true]);
+  assert.ok(p.inMain('log', '--format=%s', '-2').split('\n').includes(COMPLETE_SUBJECT));
+  assert.match(fs.readFileSync(path.join(p.root, '.planning', 'ROADMAP.md'), 'utf8'), /Phase 3 complete/);
+});
+
 // The lane merged with push on (this project has no remote): the push record is written as the push work leaves it.
 async function mergedLane(p, h, s) {
   finishPhase(p);

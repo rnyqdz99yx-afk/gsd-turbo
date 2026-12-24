@@ -1843,6 +1843,24 @@ test('review of 0.11.10: a grant holds for its own round only, after the scope c
 // v0.8.1 (live run 2026-11-12, ask-4 of phase 36): the red after a fix was another red, of the machine
 const flaky = (marker) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('other', () => { if (!fs.existsSync(${JSON.stringify(marker)})) { fs.writeFileSync(${JSON.stringify(marker)}, ''); assert.fail('first run'); } });\n`;
 
+// v0.13.1 (live run 2026-12-23): two runs of one commit red in different tests, each of them green alone
+test('two runs after the fix red in different tests: the last one runs alone before any card, and the build goes on', async (t) => {
+  const mark = path.join(tmpDir('turbo-flaky-'), 'n').replace(/\\/g, '/');
+  // run 1 after the fix: «one» red; run 2: «two» red; alone: green
+  const turns = `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst n = Number(fs.existsSync('${mark}') ? fs.readFileSync('${mark}', 'utf8') : 0) + 1;\nfs.writeFileSync('${mark}', String(n));\ntest('one', () => assert.notEqual(n, 1));\ntest('two', () => assert.notEqual(n, 2));\n`;
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) } },
+    script: { fixes: [{ files: { 'src/a.js': 'module.exports = () => 2;\n', 'test/a.test.js': turns }, message: 'fix(05): the red test', result: 'fixed' }] },
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  const log = read(r, '.planning/turbo/logs/supervisor.log');
+  assert.match(log, /one run more before the owner is asked/);
+  assert.match(log, /flake: 1 red test passes when run again alone \(.*two.*\)/);
+  assert.equal(r.a.acts().filter((x) => x.role === 'fixer').length, 1);
+});
+
 test('another red after the fix gets one run more before any card: green then, the build goes on with no card', async (t) => {
   const marker = path.join(tmpDir('turbo-flaky-'), 'ran').replace(/\\/g, '/');
   const r = await loopRig(t, {

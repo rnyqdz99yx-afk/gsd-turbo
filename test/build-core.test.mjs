@@ -435,6 +435,10 @@ test('the slice card names a working folder that could not be deleted yet', () =
 
 test('the red card: the same red, another red or a part of it; an environment signature is named as one', () => {
   const ctx = (facts, lang = 'en') => haltQuestion('red', { phase: '5', lang, facts }).context;
+  // v0.13.1: «the same result» only for the same tests
+  assert.match(ctx({ now: ['a'], retested: { same: true, both: 1 } }), /One more run gave the same result\./);
+  assert.match(ctx({ now: ['a'], retested: { same: false, both: 0 } }), /One more run of the same code failed in other tests; red in both runs: 0\./);
+  assert.match(ctx({ now: ['a'], retested: { same: false, both: 2 } }, 'ru'), /упал на других тестах; красных в обоих прогонах: 2\./);
   assert.equal(ctx({ now: ['f.js > a', 'a'], before: ['f.js > a', 'a'] }), 'Red tests now: 1. They are the same tests as before the fix: it did not help.');
   assert.equal(ctx({ now: ['f.js > b', 'b'], before: ['f.js > a', 'a', 'g.js > c', 'c'] }), 'Red tests now: 1. They are other tests: the ones that failed before the fix (2) are green now.');
   assert.equal(ctx({ now: ['a', 'b', 'c'], before: ['a', 'd'] }), 'Red tests now: 3. Still red from before the fix: 1 of 2; new ones: 2.');

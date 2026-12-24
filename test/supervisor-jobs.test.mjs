@@ -8,7 +8,7 @@ import { ownerAnswersFile, ownerQuestionsFile, readJobStatus, readLaneStatus, ta
 import { jobPrompts, pendingJobs } from '../lib/prep.mjs';
 import { ownerAnswersRule } from '../lib/lane-prompt.mjs';
 import { acquireGate, heldGates } from '../lib/gate-locks.mjs';
-import { inboxWakePrompt, stallWakePrompt } from '../lib/wake.mjs';
+import { COMMANDS_ENDED, inboxWakePrompt, stallWakePrompt } from '../lib/wake.mjs';
 import { msg } from '../lib/messages.mjs';
 import { requestResume } from '../lib/attend.mjs';
 import { parkPhase } from '../lib/park.mjs';
@@ -311,7 +311,7 @@ test('#8: a prep lane the account\'s usage limit stopped waits for the reset: no
   // the reset (09:01): the same session goes on with the limit's resume text
   h.advance(60);
   s = await tick(s, h.ctx);
-  assert.deepEqual(h.resumed.map((r) => [r.id, r.prompt, r.cwd]), [[prep, 'The account usage limit that stopped you has reset. Go on exactly where you stopped.', h.slots[1].path]]);
+  assert.deepEqual(h.resumed.map((r) => [r.id, r.prompt, r.cwd]), [[prep, `The account usage limit that stopped you has reset. Go on exactly where you stopped. ${COMMANDS_ENDED}`, h.slots[1].path]]);
   assert.equal(s.lanes['prep-2'].limit.until, null);
   assert.ok(h.logs.includes(`lane prep-2: the account's usage limit has reset; session ${prep} goes on`), h.logs.join('\n'));
   // the limit is still on: the resumed session (its prompt written) stops at once again; one more wait, no new session
@@ -672,7 +672,7 @@ test('#40: a note long before Claude Code\'s stop in the same turn does not go w
   // the wait is over: the plain resume, and what the session recorded before it still counts
   h.advance(16);
   s = await tick(s, h.ctx);
-  assert.deepEqual([h.resumed.at(-1).prompt, s.lanes['prep-2'].launchedAt], [LIMIT_RESUME_TEXT, launched]);
+  assert.deepEqual([h.resumed.at(-1).prompt, s.lanes['prep-2'].launchedAt], [`${LIMIT_RESUME_TEXT} ${COMMANDS_ENDED}`, launched]);
   // it answers in its own words and ends its turn: the old note begins no wait
   h.advance(1);
   t.answered = Date.parse(h.at());
@@ -721,7 +721,7 @@ test('#40: a note the session worked past does not go with a later stop: an hour
   // the reset: the plain resume, launchedAt stays
   h.advance(480);
   s = await tick(s, h.ctx);
-  assert.deepEqual([h.resumed.at(-1).prompt, s.lanes['prep-2'].launchedAt], [LIMIT_RESUME_TEXT, launched]);
+  assert.deepEqual([h.resumed.at(-1).prompt, s.lanes['prep-2'].launchedAt], [`${LIMIT_RESUME_TEXT} ${COMMANDS_ENDED}`, launched]);
   // it answers and ends its turn: its real failed ends the job, as on main
   quiet = null;
   h.agentOf('prep-2').state = 'working';
@@ -760,7 +760,7 @@ test('#40: a note whose read failed is spent at the stop it came before: after t
   // the reset, the plain resume; the woken session works, answers and ends its turn, with no failed record
   h.advance(540);
   s = await tick(s, h.ctx);
-  assert.equal(h.resumed.at(-1).prompt, LIMIT_RESUME_TEXT);
+  assert.equal(h.resumed.at(-1).prompt, `${LIMIT_RESUME_TEXT} ${COMMANDS_ENDED}`);
   h.agentOf('prep-2').state = 'working';
   h.advance(1);
   s = await tick(s, h.ctx);

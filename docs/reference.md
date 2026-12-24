@@ -1049,7 +1049,7 @@ The requests, results and inboxes live in `.planning/turbo/run/` (`p<N>-push-req
    { "notify": { "telegram": true } }
    ```
 
-The messages are the same short texts as the desktop notifications: phase number, status and what to do next.
+The messages are the same short texts as the desktop notifications: phase number, status and what to do next. A notification that a channel did not take (no network for a moment) goes to that channel again five minutes later, three sends at most, unless it asked about a question that is answered by then (since v0.13.2; before, one failed send was the last word).
 
 To answer the owner questions in Telegram too (see [Owner questions](#owner-questions)), also set `"answer": { "telegram": true }`. `TURBO_TELEGRAM_CHAT` must then be your private chat with the bot, whose id is your user id: turbo takes button presses only from you, and replies only from you in that chat; it drops everything else (it logs how many, never the content).
 

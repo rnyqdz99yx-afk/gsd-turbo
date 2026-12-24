@@ -25,7 +25,7 @@ import { doctor } from '../lib/doctor.mjs';
 import { runDaemon, resumableLane, resumableLanes, sweepLeftoverTmp } from '../lib/supervisor.mjs';
 import { comparePhase, inRange, isFinished, rangeLabel } from '../lib/scheduler.mjs';
 import { msg } from '../lib/messages.mjs';
-import { notify } from '../lib/notify.mjs';
+import { notify, retryingNotify } from '../lib/notify.mjs';
 import { PHASE_COMMANDS, PHASE_USAGE, VALUE_FLAGS as PHASE_VALUE_FLAGS, runPhaseCommand } from '../lib/cli-phase.mjs';
 import { ownerRequestFiles } from '../lib/uat.mjs';
 import { nextStep, readProgress } from '../lib/phase-progress.mjs';
@@ -596,6 +596,7 @@ async function makeCtx(root, mode = 'safe') {
   const log = (line) => {
     try { fs.appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`); } catch { /* logging is best-effort */ }
   };
+  const notices = retryingNotify(config);
   const ctx = {
     root, config, mode: mode === 'full' ? 'full' : 'safe', turboRun: `node ${shQuote(SELF.replace(/\\/g, '/'))}`,
     ...(slots ? { lanes: 'slots' } : {}),
@@ -613,7 +614,9 @@ async function makeCtx(root, mode = 'safe') {
       fingerprint: fingerprint(root),
       // Stage 4 (D11): while two or more lanes run, every notification ends with the run's summary line
       // (a phaseDone tells of a lane still in supervisor.json: its line leaves that lane out, review I5)
-      notify: (key, vars) => notify(config, withRunLine(msg(config.lang, key, vars, { lead: leads(config) }), runLineFor(root, config, { leaving: key === 'phaseDone' ? vars?.phase : null }))),
+      // v0.13.2: a channel that did not take one gets it again at a later tick (owner-tick.mjs)
+      notifyAgain: (now) => notices.again(now),
+      notify: (key, vars, o) => notices.tell(withRunLine(msg(config.lang, key, vars, { lead: leads(config) }), runLineFor(root, config, { leaving: key === 'phaseDone' ? vars?.phase : null })), o),
       now: () => new Date(),
       log,
       // Stage 6 M (spec §7): the closed phase's cost line, from a detached turbo-run cost <N> --log; a job's session ids

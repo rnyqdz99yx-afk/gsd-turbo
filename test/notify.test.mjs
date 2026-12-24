@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { msg } from '../lib/messages.mjs';
-import { desktopCommand, notify } from '../lib/notify.mjs';
+import { desktopCommand, notify, retryingNotify } from '../lib/notify.mjs';
 
 const INJECT = '’) ; Get-Process ; (’';
 const decode = (c) => Buffer.from(c.args[c.args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
@@ -405,4 +405,38 @@ test('notify sends desktop and Telegram at once: a slow desktop notifier never h
   const r = await notify({ notify: { desktop: true, telegram: true } }, { title: 't', body: 'b' }, { platform: 'linux', exec, fetchImpl, env: { TURBO_TELEGRAM_TOKEN: 'T', TURBO_TELEGRAM_CHAT: '42' } });
   assert.deepEqual(r, { desktop: true, telegram: true });
   assert.equal(desktopEndedFirst, false, 'Telegram was sent while the desktop notifier still ran');
+});
+
+// review of 2026-12-24: one failed call in the ten seconds the network was away, and the owner never heard of the card
+test('retryingNotify: a channel that did not take a notice gets it again, five minutes apart and three sends at most, while it is still true', async () => {
+  const T = Date.parse('2026-01-01T10:00:00.000Z');
+  const at = (min) => new Date(T + min * 60000);
+  const sent = [];
+  let up = false;
+  const send = async (config, text) => {
+    const on = ['desktop', 'telegram'].filter((c) => config.notify[c]);
+    sent.push(`${on.join('+')}: ${text.title}`);
+    return { desktop: on.includes('desktop'), telegram: on.includes('telegram') && up };
+  };
+  const n = retryingNotify({ notify: { desktop: true, telegram: true } }, { send });
+  await n.tell({ title: 'A', body: '' }, { now: at(0) });
+  await n.again(at(4));
+  assert.deepEqual(sent, ['desktop+telegram: A'], 'not yet');
+  up = true;
+  await n.again(at(5));
+  await n.again(at(60));
+  assert.deepEqual(sent, ['desktop+telegram: A', 'telegram: A'], 'the channel that took it hears nothing twice');
+  up = false;
+  await n.tell({ title: 'B', body: '' }, { now: at(60) });
+  for (const min of [65, 70, 75, 80]) await n.again(at(min));
+  assert.deepEqual(sent.slice(2), ['desktop+telegram: B', 'telegram: B', 'telegram: B']);
+  // answered meanwhile: nothing to tell any more
+  await n.tell({ title: 'C', body: '' }, { now: at(90), still: () => false });
+  await n.again(at(96));
+  assert.equal(sent.length, 6);
+  // a channel that is off is no failure
+  const off = retryingNotify({ notify: { desktop: false, telegram: false } }, { send: async () => { sent.push('x'); return { desktop: false, telegram: false }; } });
+  await off.tell({ title: 'D', body: '' }, { now: at(0) });
+  await off.again(at(10));
+  assert.equal(sent.length, 7);
 });

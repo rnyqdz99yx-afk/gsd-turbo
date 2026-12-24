@@ -1055,3 +1055,24 @@ test('good resolutions main\'s side is not asked about: a rewritten form, the ph
   });
   assert.equal(moved.state, 'merged');
 });
+
+// v0.13.2: two phases at once, each with STATE.md over its budget: both appended their trimmed rows to the archive, and
+// the second one's integrate stopped in a conflict over a file nobody reads
+test('STATE-ARCHIVE.md, to which both sides appended, is no conflict: both blocks are kept, also in a file new on both sides', () => {
+  const ARCHIVE = '.planning/STATE-ARCHIVE.md';
+  for (const had of [true, false]) {
+    const head = '# STATE archive\n\n- row 1\n';
+    const p = laneProject(had ? { files: { [ARCHIVE]: head } } : {});
+    p.writeSlot(ARCHIVE, `${head}\n## 2026-12-24, phase 3\n\n- row of the lane\n`);
+    finishPhase(p);
+    p.writeMain(ARCHIVE, `${head}\n## 2026-12-24, phase 2\n\n- row of main\n`);
+    p.commitMain('phase 2');
+    const r = integrateMain(p.slot, '3', { git: p.git });
+    assert.equal(r.state, 'merged', String(r.conflicts));
+    const text = read(p.slot, ARCHIVE);
+    assert.match(text, /- row of the lane/);
+    assert.match(text, /- row of main/);
+    assert.doesNotMatch(text, /<<<<|>>>>/);
+    assert.equal(integrateMain(p.slot, '3', { git: p.git }).state, 'up-to-date');
+  }
+});

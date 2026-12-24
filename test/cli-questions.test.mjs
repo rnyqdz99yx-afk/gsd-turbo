@@ -59,6 +59,14 @@ test('phase-step --reset (a reused phase number): the old phase\'s questions and
   assert.deepEqual(readAnswers(root, '32').map((a) => [a.label, a.supersededBy]), [['Approved', 'reset']], 'kept, but no longer standing');
   assert.equal(execFileSync('git', ['status', '--porcelain', '--', '.planning/turbo/answers'], { cwd: root, encoding: 'utf8' }).trim(), '', 'committed: nothing blocks a merge');
   assert.equal((await run(root, ['phase-step', '33', '--reset'])).text, 'phase 33: progress reset');
+  // a project whose git cannot commit now: the reset is done all the same, and says what is left
+  const bare = project();
+  await run(bare, ['questions', '32']);
+  await run(bare, ['answer', '32', '32-10-t3', '--option', '1', '--by', 'session']);
+  fs.writeFileSync(path.join(bare, '.git'), 'gitdir: nowhere\n');
+  const w = await run(bare, ['phase-step', '32', '--reset']);
+  assert.equal(w.code, 0, w.text);
+  assert.match(w.lines.at(-1), /^phase 32: progress reset; 1 answer\(s\)/);
 });
 
 test('turbo-run answer: recorded (0), already answered (3), refused (1), usage (2); a lane and its agents never answer (Review Focus 3)', async () => {

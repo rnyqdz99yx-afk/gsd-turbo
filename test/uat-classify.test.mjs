@@ -302,3 +302,39 @@ test('classifyItem: a signature somebody gives is the owner\'s, whatever a machi
   assert.deepEqual(splitItem('The page shows the request and the request is signed by the accountant').map((p) => p.class), ['A', 'D']);
   assert.deepEqual(splitItem('The accountant opens the page and the request is signed').map((p) => p.class), ['D']);
 });
+
+// v0.13.2 (a second read before the release): the rule above still let these go. Who signs may stand behind an adjective or a
+// word more, be a word that only begins like a machine's («investor» as «in»), or be nobody at all beside a kind of request
+// that people sign; and a row split in two gave its second signature to the machine
+test('classifyItem: a signature is the owner\'s behind an adjective, on a request people sign, and in the other half of a row; a subscription is none (v0.13.2)', () => {
+  const rule = (s) => classifyItem(s).rule;
+  for (const s of [
+    'Запрос подписан главным инженером', 'Запрос подписан обеими сторонами', 'The request is signed by the key investor', 'The payment request is signed',
+    'Запрос подписан ключевым партнёром', 'Запрос подписан системным администратором', 'Токен подписан старшим мастером', 'Запрос подписан вчера слесарем', 'Запрос подписан им', 'Запрос подписан вручную',
+    'Платёжный запрос подписан', 'Верная подпись стоит на странице',
+    'The request is signed by the service attendant', 'The request is signed by the API integrator', 'The purchase request is signed and filed', 'Leave requests are signed before the first day off', 'The change request has a signature',
+  ]) assert.equal(rule(s), 'signature', s);
+  for (const s of [
+    'Two requests are signed', 'The server rejects requests whose signature is expired', 'Outgoing requests are signed', 'A POST request without a signature gets 401', 'The token is signed by the server at login',
+    'Токен подписан секретным ключом', 'Токен подписан новым ключом сервера', 'Каждый запрос подписан', 'Запрос с верной подписью проходит', 'Токен подписан перед отправкой', 'Подпись запроса сверяется с телом',
+    'Подписка Премиум показывается на странице', 'Подписчик Иван видит кнопку',
+  ]) assert.notEqual(rule(s), 'signature', s);
+  const split = (s) => splitItem(s).map((p) => [p.class, p.text]);
+  for (const s of ['The accountant signs the act and the request is signed', 'Директор подписывает договор, затем запрос подписан и отправлен в банк']) assert.deepEqual(split(s), [['D', s]]);
+  assert.deepEqual(split('The owner signs the contract, then the payment request is signed and the page shows it'), [['A', 'the page shows it'], ['D', 'The owner signs the contract,; the payment request is signed']]);
+});
+
+test('classifyItem and splitItem read a row of 20 KB in a moment', () => {
+  for (const s of [
+    'The page lists the entries and the server answers with the count the filter asked for. ', 'The request signature is checked by the server and the token is signed with the server secret. ',
+    'Страница показывает список записей, и сервер отвечает числом, о котором просил фильтр. ', 'Подпись запроса проверяется на сервере, а токен подписан ключом сервера и проходит. ',
+  ]) {
+    const text = s.repeat(Math.ceil(20480 / Buffer.byteLength(s)));
+    const at = performance.now();
+    classifyItem(text);
+    splitItem(`${text}The owner signs the act.`);
+    const ms = performance.now() - at;
+    // (well under a second each; the limit leaves room for a machine at work)
+    assert.ok(ms < 5000, `${Math.round(ms)} ms: ${s}`);
+  }
+});

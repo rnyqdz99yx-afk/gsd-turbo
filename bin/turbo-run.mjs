@@ -132,7 +132,8 @@ const usageLine = (u) => (u.startsWith('usage: ') ? u : `usage: turbo-run ${u}`)
 const CONFIG_ERROR = /^invalid turbo config /;
 const HEARTBEAT_MIN_MS = 10 * 60 * 1000;
 const KILL_WAIT_MS = 5000;
-const START_CONFIRM_MS = 5000;
+// how long start waits for the daemon's pid while the process lives (5 s was too short on a machine under load)
+const START_CONFIRM_MS = 30000;
 const EXEC_TIMEOUT_MS = 30000;
 // POSIX single quotes; a ' inside becomes '\''.
 const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;

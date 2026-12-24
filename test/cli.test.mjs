@@ -695,6 +695,17 @@ test('a daemon that dies on a fatal error notifies the owner', async () => {
   assert.match(logOf(p.root), /fatal/);
 });
 
+// a live run: a machine under load; start said the supervisor did not report, exit 1, and it ran a moment later
+test('start waits for a daemon that takes its time to come up', async () => {
+  const p = fakeProject({ phases: [] });
+  const slow = path.join(tmpDir('slow'), 'slow.cjs');
+  fs.writeFileSync(slow, "if (process.argv[2] === 'daemon') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7000);\n");
+  const r = await runAsync(['start'], p.root, { ...p.env, NODE_OPTIONS: `--require "${slow.replace(/\\/g, '/')}"` });
+  assert.equal(r.code, 0, `${r.stdout}${r.stderr}`);
+  assert.doesNotMatch(r.stderr, /did not report/);
+  await runAsync(['stop'], p.root, p.env);
+});
+
 test('start fails with the log tail when the daemon exits at once', async (t) => {
   const p = fakeProject({ phases: [{ number: '4', name: 'four', phase_complete: false }] });
   const holder = sleeper(t); // a daemon that holds the lock but never wrote supervisor.json

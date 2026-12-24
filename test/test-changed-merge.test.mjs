@@ -234,6 +234,46 @@ test('#53 --merge with a list in test.full: one directory green, another with no
   assert.equal(await run(mergeIn(repo, () => w('web/index.html', '<p>\n'))), 0, logs.join('\n'));
 });
 
+// H6-4 of the hunt of 2026-12-24: a new app from a template with no test script, or `npm init -y`: every merge was red as a
+// whole, and that red held the slice which adds the script
+test('--merge: a package.json with no such script yet, or npm\'s stub, has nothing to run; a script taken away, a bin, or a full run, is red', async () => {
+  const STUB = 'echo "Error: no test specified" && exit 1';
+  const rig = (scripts, full = 'npm test') => {
+    const repo = tmpGitRepo();
+    const git = gitIn(repo);
+    const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), s); };
+    const pkg = (x) => w('package.json', JSON.stringify({ name: 't', scripts: x }));
+    w('.planning/turbo/config.json', JSON.stringify({ test: { full } }));
+    if (scripts) pkg(scripts);
+    git('add', '-A'); git('commit', '-q', '-m', 'c1');
+    const run = async (change, env = {}) => {
+      const logs = [];
+      const merge = change ? mergeIn(repo, () => change({ w, pkg })) : null;
+      const code = await runTestChanged({ root: repo, env, stdio: 'ignore', log: (l) => logs.push(l), merge });
+      return { code, text: logs.join('\n') };
+    };
+    return run;
+  };
+  const code = ({ w }) => w('src/a.js', 'module.exports = 1;\n');
+  const nothing = async (run, change, script = 'test') => {
+    const r = await run(change);
+    assert.equal(r.code, 0, r.text);
+    assert.ok(r.text.includes(`skip: package.json has no ${script} script yet: `), r.text);
+  };
+  const vite = rig({ dev: 'vite' });
+  await nothing(vite, code);
+  assert.notEqual((await vite(null, { TURBO_FULL: '1' })).code, 0, 'the full run says that the script is missing');
+  // the slice that adds it is tested by it; taking it away again is red
+  assert.equal((await vite(({ pkg }) => pkg({ test: 'node -e 0' }))).code, 0);
+  const gone = await vite(({ pkg }) => pkg({ dev: 'vite' }));
+  assert.notEqual(gone.code, 0, gone.text);
+  await nothing(rig({ test: STUB }), code);
+  await nothing(rig(null), ({ pkg }) => pkg({ test: STUB }));
+  await nothing(rig({ dev: 'vite' }, 'npm run test:unit'), code, 'test:unit');
+  // a word that need not be a script: npm's own command, and what yarn finds among the installed programs
+  for (const full of ['npm ci', 'yarn jest', 'yarn run jest']) assert.doesNotMatch((await rig({ dev: 'vite' }, full)(code)).text, /has nothing to run/, full);
+});
+
 test('--merge refuses what is no merge on this branch', async () => {
   const { repo, git, w } = greenRepo();
   const r = runner(repo);

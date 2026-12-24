@@ -1312,6 +1312,15 @@ test('init review 5: a root package.json without a real test script (workspaces,
   }
 });
 
+// H6-4 of the hunt of 2026-12-24
+test('init: a lone package.json with npm\'s stub has no full test command, and init says so', () => {
+  const p = fakeProject({ config: null });
+  tracked(p.root, { 'package.json': pkgJson('echo "Error: no test specified" && exit 1') });
+  const stdout = run(['init'], p.root, p.env);
+  assert.deepEqual(p.gsdCalls().filter((a) => a[0] === 'config-set' && a[1] === 'workflow.test_command'), [], stdout);
+  assert.match(stdout, /package\.json has no test script/);
+});
+
 test('init: an existing config only warns and prints the entries to add; a valid list counts as a known full command', () => {
   const p = fakeProject({ config: { test: { full: ['npm test', { dir: 'app', command: 'pnpm test' }] } } });
   tracked(p.root, NESTED);

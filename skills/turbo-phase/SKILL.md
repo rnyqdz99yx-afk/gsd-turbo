@@ -285,7 +285,7 @@ After each wave of point 1 (and of every other `gsd-execute-phase` run of this s
 
 Spec §4.6: the gates GSD would run one by one, in parallel.
 
-1. `turbo-run jobs N fanout --json`. If it refuses because GSD's built-in gates are still off for phase N (`.planning/turbo/gates/pN.json` exists), run `turbo-run gates restore N` (one retry when it fails, as in step **restore**) and run it again. An empty list: done.
+1. `turbo-run jobs N fanout --json`. If it refuses because GSD's built-in gates are still off for phase N (`.planning/turbo/gates/pN.json` exists), run `turbo-run gates restore N` (one retry when it fails, as in step **restore**) and run it again. An empty list: done. When this step ran before (`git log --format=%s` has the phase's `docs(phase-N): gate fan-out` commit of point 5), take `turbo-run jobs N regate --json` instead: only the gates without a committed report, or whose inputs changed since it (add a job's `paragraph` to its prompt); an empty list → point 7.
 2. `turbo-run gates docs-off N`. When it answers `not done: …` (a dotted phase id), there is no docs-off window: in point 3 dispatch the jobs one at a time, each Agent call in its own message after the previous one returned. Point 4 then has nothing to do.
 3. In ONE message, one Agent per job:
    - Jobs with `isolation: "none"` (security, ui, code-review; they only read code): `Agent(description="turbo gate <id> phase N", prompt="In this repository run Skill(skill=\"<skill>\", args=\"<args>\") and nothing else. Answer every question with its recommended option; in gsd-secure-phase choose Verify all open threats, never Accept. Do not edit source files, commit, push, or run any other GSD command. Reply with the artifact you wrote.")`

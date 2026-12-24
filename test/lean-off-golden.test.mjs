@@ -76,6 +76,10 @@ const SINCE_STAGE5 = {
     ' The class follows what the answer would do, not the words used: removing data that cannot be made again, putting something on a server, spending or committing to spend money, or accepting terms is never a plain `decision`; when unsure, `consent`.',
     '',
   ], [
+    // v0.13.2: a fan-out that starts again takes the gates its commit does not cover
+    " When this step ran before (`git log --format=%s` has the phase's `docs(phase-N): gate fan-out` commit of point 5), take `turbo-run jobs N regate --json` instead: only the gates without a committed report, or whose inputs changed since it (add a job's `paragraph` to its prompt); an empty list → point 7.",
+    '',
+  ], [
     // v0.13.2: the re-test of a UAT gap round's rows (turbo-run uat retest)
     " Then, when `<phase dir>` has a UAT file, `turbo-run uat retest N` (a session may have ended between a gap round and its re-test): it puts each `issue` row whose gap plans ran after its check back to `[pending]` and names them; commit the UAT file when it named any: `gsd-tools commit \"test(phase-N): UAT issues back to pending for the re-test\" --files <the UAT file>`.",
     '',

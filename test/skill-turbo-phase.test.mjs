@@ -198,6 +198,14 @@ test('turbo-phase skill: a uat step that restarts with gap plans not run yet res
   for (const n of ['a plan without its SUMMARY', 'turbo-run phase-step N --attempt uat', 'go (round <n> resumed: …)', 'without counting it again']) assert.ok(uat.includes(n), n);
 });
 
+// v0.13.2: a session that ended in the fan-out's long test run left the reports committed; the next one ran every gate again
+test('turbo-phase skill: a fan-out that starts again runs only the gates without a report of this code (v0.13.2)', () => {
+  const body = section(fs.readFileSync('skills/turbo-phase/SKILL.md', 'utf8'), 'fanout');
+  const one = body.slice(body.indexOf('\n1. '), body.indexOf('\n2. '));
+  assert.match(one, /`docs\(phase-N\): gate fan-out` commit of point 5\), take `turbo-run jobs N regate --json` instead/);
+  assert.match(one, /an empty list → point 7\./);
+});
+
 // v0.13.2: a gap round's fix was never checked again: the issue row stayed out of uat plan and GSD closed it on the SUMMARY
 test('turbo-phase skill: the issues of a UAT gap round are put back to pending before the points repeat, and at every start of the step (v0.13.2)', () => {
   const uat = section(fs.readFileSync('skills/turbo-phase/SKILL.md', 'utf8'), 'uat');

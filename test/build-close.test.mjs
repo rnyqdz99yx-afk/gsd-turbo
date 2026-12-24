@@ -812,6 +812,19 @@ test('push: off by default; on, push-request --wait until it ends; CI red → on
   assert.equal(fs.readFileSync(file, 'utf8').trim(), formatInboxMessage({ kind: 'ci-red', sha: 'a'.repeat(40), run: 7, job: 'test', step: 'npm test', tail: ['boom'], seq: 1 }, { phase: '5', ciFixRounds: 2 }));
   assert.equal(b.turbo.calls.filter((c) => c.args[0] === 'test-changed').length, 2, 'full tests again after the fix');
 
+  // v0.13.2: two workflows red on one commit are one round, with both logs; the red of a commit before it is past
+  const two = {};
+  const both = () => {
+    for (const [sha, run, line] of [['9', 5, 'long ago'], ['a', 7, 'boom'], ['a', 8, 'lint says no']]) appendInbox(two.root, '5', { kind: 'ci-red', sha: sha.repeat(40), run, workflow: `w${run}`, tail: [line] });
+    return { code: 1, out: 'ci red\n' };
+  };
+  const w = await closeRig(t, { config: on, turbo: { 'push-request 5': [both, { code: 0 }] }, setup: (x) => { two.root = x.root; } });
+  assert.equal(await runStep(w.ctx, 'tests'), 'done');
+  assert.equal(w.f.calls().filter((c) => c.stdin.startsWith('You are the fixer')).length, 1);
+  const logs = fs.readFileSync(path.join(runDir(w.root), 'build-p5', 'ci-red-3.md'), 'utf8');
+  assert.match(logs, /run 7 \(w7\)[\s\S]*boom[\s\S]*run 8 \(w8\)[\s\S]*lint says no/);
+  assert.doesNotMatch(logs, /long ago/);
+
   const holder2 = {};
   const red2 = () => {
     appendInbox(holder2.root, '5', { kind: 'ci-red', sha: 'b'.repeat(40), run: 8, tail: [] });

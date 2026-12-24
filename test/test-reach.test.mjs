@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { isTestFile, planRun, relatedTests } from '../lib/test-changed.mjs';
 import { reachOf, stringsOf } from '../lib/test-reach.mjs';
 
@@ -74,6 +76,16 @@ test('a path with a part only the run knows leads to every file that fits it', (
   assert.deepEqual(chosen(files, 'src/util.js'), ['test/runner.test.js', 'test/views.test.js'], 'through a file loaded by its name');
   assert.deepEqual(chosen(files, 'src/data/a.json'), ['test/data.test.js']);
   assert.match(chosen(files, 'src/data/b.json'), /^full: no related test/);
+});
+
+test('a helper that reads by a name leads to the files whose names its users hold', () => {
+  const files = {
+    'test/fixtures/rules.json': '', 'test/fixtures/users.json': '', 'test/helpers/fixture.js': "export const fixture = (name) => JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'fixtures', `${name}.json`)));",
+    'test/helpers/index.js': "export * from './fixture.js'", 'test/a.test.js': `${T}import { fixture } from './helpers/index.js'; fixture('rules');`, 'test/b.test.js': `${T}import { fixture } from './helpers/index.js'; fixture('users');`,
+    'test/c.test.js': `${T}fs.readFileSync('test/fixtures/rules.json')`, 'test/d.test.js': `${T}const read = (n) => fs.readFileSync(path.join(root, 'fixtures', n)); read('rules.json');`,
+  };
+  assert.deepEqual(chosen(files, 'test/fixtures/rules.json'), ['test/a.test.js', 'test/c.test.js', 'test/d.test.js']);
+  assert.deepEqual(chosen(files, 'test/fixtures/users.json'), ['test/b.test.js']);
 });
 
 test('a file that loads by a name nobody can read, and names the directory, leads to the files it holds the names of', () => {
@@ -177,4 +189,25 @@ test('reachOf: the root package by its own name, a nested one by its folder or i
   assert.deepEqual([...g.closure('src/a.js')], ['src/a.js', 'test/self.test.js']);
   assert.deepEqual([...g.closure('pkg/src/b.js')].sort(), ['pkg/src/b.js', 'test/dir.test.js', 'test/named.test.js']);
   assert.deepEqual([...g.closure('src/left-pad.js')], ['src/left-pad.js', 'test/self.test.js']);
+});
+
+// the net under the rules above, over this repository itself: no test that imports a file, directly or through others, is ever
+// left out for it
+test('every test of this repository that imports a file, through any number of files, is in the choice for that file', () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  const files = ['bin', 'lib', 'mod', 'scripts', 'test'].flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true }).map((f) => `${d}/${String(f).split(path.sep).join('/')}`)).filter((f) => /\.m?jsx?$/.test(f) && !f.includes('node_modules'));
+  const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+  const importers = new Map(files.map((f) => [f, new Set()]));
+  for (const f of files) for (const [, p] of read(f).matchAll(/^(?:import|export)\b[^'"`]*['"](\.[^'"]+)['"]/gm)) importers.get(path.posix.join(path.posix.dirname(f), p))?.add(f);
+  const g = reachOf({ files, readFile: read, isTest: isTestFile });
+  let pairs = 0;
+  for (const c of files) {
+    const seen = new Set([c]);
+    for (const y of seen) for (const f of importers.get(y)) seen.add(f);
+    const got = g.closure(c);
+    const missed = [...seen].filter((f) => !got.has(f));
+    assert.deepEqual(missed, [], c);
+    pairs += seen.size;
+  }
+  assert.ok(pairs > 5000, String(pairs));
 });

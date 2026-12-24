@@ -335,6 +335,7 @@ async function diskLane() {
   const written = (file, entries) => setMtime(file, new Date(entries.at(-1).timestamp));
   h.main = (...entries) => written(writeSession(dir, sid, entries), entries);
   h.helper = (id, ...entries) => written(writeAgent(dir, sid, id, entries), entries);
+  h.nested = (id, parentAgentId, ...entries) => written(writeAgent(dir, sid, id, entries, { agentType: 'general-purpose', spawnDepth: 2, parentAgentId }), entries);
   h.advance(1);
   h.began = [entry.user('go', h.t()), entry.launched('toolu_a', AGENT, h.t()), entry.launched('toolu_b', AGENT2, h.t()), ends('Two helpers work.', h.t())];
   h.main(...h.began);
@@ -344,6 +345,128 @@ const stopping = (e, stop_reason) => ({ ...e, message: { ...e.message, stop_reas
 const ends = (text, ts) => stopping(entry.assistant({ ts, text }), 'end_turn');
 const calls = (command, ts, id, timeout = 600000) => stopping(entry.assistant({ ts, sidechain: true, tool: { name: 'Bash', id, input: { command, timeout } } }), 'tool_use');
 const answered = (id, ts) => ({ ...entry.toolResult(id, 'ok', ts), isSidechain: true });
+const TESTS = 'npm test > out.txt 2>&1; tail -5 out.txt; rm out.txt';
+
+// Claude Code writes a message only once it is whole: while the model thinks, or writes a long file, nothing is written.
+test('a wake never cuts off a helper, or the session itself, that waits for the model\'s answer: longer than three silent minutes is common; one silent for stall_minutes holds it no longer', async () => {
+  for (const who of ['helper', 'session']) {
+    const h = await diskLane();
+    const thinks = [entry.agentUser(AGENT2, 'task', h.t()), calls('cat a.js', h.t(), 'toolu_cat'), answered('toolu_cat', h.t())];
+    h.helper(AGENT, entry.agentUser(AGENT, 'task', h.t()), calls(ASKED, h.t(), 'toolu_rm'));
+    if (who === 'helper') h.helper(AGENT2, ...thinks);
+    else h.main(...h.began, entry.note(AGENT2, 'completed', h.t()));
+    h.set(WAITS);
+    await h.tick();
+    await h.tick(4);
+    assert.equal(h.resumed.length, 0, who);
+    assert.deepEqual(told(h).map((v) => v.next), ['later'], who);
+    if (who === 'helper') {
+      // its answer came after eight minutes, and it ended its turn
+      h.helper(AGENT2, ...thinks, calls('node -e 1', h.t(4), 'toolu_n'), answered('toolu_n', h.t(4)), { ...ends('Done.', h.t(4)), isSidechain: true });
+      await h.tick(6);
+      assert.equal(h.resumed.length, 0, 'three silent minutes after its last word');
+      await h.tick(1);
+    } else {
+      await h.tick(10);
+      assert.equal(h.resumed.length, 0);
+      await h.tick(1);
+    }
+    assert.equal(h.resumed.length, 1, `${who}: a prompt nobody answers ends in a wake`);
+    assert.ok(h.resumed[0].prompt.includes('rm -rf $OUT/{a,b}*'), h.resumed[0].prompt);
+  }
+});
+
+test('work of the lane is also a nested helper that waits for the model, and a call with no time limit; a helper that only waits for its own is none', async () => {
+  const NESTED = 'a333333333333333a';
+  const other = {
+    nested: (h) => h.nested(NESTED, AGENT2, entry.agentUser(NESTED, 'look', h.t())),
+    fetch: (h) => h.nested(NESTED, AGENT2, entry.agentUser(NESTED, 'look', h.t()), stopping(entry.assistant({ ts: h.t(), sidechain: true, tool: { name: 'WebFetch', id: 'toolu_w', input: { url: 'https://example.test' } } }), 'tool_use')),
+    // the nested helper is the one that asks
+    none: (h) => h.nested(NESTED, AGENT2, entry.agentUser(NESTED, 'look', h.t()), calls(ASKED, h.t(), 'toolu_rm')),
+  };
+  for (const [what, begin] of Object.entries(other)) {
+    const h = await diskLane();
+    h.helper(AGENT2, entry.agentUser(AGENT2, 'task', h.t()), { ...entry.dispatch('toolu_n', 'general-purpose', 'look', 'look', h.t()), isSidechain: true });
+    h.helper(AGENT, entry.agentUser(AGENT, 'task', h.t()), ...(what === 'none' ? [{ ...ends('Done.', h.t()), isSidechain: true }] : [calls(ASKED, h.t(), 'toolu_rm')]));
+    begin(h);
+    h.set(WAITS);
+    await h.tick();
+    await h.tick(3);
+    assert.equal(h.resumed.length, what === 'none' ? 1 : 0, what);
+    await h.tick(12);
+    assert.equal(h.resumed.length, 1, `${what}: silent for stall_minutes, it holds the wake no longer`);
+  }
+});
+
+test('two helpers each with a delete in flight: the one at work is not cut off, and the wake names the command that asks', async () => {
+  // the test run removes its own output at its end; it began before the other helper asked
+  const h = await diskLane();
+  const run = [entry.agentUser(AGENT2, 'task', h.t()), calls(TESTS, h.t(), 'toolu_test', 1800000)];
+  h.helper(AGENT2, ...run);
+  h.helper(AGENT, entry.agentUser(AGENT, 'task', h.t(0.5)), calls(ASKED, h.t(0.5), 'toolu_rm'));
+  h.set(WAITS);
+  await h.tick(1);
+  await h.tick(4);
+  assert.equal(h.resumed.length, 0, 'the run of the tests would be ended');
+  assert.deepEqual(told(h).map((v) => v.next), ['later']);
+  // past the time limit of the one that asks, Claude Code would have ended a command at work: it is the one
+  await h.tick(9);
+  assert.deepEqual([h.resumed.length, h.state().lanes['1'].prompt.what, told(h).length], [0, ASKED, 1]);
+  h.helper(AGENT2, ...run, answered('toolu_test', h.t()), { ...ends('Green.', h.t()), isSidechain: true });
+  await h.tick(2);
+  assert.equal(h.resumed.length, 0);
+  await h.tick(2);
+  assert.equal(h.resumed.length, 1);
+  assert.ok(h.resumed[0].prompt.includes('rm -rf $OUT/{a,b}*') && !h.resumed[0].prompt.includes('out.txt'), h.resumed[0].prompt);
+
+  // both ask: nobody can tell until their time limits are past, then the session is woken
+  const both = await diskLane();
+  both.helper(AGENT2, entry.agentUser(AGENT2, 'task', both.t()), calls('rm -rf "$A"/*', both.t(), 'toolu_1'));
+  both.helper(AGENT, entry.agentUser(AGENT, 'task', both.t()), calls(ASKED, both.t(), 'toolu_2'));
+  both.set(WAITS);
+  await both.tick();
+  await both.tick(12);
+  assert.equal(both.resumed.length, 0);
+  await both.tick(1);
+  assert.equal(both.resumed.length, 1);
+
+  // two deletes of one message: the second waits in line behind the first, and nobody else is there
+  const one = await diskLane();
+  const two = calls(ASKED, one.t(), 'toolu_1');
+  two.message.content.push({ type: 'tool_use', id: 'toolu_2', name: 'Bash', input: { command: 'rm -rf "$B"/*' } });
+  one.helper(AGENT, entry.agentUser(AGENT, 'task', one.t()), two);
+  one.set(WAITS);
+  await one.tick();
+  await one.tick(3);
+  assert.equal(one.resumed.length, 1);
+});
+
+test('a command that asks and is no delete, beside a test run with an rm in it: the run is not cut off, and the wake names the command past its time limit; a call left long before the prompt is not taken for it', async () => {
+  const h = await diskLane();
+  const run = [entry.agentUser(AGENT2, 'task', h.t()), calls(TESTS, h.t(), 'toolu_test', 1800000)];
+  h.helper(AGENT2, ...run);
+  h.helper(AGENT, entry.agentUser(AGENT, 'task', h.t()), calls('odd ((command', h.t(), 'toolu_odd'));
+  h.set(WAITS);
+  await h.tick();
+  await h.tick(14);
+  assert.deepEqual([h.resumed.length, h.state().lanes['1'].prompt.what], [0, 'odd ((command'], 'the run of the tests goes on for half an hour');
+  h.helper(AGENT2, ...run, answered('toolu_test', h.t()), { ...ends('Green.', h.t()), isSidechain: true });
+  await h.tick(3);
+  assert.equal(h.resumed.length, 1);
+  assert.ok(h.resumed[0].prompt.includes('odd ((command') && !h.resumed[0].prompt.includes('out.txt'), h.resumed[0].prompt);
+
+  // a helper that was stopped in a delete an hour ago: nothing says that it ended
+  const g = await diskLane();
+  g.helper(AGENT2, entry.agentUser(AGENT2, 'task', g.t()), calls('rm -rf "$OLD"/*', g.t(), 'toolu_old'));
+  g.advance(60);
+  g.main(...g.began, ends('On.', g.t()));
+  g.helper(AGENT, entry.agentUser(AGENT, 'task', g.t()), calls(ASKED, g.t(), 'toolu_rm', 3600000));
+  g.set(WAITS);
+  await g.tick();
+  await g.tick(3);
+  assert.equal(g.resumed.length, 1);
+  assert.ok(g.resumed[0].prompt.includes('rm -rf $OUT/{a,b}*'), g.resumed[0].prompt);
+});
 
 // A wake ends every helper of the session, and nothing answers the call one was ended in: its transcript goes on looking
 // like a command at work, up to its time limit.

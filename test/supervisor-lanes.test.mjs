@@ -9,6 +9,7 @@ import { STEPS, nextStep, readProgress } from '../lib/phase-progress.mjs';
 import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { laneSessionName } from '../lib/claude.mjs';
 import { requestResume, writeAttend } from '../lib/attend.mjs';
+import { liveAnswer, readAnswers, readQuestions, writeAnswers, writeQuestions } from '../lib/questions.mjs';
 import { acquireGate, releaseGate } from '../lib/gate-locks.mjs';
 import { msg } from '../lib/messages.mjs';
 
@@ -659,6 +660,32 @@ for (const left of ['released', 'held after the merge, closed by hand']) {
     assert.deepEqual(fs.readdirSync(run(`old/${aside}`)).sort(), ['build-p1', 'build-p1.json', 'p1-merge.json', 'phase-p1.json'], 'nothing is deleted');
   });
 }
+
+// The same number, the answers: the old phase's plans made the same question ids, and a stop at the new phase's checkpoint got
+// what the owner had said to another question. What was asked or answered since the old phase was merged is the new one's.
+test('a phase whose number was merged once before takes no answer of the old one; what was asked and answered ahead for it stays', async () => {
+  const h = lanesHarness({ phases: [P('1')], merge: () => ({ outcome: 'wait', reason: 'w' }) });
+  h.ctx.deps.mergeState = mergeState;
+  const run = path.join(h.root, '.planning', 'turbo', 'run');
+  fs.mkdirSync(run, { recursive: true });
+  const [before, merged, after] = ['2025-12-01T00:00:00.000Z', '2025-12-01T01:00:00.000Z', '2025-12-20T00:00:00.000Z'];
+  fs.writeFileSync(path.join(run, 'p1-merge.json'), JSON.stringify({ v: 1, phase: '1', completed: true, state: 'released', at: merged }));
+  const q = (id, askedAt) => ({ id, phase: '1', kind: 'decision', question: `Question ${id}?`, context: '', options: [{ label: 'A', description: '' }, { label: 'B', description: '' }], state: 'answered', source: 'plan', rev: 1, askedAt });
+  const a = (id, at) => ({ id, option: 1, answer: 'A', label: 'A', by: 'session', at, rev: 1 });
+  writeQuestions(h.root, '1', [q('01-01-t1', before), q('01-02-t1', after)]);
+  writeAnswers(h.root, '1', [a('01-01-t1', before), a('01-02-t1', after)]);
+  const kept = path.join(run, 'p1-owner-answers.md');
+  fs.writeFileSync(kept, 'the old prep');
+  fs.utimesSync(kept, new Date(before), new Date(before));
+  await tick(freshLanes(), h.ctx);
+  assert.equal(h.launched.length, 1);
+  const answers = readAnswers(h.root, '1');
+  assert.deepEqual(['01-01-t1', '01-02-t1'].map((id) => liveAnswer(answers, id)?.answer ?? null), [null, 'A']);
+  assert.equal(answers.length, 2, 'kept in the file');
+  assert.deepEqual(readQuestions(h.root, '1').map((x) => x.id), ['01-02-t1']);
+  assert.equal(fs.existsSync(kept), false);
+  assert.ok(h.logs.some((l) => l.startsWith('phase 1: 1 answer(s) to the questions of the phase that had this number no longer count')), h.logs.join('\n'));
+});
 
 test('a slot an earlier run took for a phase whose number was merged before (no lane names it): the start resumes the phase there, not its old end', async () => {
   const h = lanesHarness({ phases: [P('1')], merge: () => ({ outcome: 'wait', reason: 'w' }) });

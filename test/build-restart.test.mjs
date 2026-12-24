@@ -255,3 +255,36 @@ test('after a restart of the computer a resumed build ends no process that has t
   r = await left(own, { ago: 1, settings });
   assert.equal(pidAlive(own.pid), false, r.lines.join('\n'));
 });
+
+const blockedSummary = (id, needs) => summaryText({ phaseSlug: '05-demo', plan: id, status: 'blocked', check: 'FAILED' }).replace('## Task Commits', `Blocked: needs \`${needs}\` because the slice cannot pass without it\n\n## Task Commits`);
+const resumes = (r) => r.f.calls().filter((c) => c.argv.includes('--resume'));
+
+test('a build that ended before it took a blocked builder\'s word: the next run gives the slice its file by itself, no card', { timeout: 120000 }, async (t) => {
+  const r = await rig({ script: { slices: { '05-01': { files: { ...sliceFiles('a'), 'src/more.js': 'module.exports = 1;\n' } } } } });
+  built(r, '05-01', sliceFiles('a'), { summary: blockedSummary('05-01', 'src/more.js') });
+  const out = await resume(t, r);
+  assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
+  assert.match(fs.readFileSync(path.join(r.root, ...`${REL}/05-01-PLAN.md`.split('/')), 'utf8'), /^files_modified: \[.*src\/more\.js\]$/m);
+  assert.deepEqual([slices(r)['05-01'].state, builders(r)], ['merged', 1]);
+});
+
+test('a build that ended before it told a builder what its slice lacks: the next run tells that session, no card', { timeout: 120000 }, async (t) => {
+  const r = await rig();
+  const id = 'b4000000-0000-4000-8000-000000000088';
+  const { wt } = built(r, '05-01', sliceFiles('a'), { fields: { session: { id, role: 'builder' } } });
+  Object.assign(r.ctx.state.slices['05-01'].sessions.at(-1), { key: '5-05-01', cwd: wt, effortKey: 'builder' });
+  r.ctx.save();
+  fs.writeFileSync(path.join(wt, 'src', 'left.js'), 'module.exports = 2;\n');
+  // that session commits what it left
+  const deps = { ...r.deps, resumeSession: async (sid, text, o) => {
+    execFileSync('git', ['add', '-A'], { cwd: o.cwd });
+    execFileSync('git', ['commit', '-q', '-m', 'feat(05-01): the rest'], { cwd: o.cwd });
+    r.lines.push(`told ${sid}: ${text}`);
+    return { sessionId: sid, result: 'done', exitCode: 0, isError: false, usage: {} };
+  } };
+  const out = await resume(t, { ...r, deps });
+  assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => l.startsWith(`told ${id}: The merge found: uncommitted files in the worktree of slice 05-01: src/left.js.`)), r.lines.join('\n'));
+  assert.deepEqual([slices(r)['05-01'].state, builders(r), resumes(r).length], ['merged', 0, 0]);
+  assert.ok(fs.existsSync(path.join(r.root, 'src', 'left.js')));
+});

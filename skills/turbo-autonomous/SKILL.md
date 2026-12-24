@@ -167,7 +167,7 @@ The owner's questions are the checkpoints of the phases' plans and the questions
 2. Order: the questions with `stopped: true` first (a lane stands still until they are answered), then the others as listed.
 3. Ask them with `AskUserQuestion`, up to 4 questions per call, as many calls as needed. For each question:
    - `header`: its `header`; a question without one (a phase's own) gets `Phase <its phase>`;
-   - `question`: its `question`, a new line, then its `context` (up to 600 characters);
+   - `question`: its `question`, a new line, then its whole `context` (the steps of an action can be long: never shorten them, the user does the work by this list);
    - a question with `sign` is a sign-off card: Accept records every row in its `context` as checked by the user. Before the click write the whole `context` in the chat, however long, each row on a line of its own, nothing shortened or left out, also the line that says how many rows are not on this card; the `question` of the click is then the card's `question` alone;
    - a question with `details` (a build that stopped: the failing tests, the part of the work, the log): they are technical lines for you, not for the user. Read them, and the log they name when you need it, before you ask; add one plain sentence of your own after the context saying what they mean and which option fits; never paste them to the user as they are;
    - options: its `options` in their order, at most 4 (the option the plan recommends is already first): `label` is the option's `label` with ` (Recommended)` added when its `recommended` is true, `description` is the option's `description`;

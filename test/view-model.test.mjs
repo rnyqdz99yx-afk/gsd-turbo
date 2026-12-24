@@ -393,13 +393,14 @@ test('a long option is cut on its button with … and its number, and listed in 
   assert.equal(paneLines(render(view())).filter((l) => /^│ {3}\d\./.test(l)).length, 0);
 });
 
-// #17: a sign-off card lists every row its Accept signs, each whole: its context is not cut at the 400 of other cards
-test('a sign-off card shows its whole context; other cards stay cut at 400 with …', () => {
+// #17: a sign-off card lists every row its Accept signs, each whole. Review of 2026-12-24: the end of any other card's
+// context, what each choice does to the work kept so far, stood nowhere in the pane
+test('a card shows its whole context, a sign-off card\'s and any other\'s: the card itself holds the limit', () => {
   const context = `To sign: 2. [only you can do it] ${'word '.repeat(100)}end of row two; 3. [a live check] the last row`;
   const q = { id: 'ask-1', phase: '32', question: 'Phase 32: please check these items yourself and accept them.', context, options: [{ label: 'Accept' }, { label: 'Not now' }], state: 'open' };
   const shownContext = (x) => spanText(textNode(render(view({ questions: [x] })), 'To sign'));
   assert.equal(shownContext({ ...q, sign: [2, 3] }), context);
-  assert.ok(shownContext(q).endsWith('…'));
+  assert.equal(shownContext(q), context);
 });
 
 // review of 2026-12-24: a phase's own questions are numbered within the phase, so with two lanes both first ones are

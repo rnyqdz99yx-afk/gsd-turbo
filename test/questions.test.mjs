@@ -929,6 +929,61 @@ test('owner action card: a step naming a file the owner opens stays; the plan\'s
   assert.doesNotMatch(noisy.context, /34-05/);
 });
 
+// review of 2026-12-24: the go of a key ceremony was 106 characters long, so it was skipped and «Done» carried the next
+// answer: the owner had done the step, and the executor was told to move it to another day
+test('the plan\'s listed answers of any length: Done carries the first one whole, a long other one is cut on its label only', () => {
+  const go = 'Готово — ключи созданы на втором компьютере, обе копии лежат в сейфе, контрольная фраза записана на бумаге';
+  const wrong = 'Что-то пошло не так: ключи не создались или бумажная копия не прочиталась — нужна помощь, ничего не трогаю до ответа';
+  const plan = CEREMONY_PLAN.replace('«Готово — ключи созданы, флешка и бумага убраны»', `«${go}»`).replace('«Что-то пошло не так — нужна помощь»', `«${wrong}»`);
+  const { options } = buildQuestion(cpOf(plan), { phase: '34', plan: '34-05', lang: 'ru', stopped: true });
+  assert.deepEqual(options.slice(0, 2).map((o) => [o.label, o.signal]), [['Сделано', go], ['Перенести церемонию на другой день', 'Перенести церемонию на другой день']]);
+  assert.equal(options[0].description, go);
+  assert.equal(options[2].signal, wrong, 'the phase gets the answer as the plan wrote it');
+  assert.ok(options[2].label.endsWith('…') && [...options[2].label].length <= 80, options[2].label);
+  assert.ok(options[2].description.startsWith(`${wrong}. `), options[2].description);
+});
+
+// review of 2026-12-24: «… показывать цены всем посетителям сайта, кроме тех гостей, кто не вошёл» read «… всем посетителям
+// сайта, кроме тех гостей», with no mark that something was gone
+test('a long question or option is never cut without a mark, and what was cut is on the card', () => {
+  const label = 'Оставить всё как есть и показывать цены всем посетителям сайта, кроме тех гостей, кто не вошёл';
+  const question = `${'Проверка показала, что старые записи о покупках занимают почти всё место на диске. '.repeat(3)}Убрать их можно только вместе с историей покупателей, вернуть её потом нельзя. Убираем?`;
+  const q = laneQuestion({ phase: '1', id: 'ask-1', lang: 'ru', recommended: 1, question, context: 'Место закончится через неделю.', options: [{ label, description: 'Ничего не меняется.' }, { label: 'Нет', description: 'Нет' }] });
+  assert.ok(q.options[0].label.endsWith('…') && [...q.options[0].label].length <= 80, q.options[0].label);
+  assert.equal(q.options[0].description, `${label}. Ничего не меняется.`);
+  assert.equal(q.options[0].signal, label);
+  assert.ok(q.question.endsWith('…') && [...q.question].length <= 300);
+  assert.match(q.context, /^….*вернуть её потом нельзя\. Убираем\? Место закончится через неделю\.$/, 'the context goes on where the question was cut');
+  const whole = `${q.question.slice(0, -1)} ${q.context.slice(1)}`;
+  assert.ok(whole.startsWith(question), whole);
+  const plan = DECISION_PLAN.replace('<name>Clerk</name>', '<name>Clerk for everyone who signs in, except the guests who came by an invitation link and never set a password</name>');
+  const o = buildQuestion(cpOf(plan), { phase: '32', plan: '32-09' }).options[0];
+  assert.match(o.label, /^Clerk for everyone.*…$/);
+  assert.match(o.description, /^Clerk for everyone .* never set a password\. \+ Pre-built UI & good docs − Paid after 10k users$/);
+  assert.equal(o.signal, 'clerk');
+});
+
+// review of 2026-12-24 (a live card before it went from «1.» to «3.»): the owner has only the card, so a step that is
+// missing without a word is a step not done
+test('no numbered step of the owner\'s list disappears: a command or a menu path alone stays, an id is cut out of the step, a list too long says where all of it is', () => {
+  const list = (items) => CEREMONY_PLAN.replace(/<instructions>[\s\S]*<\/instructions>/, () => `<instructions>\n    Итог: нужен один вечер.\n\n${items.map((s, i) => `    ${i + 1}. ${s}`).join('\n')}\n  </instructions>`);
+  const build = (items, more = {}) => buildQuestion(cpOf(list(items)), { phase: '34', plan: '34-05', lang: 'ru', stopped: true, planIds: ['34-05'], file: '.planning/phases/34-x/34-05-PLAN.md', ...more });
+  const kept = build(['Откройте терминал.', '`git pull --ff-only`', 'Settings → Security → Two-factor.', 'Включите второй фактор.']);
+  assert.match(kept.context, /^1\. Откройте терминал\. 2\. `git pull --ff-only` 3\. Settings → Security → Two-factor\. 4\. Включите второй фактор\.$/);
+  const ids = build(['Откройте письма WR-12 и ответьте на них.', 'Сверьте `git show a1b2c3d4` со страницей https://example.com/34-05/a1b2c3d4 и строкой 34-05.', 'Закройте почту.']);
+  assert.match(ids.context, /^1\. Откройте письма … и ответьте на них\. 2\. Сверьте `git show a1b2c3d4` со страницей https:\/\/example\.com\/34-05\/a1b2c3d4 и строкой …\. 3\. Закройте почту\. /);
+  assert.ok(ids.context.endsWith('Здесь список показан не полностью; весь он в файле .planning/phases/34-x/34-05-PLAN.md, задача 1.'), ids.context);
+  const twelve = Array.from({ length: 12 }, (_, i) => `Шаг ${i + 1}: откройте страницу ${i + 1}, сравните сумму с записью и отметьте её на бумаге.`);
+  const full = build(twelve);
+  for (let n = 1; n <= 12; n++) assert.ok(full.context.includes(`${n}. Шаг ${n}:`), `step ${n}`);
+  assert.ok(!full.context.includes('PLAN.md'), 'whole: nothing to add');
+  const long = build([...twelve, ...twelve, ...twelve]);
+  assert.ok([...long.context].length <= 2000);
+  assert.match(long.context, /… Здесь список показан не полностью; весь он в файле \.planning\/phases\/34-x\/34-05-PLAN\.md, задача 1\.$/);
+  // a list written in English for the executor is no text of a Russian owner, as before
+  assert.equal(build(['Open the page.', 'Compare the total.']).context, '');
+});
+
 // live run 2026-11-11: in a lane slot the card said «git pull» and named the runbook, which existed only on the lane's
 // branch until the phase merged; the owner's main folder did not have it.
 test('a card naming a file that is only in the lane slot says where to open it until the phase merges', async () => {

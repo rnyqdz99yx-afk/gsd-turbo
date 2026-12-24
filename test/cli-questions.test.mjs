@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { ACTION_PLAN, DECISION_PLAN, VERIFY_PLAN, writePhase } from './helpers/plans.mjs';
+import { ACTION_PLAN, DECISION_PLAN, DEPLOY_VERIFY_PLAN, VERIFY_PLAN, writePhase } from './helpers/plans.mjs';
 import { laneRuns, runPhaseCommand } from '../lib/cli-phase.mjs';
 import { askOwner, readAnswers, readQuestions, stopQuestion, writeQuestions } from '../lib/questions.mjs';
 import { slotRecordFile } from '../lib/paths.mjs';
@@ -240,6 +240,7 @@ test('two channels answer the same question at the same moment: one record, the 
 
 test('a deploy consent the standing rule answered and the executor reported unmet goes to the owner: no loop of standing-rule answers', async () => {
   const root = project();
+  writePhase(root, '32-auth', { '32-10-PLAN.md': DEPLOY_VERIFY_PLAN });
   withLane(root);
   writeJsonAtomic(path.join(root, '.planning', 'turbo', 'config.json'), { autonomy: 'max', deploy: { command: 'd', snapshot: 's', health: 'h', rollback: 'r' } });
   await run(root, ['questions', '32']);
@@ -249,6 +250,23 @@ test('a deploy consent the standing rule answered and the executor reported unme
     assert.equal(r.text, 'stopped: 32-10-t3 waits for the owner; stop for the owner with the reason: owner question 32-10-t3', `stop ${i + 1}`);
   }
   assert.deepEqual(readAnswers(root, '32').map((r) => [r.by, Boolean(r.superseded)]), [['standing-rule', true]]);
+});
+
+// v0.13.3: the rule is the owner's, set in the main folder; a lane's slot has a config of its own, which its branch may change
+test('the standing deploy rule is read in the main folder, never in the lane\'s copy of the config; a question it leaves is said to the lane', async () => {
+  const RULE = { autonomy: 'max', deploy: { command: 'd', snapshot: 's', health: 'h', rollback: 'r' } };
+  for (const [main, mine, state] of [[{}, RULE, 'open'], [RULE, {}, 'answered']]) {
+    const { control, slot: root } = fakeSlot();
+    project(root);
+    writePhase(root, '32-auth', { '32-10-PLAN.md': DEPLOY_VERIFY_PLAN });
+    writeJsonAtomic(path.join(control, '.planning', 'turbo', 'config.json'), main);
+    writeJsonAtomic(path.join(root, '.planning', 'turbo', 'config.json'), mine);
+    await run(root, ['questions', '32']);
+    const r = await run(root, ['questions', '32', '--class', '32-10-t3=consent:deploy,32-09-t2=consent:deploy']);
+    assert.match(r.text, new RegExp(`32-10-t3 · human-verify · ${state}`));
+    assert.match(r.text, /32-09-t2 · decision · open/);
+    assert.equal(/^ERR note: 32-09-t2 is classed a deploy consent, but .* \(it is about more than a deploy: account .*\): the owner is asked$/m.test(r.text), state === 'answered', r.text);
+  }
 });
 
 test('turbo-run questions N warns about a plan whose name cannot make a question id, and lists the others', async () => {
@@ -271,6 +289,7 @@ test('while a lane runs, an answer to another phase is not committed by turbo-ru
 
 test('turbo-run questions --stop --unmet after the owner answered a deploy consent the rule had answered: the owner is asked again, the rule stays out', async () => {
   const root = project();
+  writePhase(root, '32-auth', { '32-10-PLAN.md': DEPLOY_VERIFY_PLAN });
   withLane(root);
   writeJsonAtomic(path.join(root, '.planning', 'turbo', 'config.json'), { autonomy: 'max', deploy: { command: 'd', snapshot: 's', health: 'h', rollback: 'r' } });
   await run(root, ['questions', '32']);

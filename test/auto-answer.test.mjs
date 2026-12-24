@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
-import { DECISION_PLAN, VERIFY_PLAN, ACTION_PLAN, SITTING_PLAN, writePhase } from './helpers/plans.mjs';
+import { DECISION_PLAN, DEPLOY_DECISION_PLAN, VERIFY_PLAN, ACTION_PLAN, SITTING_PLAN, writePhase } from './helpers/plans.mjs';
 import { DEFAULTS } from '../lib/config.mjs';
 import { askOwner, buildQuestion, classifyQuestions, laneQuestion, readAnswers, readQuestions, refreshQuestions, stopQuestion, writeQuestions } from '../lib/questions.mjs';
 import { parseCheckpoints } from '../lib/checkpoints.mjs';
@@ -180,9 +180,16 @@ test('an automatic answer that is due right after the owner withdrew theirs neve
   notes.length = 0;
   withdrawAnswer({ root, phase: '32', id: '32-09-t2', now: later(90), laneRunning: true });
   for (const min of [90, 91, 92, 5000]) assert.deepEqual(await autoTick(ctx, later(min)), [], String(min));
-  // nor the standing deploy rule, also when the plan writes the checkpoint anew
-  classifyQuestions(root, '32', '32-09-t2=consent:deploy');
-  assert.deepEqual(applyStandingRule({ root, phase: '32', config: ctx.config, now: later(5001), laneRunning: true }), []);
+  // nor the standing deploy rule (a card it would answer: a deploy by its own words), also when the plan writes the
+  // checkpoint anew
+  const taken = project({ autonomy: 'max', deploy: { command: 'a', snapshot: 'b', health: 'c', rollback: 'd' } }).root;
+  writePhase(taken, '32-auth', { '32-09-PLAN.md': DEPLOY_DECISION_PLAN });
+  refreshQuestions(taken, '32', { now: T0 });
+  answerQuestion({ root: taken, phase: '32', id: '32-09-t2', option: 2, by: 'session', now: later(1), laneRunning: true });
+  withdrawAnswer({ root: taken, phase: '32', id: '32-09-t2', now: later(90), laneRunning: true });
+  classifyQuestions(taken, '32', '32-09-t2=consent:deploy');
+  assert.deepEqual(applyStandingRule({ root: taken, phase: '32', config: ctx.config, now: later(5001), laneRunning: true }), []);
+  assert.equal(readQuestions(taken, '32').find((q) => q.id === '32-09-t2').state, 'open');
   const file = path.join(root, '.planning', 'phases', '32-auth', '32-09-PLAN.md');
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('Select the authentication provider', 'Select the session store'));
   refreshQuestions(root, '32', { now: later(5002) });

@@ -206,6 +206,21 @@ test('#61: two packages with the same alias: each file goes by the config neares
   assert.deepEqual(vitestOf(files, 'shop/src/table.ts'), ['shop/src/table.test.ts']);
 });
 
+// Every merge of a build writes documents (a SUMMARY at least). Measured on a second project of 123 vitest files: 105 of them for a
+// merge of three documents, since a folder of them is called 'site' and a helper of nearly every test says that word.
+test('#61: a document runs the tests that name its folder by a path, never the ones that say the folder\'s name as a word', () => {
+  const files = {
+    'docs/letters/site/one.md': '', 'docs/letters/hub/two.md': '', 'test/helpers/app.ts': "export const channel = { name: 'site' }; export const of = (x) => pick('letters', x);", 'test/a.test.ts': "import './helpers/app';", 'test/b.test.ts': "import './helpers/app'; test('the site', () => open('/site'));",
+    'test/path.test.ts': "for (const f of list('docs/letters')) read(f);", 'test/join.test.ts': "walk(path.join(root(), 'docs', 'letters', 'site'));", 'test/top.test.ts': "walk('docs');", 'test/here.test.ts': "const DIR = new URL('../docs/letters/', import.meta.url); walk(DIR);",
+    'test/command.test.ts': "execSync('git grep -l TODO docs/letters/');", 'test/hub.test.ts': "walk('docs/letters/hub');", 'test/end.test.ts': "walk(`${ROOT}/letters/site`);", 'test/url.test.ts': "fetch(`${base}/site`); open('/letters/site'); say('the site/');",
+  };
+  const all = ['test/command.test.ts', 'test/end.test.ts', 'test/here.test.ts', 'test/join.test.ts', 'test/path.test.ts', 'test/top.test.ts'];
+  assert.deepEqual(vitestOf(files, 'docs/letters/site/one.md'), all);
+  // one the merge took away with its folder is found the same way
+  delete files['docs/letters/site/one.md'];
+  assert.deepEqual(vitestOf(files, 'docs/letters/site/one.md'), all);
+});
+
 // what no import leads to (the issue's last point): what turbo sees by itself, and what the project names (test.merge_always)
 test('#61: a test that starts a built program is found by the program\'s name, one that reads the tree by the directory it lists; past that nothing is seen', () => {
   const files = {

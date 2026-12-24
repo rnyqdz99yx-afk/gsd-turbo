@@ -379,3 +379,32 @@ test('--merge: a test that lists a directory runs for a file the merge brought i
   assert.equal(await r.run(sha), 1, 'green until v0.13.2: only test/new.test.js ran');
   assert.match(r.logs.at(-1), /targeted: 2 related test file\(s\)$/);
 });
+
+// RR-5 of the read of 0.13.1: scripts test:unit and test:e2e but no `test`, or a Python project with test.full left at its
+// default: every merge of a phase was green with no test run, and the first word of it was the phase's red full run
+test('--merge: tests that exist and no script to run them is no «nothing to run»; nor is a manifest npm or pnpm finds elsewhere', async () => {
+  const code = async (files, { full = 'npm test', change = 'src/b.js' } = {}) => {
+    const repo = tmpGitRepo();
+    const git = gitIn(repo);
+    const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), s); };
+    w('.planning/turbo/config.json', JSON.stringify({ test: { full } }));
+    for (const [f, s] of Object.entries(files)) w(f, s);
+    git('add', '-A'); git('commit', '-q', '-m', 'c1');
+    const logs = [];
+    const r = await runTestChanged({ root: repo, env: {}, stdio: 'ignore', log: (l) => logs.push(l), merge: mergeIn(repo, () => w(change, 'x\n')) });
+    return { r, text: logs.join('\n') };
+  };
+  const RED = 'throw new Error("red");\n';
+  for (const files of [{ 'package.json': JSON.stringify({ scripts: { 'test:unit': 'node --test' } }), 'src/a.test.js': RED }, { 'tests/test_a.py': 'def test_a():\n    assert False\n' }]) {
+    const { r, text } = await code(files);
+    assert.notEqual(r, 0, text);
+    assert.doesNotMatch(text, /has nothing to run/);
+  }
+  // an entry of a folder with no manifest runs the script of the folder above it
+  const up = await code({ 'package.json': JSON.stringify({ scripts: { test: 'node -e "process.exit(1)"' } }), 'api/readme.md': 'x\n' }, { full: [{ dir: 'api', command: 'npm test' }], change: 'api/a.js' });
+  assert.equal(up.r, 1, up.text);
+  // no test yet, or only a fixture's: nothing to run, as before
+  const none = await code({ 'package.json': JSON.stringify({ scripts: { dev: 'vite' } }), 'test/fixtures/demo/a.test.js': RED });
+  assert.equal(none.r, 0, none.text);
+  assert.match(none.text, /skip: package\.json has no test script yet: `npm test` has nothing to run/);
+});

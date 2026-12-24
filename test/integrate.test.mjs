@@ -628,14 +628,14 @@ test('issue #50 (b): a lost record whose committed merge is gone from the clone 
 // round below is a real conflict (the check runs on conflicted files only), resolved as the resolver's prompt asks:
 // main's change kept, the lane's redone on top of it. before: the lane's files before its edits (git mv first when
 // renamed); lane, main: their edits; result: the resolution staged. -> the second integrate's answer
-const resolvedRound = ({ before = {}, renamed = null, lane, main, result }) => {
+const resolvedRound = ({ before = {}, renamed = null, lane, main, result, conflicts = Object.keys(result) }) => {
   const p = laneProject({ files: before });
   if (renamed) p.inSlot('mv', ...renamed);
   finishPhase(p, { code: lane });
   for (const [rel, text] of Object.entries(main)) p.writeMain(rel, text);
   p.commitMain('main side');
   const r = integrateMain(p.slot, '3', { git: p.git });
-  assert.deepEqual([r.state, r.conflicts], ['conflicts', Object.keys(result)], 'a real conflict');
+  assert.deepEqual([r.state, r.conflicts], ['conflicts', conflicts], 'a real conflict');
   for (const [rel, text] of Object.entries(result)) {
     p.writeSlot(rel, text);
     p.inSlot('add', rel);
@@ -956,4 +956,20 @@ test('issue #50 (b), EXP4 by design: the lane\'s note on a line main changed, co
     result: { 'src/app.js': 'export const app = 2; // lane note\n' },
   });
   assert.deepEqual([r.state, r.lost.map((l) => l.entries)], ['lost', [['line 1: «export const app = 1; // lane note»']]]);
+});
+
+// v0.13.2 (the hunt of 2026-12-24): git printed such a name quoted and in octal, so the check asked for a file that is not
+// there and a resolution that dropped the phase's change went into main without a word (#50 again)
+test('a conflicted file whose name is not plain ASCII is named as it is and its resolution checked like any other', () => {
+  for (const name of ['docs/план.md', 'docs/two words.md', 'docs/café "x".md'.replaceAll('"', process.platform === 'win32' ? '' : '"')]) {
+    const setup = (result) => resolvedRound({
+      before: { [name]: '# Plan\n\none\n' },
+      lane: { [name]: '# Plan\n\none, as the phase has it\n' },
+      main: { [name]: '# Plan\n\none, as main has it\n' },
+      result: { [name]: result },
+    });
+    const lost = setup('# Plan\n\none, as main has it\n');
+    assert.deepEqual([lost.state, lost.lost?.map((l) => [l.file, l.entries])], ['lost', [[name, ['Plan']]]], name);
+    assert.equal(setup('# Plan\n\none, as the phase has it\none, as main has it\n').state, 'merged', name);
+  }
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isTestFile, planEntries, planRun, relatedTests } from '../lib/test-changed.mjs';
-import { reachOf, stringsOf } from '../lib/test-reach.mjs';
+import { pathsOf, reachOf, stringsOf } from '../lib/test-reach.mjs';
 
 // v0.13.2, H6-12 of the hunt of 2026-12-24: which files lead to a changed file. Every case is asked of planRun, as a merge asks.
 const T = "import { test } from 'node:test'; ";
@@ -110,6 +110,8 @@ test('a fixture read by a name put together leads to the tests that hold the nam
   }
   const source = { 'src/state.js': '', 'test/state.test.js': `${T}import '../src/state.js'`, 'src/plan.js': 'export const at = (dir, name) => `${dir}${name}.js`;', 'test/plan.test.js': `${T}import { at } from '../src/plan.js'; at('/x/', 'state');` };
   assert.deepEqual(chosen(source, 'src/state.js'), ['test/state.test.js'], 'a source that puts a name of code together');
+  // from the folder the tests run in
+  assert.deepEqual(chosen({ ...files, 'test/x.test.js': `${T}const read = (n) => readFileSync(\`./test/fixtures/\${n}.json\`);${uses}` }, 'test/fixtures/rules.json'), ['test/direct.test.js', 'test/x.test.js']);
   // the held name is the part that is put in; such a guess never stands for a test of the file's own
   const part = { ...files, 'test/x.test.js': `${T}const read = (n) => readFileSync(new URL(\`\${n}.input.json\`, base())); read('rules');` };
   assert.deepEqual(chosen(part, 'test/fixtures/cases/rules.input.json'), ['test/direct.test.js', 'test/x.test.js']);
@@ -243,11 +245,25 @@ test('an index behind a path no file of the project ends in: an alias turbo cann
     assert.deepEqual(vitestOf(all, 'src/lib/server/db.ts'), [...own, 'test/x.test.ts'], say);
     assert.equal(vitestOf({ 'src/page/index.ts': '', 'test/x.test.ts': say }, 'src/page/index.ts'), 'full: no related test for src/page/index.ts', say);
   }
+  // './' of a program that is started is the folder the tests run in, not the test's own
+  for (const say of ["spawnSync('node', ['./dist/index.js']);", "spawnSync('node', ['./dist/server/index.js']);", "const m = await import(path.resolve('./dist/index.js'));", "execSync('node ./dist/index.js --help');"]) {
+    assert.deepEqual(vitestOf({ ...files, 'test/x.test.ts': say }, 'src/lib/server/db.ts'), [...own, 'test/x.test.ts'], say);
+  }
   // an installed package's is none of the project's
   const pad = { ...files, 'test/x.test.ts': "const P = path.join(root(), 'app', 'node_modules', 'pad', 'index.js'); say('left-pad/index.js');" };
   assert.deepEqual(filesOf(plan(pad, 'src/index.ts', { packages: [{ dir: '', testScript: 'node --test', hooks: [], deps: ['left-pad'] }] })), ['src/index.test.ts']);
   const main = plan({ ...files, 'test/x.test.ts': "require('..');" }, 'src/index.ts', { script: 'vitest run', packages: [{ dir: '', testScript: 'vitest run', hooks: [], main: './dist/index.js', name: 'my-pkg' }] });
   assert.match(main.groups[0].args[1], /'test\/x\.test\.ts'/, 'the package itself, by its main file');
+});
+
+test('a build\'s folder that git tracks elsewhere, a fixture\'s, does not stand for the package\'s own', () => {
+  const files = { 'src/index.ts': "import './run'; import './cli';", 'src/run.ts': '', 'src/cli.ts': "import './run';", 'src/run.test.ts': "import './run';", 'test/fixtures/pkg/dist/index.js': '', 'test/fixtures/pkg/dist/cli.js': '', 'test/fixtures/fixture.test.ts': "import './pkg/dist/index.js'; import './pkg/dist/cli.js';" };
+  for (const say of ["import { x } from '../dist/index.js';", "import { x } from '../dist/cli.js';", "spawnSync('node', ['dist/index.js']);", "spawnSync('node', ['dist/cli.js']);"]) {
+    const all = { ...files, 'test/x.test.ts': say };
+    assert.deepEqual(vitestOf(all, 'src/run.ts'), ['src/run.test.ts', 'test/x.test.ts'], say);
+  }
+  // and the fixture's own still leads to a test that names it so, from a folder nobody can read
+  assert.deepEqual(vitestOf({ ...files, 'test/x.test.ts': "read(path.join(FIXTURE, 'dist', 'index.js'));" }, 'test/fixtures/pkg/dist/index.js'), ['test/fixtures/fixture.test.ts', 'test/x.test.ts']);
 });
 
 test('what a build makes, named without its extension, leads to its source', () => {
@@ -305,6 +321,13 @@ test('two packages with the same alias, one of them set where turbo cannot read 
 test('a part of an import only the run knows, behind an alias turbo cannot read or the name of a package', () => {
   const files = { 'src/lib/words/en.ts': '', 'src/lib/words/en.test.ts': "import './en';", 'src/a.test.ts': 'const w = await import(`$lib/words/${lang}.ts`);', 'src/b.test.ts': 'const w = await import(`$lib/tunes/${lang}.ts`);' };
   assert.deepEqual(vitestOf(files, 'src/lib/words/en.ts'), ['src/a.test.ts', 'src/lib/words/en.test.ts']);
+  // nothing fixed behind the alias: a guess of a test, which never stands for a test of the file's own, and none of a source
+  const bare = { 'src/orphan.ts': '', 'src/state.ts': '', 'src/state.test.ts': "import './state';", 'src/icons.ts': 'export const icon = (set) => import(`@icons/${set}`);', 'src/icons.test.ts': "import './icons'; test('state', () => {}); test('orphan', () => {});" };
+  assert.equal(vitestOf(bare, 'src/orphan.ts'), 'full: no related test for src/orphan.ts');
+  assert.deepEqual(vitestOf(bare, 'src/state.ts'), ['src/state.test.ts']);
+  const own = { ...bare, 'src/icons.ts': '', 'src/icons.test.ts': 'for (const n of [\'state\', \'orphan\']) await import(`@icons/${n}`);' };
+  assert.deepEqual(vitestOf(own, 'src/state.ts'), ['src/icons.test.ts', 'src/state.test.ts']);
+  assert.equal(vitestOf(own, 'src/orphan.ts'), 'full: no related test for src/orphan.ts');
   const parts = { 'core/src/en.ts': '', 'web/a.test.ts': 'await import(`@me/core/${lang}.js`);' };
   const g = reachOf({ files: Object.keys(parts), packages: [{ dir: '' }, { dir: 'core', name: '@me/core' }], readFile: (f) => parts[f], isTest: isTestFile });
   assert.ok(g.closure('core/src/en.ts').has('web/a.test.ts'));
@@ -342,6 +365,15 @@ test('a document runs the tests and the sources that list its folder, however th
   for (const say of ["const dir = path.join(process.cwd(), 'posts');\nexport const all = () => fs.readdirSync(dir);", "export const all = () => fs.readdirSync('posts');", "const POSTS = 'posts';\nexport const all = () => fs.readdirSync(POSTS);", "export const all = () => globSync('**/*.md', { cwd: base });"]) {
     for (const f of ['posts/first.md', 'posts/deep/last.md']) assert.deepEqual(chosen({ ...site, 'lib/posts.js': say }, f), ['test/posts.test.js'], `${f}: ${say}`);
   }
+});
+
+test('a planning document runs what names its folder or takes its extension in a test, not all that is behind a source that lists such files', () => {
+  const files = { 'src/notes.js': "export const notes = (dir) => readdirSync(dir).filter((f) => f.endsWith('.md'));", 'src/app.js': "import './notes.js';", 'test/app.test.js': `${T}import '../src/app.js'`, 'test/more.test.js': `${T}import '../src/app.js'` };
+  const plan = '.planning/phases/01-a/01-01-SUMMARY.md';
+  assert.deepEqual(chosen({ ...files, [plan]: '' }, plan), []);
+  assert.deepEqual(chosen({ ...files, 'notes/one.md': '' }, 'notes/one.md'), ['test/app.test.js', 'test/more.test.js'], 'any other document as before');
+  for (const say of ["import { notes } from '../src/notes.js'; notes('.planning');", "check(files.filter((f) => f.endsWith('.md')));"]) assert.deepEqual(chosen({ ...files, [plan]: '', 'test/x.test.js': T + say }, plan), ['test/x.test.js'], say);
+  assert.deepEqual(chosen({ ...files, [plan]: '', 'src/plans.js': "export const plans = () => readdirSync(path.join(root, '.planning'));", 'test/x.test.js': `${T}import '../src/plans.js'` }, plan), ['test/x.test.js']);
 });
 
 test('a test that lists a folder of code by its name, or one below it by a name only the run knows, runs for the files there', () => {
@@ -438,6 +470,10 @@ test('the scanner: comments, regular expressions, nested templates and text it c
   assert.deepEqual(texts("const re = /['\"`]/g; const a = s.split(/\\/'/)[0] / 2; const b = 'x';"), ['x']);
   assert.deepEqual(texts('const a = `one ${two ? `in ${three}` : \'four\'} five`; const b = \'x\';').sort(), ['four', 'in *', 'one * five', 'x']);
   assert.equal(stringsOf("a('x') // b('y')\n").code.trim(), "a('x')");
+  // a long comment before a type: 10 s for this one file
+  const t0 = performance.now();
+  pathsOf(`const x: /* ${'c'.repeat(4000)} */ { a: 1 } = {};`);
+  assert.ok(performance.now() - t0 < 1000, `${Math.round(performance.now() - t0)} ms`);
   // a template that never ends: read as all that stands between two quote characters, so nothing is lost
   assert.ok(texts("const a = `never; import x from './x.js';").includes('./x.js'));
 });

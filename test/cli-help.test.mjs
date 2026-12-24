@@ -13,7 +13,7 @@ import { LANE_STATUSES } from '../lib/run-status.mjs';
 // with only node on PATH, so a command that ran anyway would find no claude to start.
 const CLI = path.resolve('bin/turbo-run.mjs');
 const PATH_KEY = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
-const GENERAL = /^usage: turbo-run <doctor\|init\|start\|daemon\|status\|[a-z|-]+> \[args\]\n$/;
+const GENERAL = /^usage: turbo-run <doctor\|init\|start\|status\|[a-z|-]+> \[args\]\n$/;
 
 function setup() {
   const root = tmpDir('help');
@@ -158,6 +158,72 @@ test('an unknown flag or a stray argument on stop, start or doctor is an error: 
     assert.equal(r.stdout, '', what);
     assert.deepEqual([tree(s.root), tree(s.home), s.state()], before, `${what}: nothing changed`);
   }
+});
+
+// Hunt of 2026-12-24: every other command dropped a flag it did not know and did the real thing with exit 0: a session
+// that tried a deleting command with --dry-run first removed the slots, committed, filed a public issue. (autostart off
+// and an id that names no report stand for their dangerous sisters, so a broken refusal harms nothing here either.)
+test('an unknown flag is refused by every command that writes: the flag named, the usage, nothing done', () => {
+  const s = gitProject();
+  const before = [tree(s.root), tree(s.home), s.state()];
+  const sha = 'f'.repeat(64);
+  const cases = [
+    [['park', '3', '--undoo'], 2, /^turbo-run park: unknown flag --undoo; nothing was done\nusage: turbo-run park <phase> \[--undo\]\n$/],
+    [['park', '3', '--dry-run'], 2, /^turbo-run park: unknown flag --dry-run; nothing was done\n/],
+    [['note', '3', 'main', 'has', 'it', '--dry-run'], 2, /^turbo-run note: unknown flag --dry-run; nothing was done\n/],
+    [['lanes', 'remove', '--dry-run'], 2, /^turbo-run lanes: unknown flag --dry-run; nothing was done\nusage: turbo-run lanes setup /],
+    [['lean', 'off', '--dry-run'], 2, /^turbo-run lean: unknown flag --dry-run; nothing was done\nusage: turbo-run lean status /],
+    [['adopt', 'apply', '--answers', '', '--plan-sha', sha, '--dry-run'], 2, /^turbo-run adopt: unknown flag --dry-run; nothing was done\n/],
+    [['report', 'send', 'no-such-report', '--dry-run'], 2, /^turbo-run report: unknown flag --dry-run; nothing was done\nusage: turbo-run report --summary /],
+    [['autostart', 'off', '--dry-run'], 2, /^turbo-run autostart: unknown flag --dry-run; nothing was done\nusage: turbo-run autostart on\|off\|status/],
+    [['init', '--dry-run'], 1, /^turbo-run init: unknown flag --dry-run; nothing was done\nusage: turbo-run init \[--lang en\|ru\]/],
+    [['init', '--lang=ru'], 1, /^turbo-run init: unknown flag "--lang=ru"; nothing was done\n/],
+    [['init', 'ru'], 1, /^turbo-run init: it takes no argument \(got "ru"\); nothing was done\n/],
+    [['resume', '3', '--dry-run'], 2, /^turbo-run resume: unknown flag --dry-run; nothing was done\n/],
+    [['attend', '3', '--dry-run'], 2, /^turbo-run attend: unknown flag --dry-run; nothing was done\n/],
+    [['away', '--set', '--dry-run'], 2, /^turbo-run away: unknown flag --dry-run; nothing was done\nusage: turbo-run away \[--set\] \[--json\]\n$/],
+    [['gates', 'off', '3', '--dry-run'], 2, /^turbo-run gates: unknown flag --dry-run; nothing was done\n/],
+    [['push-allow', '3', 'r1', '--dry-run'], 2, /^turbo-run push-allow: unknown flag --dry-run; nothing was done\n/],
+    [['lane-status', '3', 'done', '--dry-run'], 2, /^turbo-run lane-status: unknown flag --dry-run; nothing was done\n/],
+    [['lane-status', '3', 'done', '-n'], 2, /^turbo-run lane-status: unknown flag -n; nothing was done\n/],
+    // 1 would read as red tests
+    [['test-changed', '--dry-run'], 2, /^turbo-run test-changed: unknown flag --dry-run; nothing was done\n/],
+  ];
+  for (const [args, code, re] of cases) {
+    const r = spawnSync(process.execPath, [CLI, ...args], { cwd: s.root, env: s.env, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    const what = args.join(' ');
+    assert.equal(r.status, code, `${what}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, re, what);
+    assert.equal(r.stdout, '', what);
+    assert.deepEqual([tree(s.root), tree(s.home), s.state()], before, `${what}: nothing changed`);
+  }
+});
+
+// Hunt of 2026-12-24: daemon stood in the usage between start and status and took any words: `daemon status` started a
+// supervisor over the whole milestone, in safe mode, without doctor. And a lane's `turbo-run stop` ended the whole run as
+// the user's own stop, after which a led project starts nothing by itself.
+test('daemon is start\'s own: no word after it, never in a lane, nor where nobody agreed to a led project; it is in no usage line', () => {
+  const s = gitProject();
+  const before = [tree(s.root), tree(s.home), s.state()];
+  const go = (args, env = s.env) => spawnSync(process.execPath, [CLI, ...args], { cwd: s.root, env, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+  for (const word of ['status', 'stop']) {
+    const r = go(['daemon', word]);
+    assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+    assert.equal(r.stderr, `turbo-run daemon: it takes no argument (got "${word}"); nothing was done\nusage: turbo-run start [--from <phase>] [--to <phase>] | start --only <phase> | start --all (it starts the supervisor, turbo-run daemon, by itself)\n`);
+  }
+  for (const cmd of ['daemon', 'stop']) {
+    const r = go([cmd], { ...s.env, TURBO_LANE: '1' });
+    assert.equal(r.status, 1, `${cmd}: ${r.stdout}${r.stderr}`);
+    assert.equal(r.stderr, `refused: ${cmd} is the owner's: a lane never runs it\n`);
+  }
+  assert.deepEqual([tree(s.root), tree(s.home), s.state()], before, 'no supervisor state, no stop mark');
+  // a clone of a led project: the yes is asked of the person here (start's rule)
+  fs.writeFileSync(path.join(s.root, '.planning', 'turbo', 'config.json'), '{"lead":true}');
+  const r = go(['daemon']);
+  assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /^nothing was started: this project is set up for Claude to lead it, and nobody has agreed to that on this computer yet\./);
+  assert.deepEqual(fs.readdirSync(path.join(s.root, '.planning', 'turbo', 'run')), []);
+  assert.ok(!go(['--help']).stdout.includes('daemon'));
 });
 
 test('every phase command has its usage line for --help', () => {

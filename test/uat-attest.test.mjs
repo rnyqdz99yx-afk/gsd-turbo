@@ -354,6 +354,43 @@ test('attest: a lean lane that failed at its uat step is attested too; a commit 
   assert.deepEqual(fs.existsSync(evDir) ? fs.readdirSync(evDir) : [], had);
 });
 
+// Hunt of 2026-12-24 (open since a live run on v0.3.2): the stop on untested rows names `uat defer`, which looked for the
+// UAT file in the main checkout only
+test('uat defer in the main checkout writes and commits the row in the lane\'s slot, only while the lane stands stopped', async (t) => {
+  const l = lane(t);
+  l.p.writeSlot(UAT_REL, l.uat().replace(/(### 5\. [^\n]+\nexpected: [^\n]+\n)result: \[pending\]/, '$1result: skipped\nreason: no visitor account yet'));
+  // the lane's own edit, not committed: never swept into the command's commit
+  let r = await l.run(l.p.root, 'defer', '3', '5');
+  assert.equal(r.code, 1);
+  assert.match(r.last, /has changes nobody committed in /);
+  l.p.commitSlot('test(phase-3): row 5 skipped');
+  const head = l.p.inSlot('rev-parse', 'HEAD');
+  // a build that runs
+  const lock = runnerFile(l.p.root, '3');
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  const now = new Date().toISOString();
+  writeJsonAtomic(lock, { pid: process.pid, token: 'x', startedAt: now, beat: now });
+  r = await l.run(l.p.root, 'defer', '3', '5');
+  assert.equal(r.code, 1);
+  assert.match(r.last, /phase 3's build runs \(pid \d+\): defer the rows once it has stopped/);
+  fs.rmSync(lock);
+  // a lane that works
+  writeLaneStatus(l.p.root, '3', 'running', {});
+  assert.match((await l.run(l.p.root, 'defer', '3', '5')).last, /phase 3's lane is running: rows are deferred only while it stands stopped/);
+  writeLaneStatus(l.p.root, '3', 'failed', { reason: 'items 5 were not tested' });
+  assert.equal(l.p.inSlot('rev-parse', 'HEAD'), head, 'every refusal changed nothing');
+  r = await l.run(l.p.root, 'defer', '3', '5');
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.last, /^deferred as follow-ups: 5 \(\.planning\/phases\/03-demo\/03-UAT\.md\) in .+, committed [0-9a-f]{12}; then turbo-run resume 3 --start$/);
+  assert.match(String(l.row(5).fields.reason), /^["']?Deferred follow-up\b/i);
+  assert.deepEqual(l.p.inSlot('diff', '--name-only', 'HEAD~1', 'HEAD').split('\n'), [UAT_REL]);
+  assert.equal(l.p.inSlot('log', '-1', '--format=%s'), 'test(phase-3): UAT rows 5 deferred by the owner (turbo-run uat defer)');
+  assert.equal(l.p.inSlot('status', '--porcelain', '--untracked-files=no'), '');
+  // again: nothing to do, no commit
+  r = await l.run(l.p.root, 'defer', '3', '5');
+  assert.deepEqual([r.code, l.p.inSlot('log', '--format=%s', '-1')], [0, 'test(phase-3): UAT rows 5 deferred by the owner (turbo-run uat defer)']);
+});
+
 test('attest is for a phase a lane built: with no lane slot holding a job of the phase it refuses, never the main checkout\'s own branch', async (t) => {
   const l = lane(t);
   l.p.writeMain(UAT_REL, l.uat());

@@ -43,7 +43,7 @@ Turbo's cards and status name no command here; these are yours:
 - Route phase work through turbo (`/turbo-autonomous`, `resume <N>`, `attend <N>`) unless the user asks for plain GSD. While the supervisor runs, never run GSD phase commands in this checkout and commit nothing there yourself.
 - Name turbo's state in every report about phase work.
 - The supervisor does not ping you. While a run goes on, run `turbo-run status` on each message of the user and at each pause.
-- The turbo pane shows the run on the right of the user's window; do not open more windows. A narrow window: `/turbo-view` opens the pane. No `/turbo-view` at all: run `turbo-run doctor`; its `turbo-view-mod` line says why (Claude Code too old, or the mod's files missing: `node install.mjs` again in the gsd-turbo checkout), then a new Claude Code session loads it.
+- The turbo pane shows the run on the right of the user's window; do not open more windows. A narrow window: `/turbo-view` opens the pane. No `/turbo-view` at all: run `turbo-run doctor`; its `turbo-view-mod` line says why (Claude Code too old, or files missing: with no run on, `git pull` and `node install.mjs` in the gsd-turbo clone), then a new session loads it.
 
 ## 2. Judge every question before it reaches the user
 

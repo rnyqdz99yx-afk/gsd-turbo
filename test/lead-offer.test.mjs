@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { leaveWords } from '../lib/claude-settings.mjs';
 import { DEFAULTS, deepMerge } from '../lib/config.mjs';
 import { leadMeans, leadOffer } from '../lib/lead-offer.mjs';
-import { WAYS, WAY_NAMES, applyChanges, notesFor, planChanges } from '../lib/workflow-config.mjs';
+import { WAYS, WAY_NAMES, applyChanges, notesFor, planChanges, workFacts } from '../lib/workflow-config.mjs';
 
 // v0.13.0: the words the user says yes to, in both languages. One reads them who reads no code: the screen may lose a
 // line for a new one, it does not grow.
@@ -11,7 +11,8 @@ const LANGS = ['ru', 'en'];
 const cfg = (over = {}) => deepMerge(structuredClone(DEFAULTS), over);
 const journal = { file: '.planning/CONTROLLER-JOURNAL.md', inGit: true, outside: false };
 const folder = (lang) => leaveWords({ state: 'add', dir: 'D:\\Projects\\shop.turbo' }, lang);
-const full = (lang, over = {}) => leadOffer(lang, { branch: 'main', github: 'on', seen: 'PRIVATE', journal, folder: folder(lang), auto: 10, ...over });
+const effort = workFacts(cfg()).effort;
+const full = (lang, over = {}) => leadOffer(lang, { effort, branch: 'main', github: 'on', seen: 'PRIVATE', journal, folder: folder(lang), auto: 10, ...over });
 const one = (o, re) => {
   const hit = o.say.filter((l) => re.test(l));
   assert.equal(hit.length, 1, `${re}: ${JSON.stringify(o.say)}`);
@@ -48,6 +49,14 @@ test('what is said by itself: the commands on this computer without asking, whos
   assert.ok(!full('ru', { auto: 0 }).say.some((l) => /безопасный/.test(l)));
   one(full('ru', { lanes: 1 }), /^- Фазы идут сами, одна за другой\./);
   one(full('ru', { lanes: 5 }), /до 5 сразу/);
+});
+
+// #56: people expect their /effort to reach turbo's sessions
+test('how hard the sessions think is said in words, by level, and that the user\'s own /effort does not reach them', () => {
+  one(full('en'), /How hard they think turbo sets \(the work plan, fixes, code review, the final check: xhigh; research, building, sessions that lead a phase: high\); your own \/effort does not reach them\./);
+  one(full('ru'), /Насколько глубоко они думают, задаёт turbo \(план работ, исправления, ревью кода, итоговая проверка: xhigh; исследование, сборка, сессии, которые ведут фазу: high\); ваш \/effort на них не действует\./);
+  // without the build path only the sessions that lead a phase are there
+  one(full('en', { effort: workFacts(cfg({ build: { enabled: false } })).effort }), /turbo sets \(sessions that lead a phase: high\)/);
 });
 
 test('who can read the repository on GitHub is said where it can be read; why nothing goes there yet where it cannot be sent', () => {
@@ -96,7 +105,7 @@ test('a project with settings of its own hears every change the lines do not nam
 test('the notes of config apply full are the same sentences, each once; no other way has them', () => {
   const led = applyChanges(cfg({ lang: 'ru', max_lanes: 5 }), planChanges(cfg({ lang: 'ru', max_lanes: 5 }), 'full', { deploy: true }));
   const notes = notesFor(led, WAYS.full.toggles, { branch: 'trunk', journal });
-  assert.ok(leadMeans('ru', { branch: 'trunk', github: 'on', deploy: true, auto: 10, lanes: 5, ahead: 3, journal }).every((l) => notes.includes(l)), JSON.stringify(notes));
+  assert.ok(leadMeans('ru', { branch: 'trunk', github: 'on', deploy: true, auto: 10, lanes: 5, ahead: 3, journal, effort }).every((l) => notes.includes(l)), JSON.stringify(notes));
   assert.equal(notes.filter((n) => n.includes('GitHub')).length, 1);
   const none = leadMeans('ru', {});
   assert.ok(none.includes('Сервер: прежде чем выложить туда проект, Claude каждый раз спрашивает вас.') && none.includes('GitHub: туда ничего не отправляется.'));

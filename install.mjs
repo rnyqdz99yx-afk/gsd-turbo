@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { claudeHome as defaultHome } from './lib/paths.mjs';
 import { writeJsonAtomic } from './lib/fsx.mjs';
 import { MIN_CLAUDE_MODS, claudeVersionText, supportsMods } from './lib/doctor.mjs';
+import { newer } from './lib/update.mjs';
 
 const REPO = path.dirname(fileURLToPath(import.meta.url));
 const MANIFEST = 'turbo/install-manifest.json';
@@ -171,9 +172,9 @@ export const SESSION_NOTE = 'open a new Claude Code session to use it: the turbo
 export const WAYS_NOTE = 'in a new project Claude leads the work in your chat: /turbo-autonomous shows what that means and asks for your yes; /turbo-config changes it later; a project already set up keeps its settings';
 
 function main(args) {
-  const unknown = args.filter((a) => a !== '--uninstall' && a !== '--dry-run');
+  const unknown = args.filter((a) => !['--uninstall', '--dry-run', '--older'].includes(a));
   if (unknown.length) {
-    process.stderr.write(`unknown argument: ${unknown.join(' ')}\nusage: node install.mjs [--uninstall] [--dry-run]\n`);
+    process.stderr.write(`unknown argument: ${unknown.join(' ')}\nusage: node install.mjs [--older] [--dry-run] | node install.mjs --uninstall [--dry-run]\n`);
     return 2;
   }
   const dryRun = args.includes('--dry-run');
@@ -185,6 +186,14 @@ function main(args) {
     }
     process.stdout.write(`${dryRun ? 'would remove' : 'removed'} ${n} files\n`);
     return 0;
+  }
+  // hunt of 2026-12-24: the clone of the first install, run again for a missing pane, put 0.11 over 0.13
+  const mf = path.join(defaultHome(), MANIFEST);
+  const has = fs.existsSync(mf) ? readManifest(mf).version : null;
+  const own = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8')).version;
+  if (newer(has, own) && !args.includes('--older')) {
+    process.stderr.write(`refused: gsd-turbo ${has} is installed and this copy is the older ${own}; nothing was changed. The newest version: turbo-run update, or git pull here and node install.mjs again; to go back on purpose: node install.mjs --older\n`);
+    return 1;
   }
   const claudeVersion = claudeVersionText();
   const m = install({ dryRun, claudeVersion, mod: modWanted(claudeVersion) });

@@ -2,13 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 import { readProgress } from '../lib/phase-progress.mjs';
-import { VALUE_FLAGS as PHASE_VALUE_FLAGS } from '../lib/cli-phase.mjs';
+import { PHASE_COMMANDS, VALUE_FLAGS as PHASE_VALUE_FLAGS } from '../lib/cli-phase.mjs';
+import { FLAGS, projectNamed, valueFlags } from '../lib/cli-flags.mjs';
 import { readAnswers } from '../lib/questions.mjs';
 import { DECISION_PLAN, writePhase } from './helpers/plans.mjs';
+import { fakeGsdCore } from './helpers/fake-gsd.mjs';
 
 const CLI = path.resolve('bin/turbo-run.mjs');
 const run = (args, cwd) => execFileSync(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, CLAUDE_CONFIG_DIR: tmpDir('home') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -26,16 +28,21 @@ function projects() {
 test('a flag value is never read as a flag: an answer text that says --project, --by, --rev or -x leaves the project named by --project', () => {
   const { named, here } = projects();
   for (const text of ['--project', '--by', '--rev', '-x']) {
-    assert.equal(JSON.parse(run(['view', '--text', text, '--project', named, '--json'], here)).ui.lang, 'ru', text);
+    assert.equal(projectNamed('answer', ['3', 'q1', '--text', text, '--project', named, '--by', 'session']), named, text);
   }
-  assert.equal(JSON.parse(run(['view', '--text', '--project', '--json'], here)).ui.lang, 'en', 'a --project that is a value names no project: the one the command runs in');
+  assert.equal(projectNamed('answer', ['3', 'q1', '--text', '--project', '--by', 'session']), '', 'a --project that is a value names no project: the one the command runs in');
+  assert.equal(JSON.parse(run(['view', '--project', named, '--json'], here)).ui.lang, 'ru');
+  assert.equal(JSON.parse(run(['view', '--json'], here)).ui.lang, 'en');
 });
 
-test('every value flag of the phase commands (cli-phase VALUE_FLAGS, read at run time) keeps a --project text as its value', () => {
+test('every value flag of every command keeps a --project text as its value; the parser of the phase commands reads the same flags with a value', () => {
   const { named, here } = projects();
-  for (const f of [...PHASE_VALUE_FLAGS].filter((x) => x !== '--project')) {
-    assert.equal(JSON.parse(run(['view', f, '--project', '--project', named, '--json'], here)).ui.lang, 'ru', f);
+  for (const cmd of Object.keys(FLAGS)) {
+    for (const f of [...valueFlags(cmd)].filter((x) => x !== '--project')) assert.equal(projectNamed(cmd, [f, '--project', '--project', named]), named, `${cmd} ${f}`);
   }
+  const phase = new Set([...PHASE_COMMANDS].flatMap((cmd) => [...valueFlags(cmd)]));
+  assert.deepEqual([...phase].sort(), [...PHASE_VALUE_FLAGS].sort());
+  for (const cmd of PHASE_COMMANDS) assert.deepEqual(FLAGS[cmd].filter((f) => f.endsWith('=') !== PHASE_VALUE_FLAGS.has(f.replace(/=$/, ''))), [], cmd);
   run(['phase-step', '3', '--done', 'freshness', '--note', '--project', '--project', named], here);
   const progress = readProgress(named, '3');
   assert.deepEqual([progress.done, progress.notes.freshness], [['freshness'], '--project']);
@@ -48,11 +55,72 @@ test('a lane-status reason that reads --project is the reason, not the project',
   assert.equal(readLaneStatus(here, '3'), null);
 });
 
+// Hunt of 2026-12-24: --project took any folder for the project: `stop --project <a subfolder>` said «stopped» while the
+// supervisor ran on, and `status` made a second .planning/ there, which every later command in that folder then took for
+// the project
+const files = (dir) => fs.readdirSync(dir, { recursive: true }).map((f) => String(f).split(path.sep).join('/')).sort();
+const any = (args, cwd, extra = {}) => spawnSync(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', TURBO_UPDATE_CHECK: 'off', CLAUDE_CONFIG_DIR: tmpDir('home'), ...extra }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+
+test('--project names the project a folder lies in; a folder in none, or one that is not there, is refused and gets nothing written', () => {
+  const { named } = projects();
+  const sub = path.join(named, 'backend', 'src');
+  fs.mkdirSync(sub, { recursive: true });
+  const elsewhere = tmpDir('elsewhere');
+  assert.equal(JSON.parse(any(['view', '--project', sub, '--json'], elsewhere).stdout).ui.lang, 'ru');
+  let r = any(['stop', '--project', sub], elsewhere);
+  assert.ok(fs.existsSync(path.join(named, '.planning', 'turbo', 'run', 'owner-stop.json')), `the stop is the project's: ${r.stdout}${r.stderr}`);
+  assert.deepEqual(files(path.join(named, 'backend')), ['src']);
+  const none = tmpDir('none');
+  for (const at of [none, path.join(none, 'typo')]) {
+    for (const cmd of [['stop'], ['status'], ['park', '3'], ['init'], ['questions', '--open']]) {
+      r = any([...cmd, '--project', at], elsewhere);
+      assert.equal(r.status, 1, `${cmd.join(' ')}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.stderr, `no .planning directory found at ${at} or above it; nothing was done\n`, cmd.join(' '));
+      assert.equal(r.stdout, '', cmd.join(' '));
+    }
+  }
+  assert.deepEqual([files(none), files(elsewhere)], [[], []]);
+});
+
+// Hunt of 2026-12-24: `note 44.1` for 44.10 and `resume 4 --start` for 41 said that it was done
+test('park, note and resume refuse a phase the milestone does not have, naming the open ones; one that is there passes', () => {
+  const root = tmpDir('no-such-phase');
+  fs.mkdirSync(path.join(root, '.planning', 'turbo', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.planning', 'ROADMAP.md'), '# Roadmap\n\n### Phase 2: Api\n**Goal**: x\n');
+  const row = (number, o = {}) => ({ number, name: `P${number}`, dep_phases: [], phase_complete: false, roadmap_complete: false, implementation_complete: false, plan_count: 0, summary_count: 0, has_context: false, is_active: false, verification_status: null, disk_status: 'empty', ...o });
+  fakeGsdCore(root, { manager: { milestone_version: 'v1', phases: [row('1', { phase_complete: true, verification_status: 'passed' }), row('2'), row('44.10')] } });
+  const before = files(root);
+  for (const cmd of [['park', '44.1'], ['note', '44.1', 'the fix is in'], ['resume', '44.1'], ['resume', '4', '--start']]) {
+    const r = any(cmd, root);
+    assert.equal(r.status, 1, `${cmd.join(' ')}: ${r.stdout}${r.stderr}`);
+    assert.equal(r.stderr, `turbo-run ${cmd[0]}: there is no phase ${cmd[1]} in this milestone (open: 2, 44.10); nothing was done\n`);
+    assert.deepEqual([r.stdout, files(root)], ['', before], cmd.join(' '));
+  }
+  // a phase turbo has a record of, though GSD does not list it now
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'run', 'p7.json'), '{"status":"failed","reason":"x"}');
+  assert.equal(any(['note', '7', 'the fix is in'], root).status, 0);
+  // by GSD's list, and by the ROADMAP alone
+  for (const phase of ['44.10', '2']) assert.equal(any(['note', phase, 'the fix is in'], root).status, 0, phase);
+});
+
+test('status, brief and view leave no file in a GSD project that never used turbo', () => {
+  const root = tmpDir('plain-gsd');
+  fs.mkdirSync(path.join(root, '.planning'));
+  fs.writeFileSync(path.join(root, '.planning', 'ROADMAP.md'), '# Roadmap\n');
+  fakeGsdCore(root);
+  const before = files(root);
+  for (const cmd of ['status', 'brief', 'view']) {
+    const r = any([cmd], root);
+    assert.equal(r.status, 0, `${cmd}: ${r.stderr}`);
+    assert.deepEqual(files(root), before, cmd);
+  }
+});
+
 test('--project after the positional arguments still names the project; arguments after -- are never flags', () => {
   const { named, here } = projects();
   run(['lane-status', '3', 'done', '--project', named], here);
   assert.equal(readLaneStatus(named, '3')?.status, 'done');
-  assert.equal(JSON.parse(run(['view', '--json', '--', '--project', named], here)).ui.lang, 'en');
+  assert.equal(projectNamed('view', ['--json', '--', '--project', named]), '');
 });
 
 test('turbo-run questions and answer take their values through cli-phase VALUE_FLAGS: the pane\'s argv with a text that reads --project answers the named project', () => {
@@ -68,11 +136,4 @@ test('turbo-run questions and answer take their values through cli-phase VALUE_F
   assert.match(cli(['answer', '--project', named, '32', '32-09-t2', '--by', 'pane', '--rev', '1', '--text', '--project']), /^answered 32-09-t2: --project \(condition: the checkpoint offers the options the plan lists\), pane, \S+ · committed\n$/);
   assert.deepEqual(readAnswers(named, '32').map((r) => [r.answer, r.by]), [['--project', 'pane']]);
   assert.deepEqual(readAnswers(here, '32'), []);
-});
-
-test('Stage 5: adopt\'s value flags (--answers, --plan-sha, --lang) keep a --project text as their value', () => {
-  const { named, here } = projects();
-  for (const f of ['--answers', '--plan-sha', '--lang']) {
-    assert.equal(JSON.parse(run(['view', f, '--project', '--project', named, '--json'], here)).ui.lang, 'ru', f);
-  }
 });

@@ -176,6 +176,22 @@ test('lean off refuses while a phase has its gates off: its restore would put le
   assert.equal(fs.existsSync(path.join(root, '.planning', 'turbo', 'config.json')), false);
 });
 
+// a hunt of 2026-12-24: lean off read a config with a syntax slip as an empty one, wrote { lean: { enabled: false } } over
+// the project's settings and committed it; every other command stops on the same file with the config error
+test('lean off stops on a turbo config it cannot read: the file, GSD\'s settings and the history stay as they are', () => {
+  const { root, core } = leanProject({ turbo: { test: { full: 'npm run all' } } });
+  leanApply({ root, core });
+  const [gsd, prev, head] = [read(root, '.planning/config.json'), read(root, LEAN_PREV_REL), git(root, 'rev-parse', 'HEAD')];
+  for (const text of ['{\n  "test": { "full": "npm run all" },\n  "lanes": { "mode": "slots" },\n}\n', '{ "test": { "full": "npm ru', '', '[]\n']) {
+    write(root, '.planning/turbo/config.json', text);
+    assert.throws(() => leanOff({ root, core }), /^Error: invalid turbo config /, JSON.stringify(text));
+    assert.equal(read(root, '.planning/turbo/config.json'), text, 'the config byte for byte');
+    assert.equal(read(root, '.planning/config.json'), gsd, 'GSD\'s settings untouched');
+    assert.equal(read(root, LEAN_PREV_REL), prev, 'the kept values are still there');
+    assert.equal(git(root, 'rev-parse', 'HEAD'), head, 'nothing committed');
+  }
+});
+
 test('a failing commit or no repository: the keys are written, the commit is named not made, never an error', () => {
   const { root, core } = leanProject();
   // a pre-commit hook that refuses (core.hooksPath is the repository's own hooks directory)

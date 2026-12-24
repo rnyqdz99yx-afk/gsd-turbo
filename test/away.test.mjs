@@ -177,6 +177,11 @@ test('knownAhead and turbo-run away: preps stopped for the owner (with their que
   runAwayCommand('away', ['--json'], { root, out: (l) => lines.push(l), deps });
   assert.equal(lines.length, 1);
   assert.ok(JSON.parse(lines[0]).every((q) => q.id && q.kind !== 'prep' && q.kind !== 'checkpoints'));
+  // hunt of 2026-12-24: GSD numbers a phase 10A too; its record was read by nobody who names the questions
+  writeJobStatus(root, { kind: 'prep', phase: '10A' }, 'owner-needed', { reason: 'D-01 needs the owner' });
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'run', 'p10A-push.json'), '{}');
+  assert.equal(knownAhead({ root, phases: [], sup: null }).map((x) => x.phase).join(), '10A,31,32');
+  fs.rmSync(path.join(root, '.planning', 'turbo', 'run', 'p10A.json'));
   // answered in the CONTEXT: no longer listed
   fs.writeFileSync(path.join(root, '.planning', 'phases', '33-dash', '33-CONTEXT.md'), CONTEXT_OPEN.replace('- D-31: who sees it', "**Owner's answer:** all four recommended"));
   assert.deepEqual(knownAhead({ root, phases: PHASES, sup: sup() }).map((x) => x.phase), ['32']);

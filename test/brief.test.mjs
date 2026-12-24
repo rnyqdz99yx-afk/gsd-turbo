@@ -5,7 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { NO_WAY_LINE, briefText, capPage, nextSteps, spans } from '../lib/brief.mjs';
+import { NOT_READ_AT_START, NO_WAY_LINE, briefText, capPage, nextSteps, spans } from '../lib/brief.mjs';
 import { buildProject } from './helpers/build-fake.mjs';
 import { setManager } from './helpers/fake-gsd.mjs';
 import { fakeSlot } from './helpers/slots.mjs';
@@ -163,6 +163,22 @@ test('briefText is one page: the milestone, turbo now, the questions, the newest
   assert.match(bare, /## Milestone\n\n- GSD did not list the phases: gsd-core not found \(run turbo-run doctor\)\n\n## Turbo now\n\n- no status\n\n## Next\n\n- nothing waits\n$/);
 });
 
+test('the unsent failure reports are named once: by the status line the page quotes, or by the page itself without it', () => {
+  const reports = 'turbo failure reports: 2 not sent — check each and offer the owner to send it (turbo-run report list)';
+  const page = (status) => briefText({ project: 'app', at: 'x', turbo: '0.13.1', gsd: 'x', phases: [phase('3')], status, reports });
+  for (const status of [['supervisor: not running', reports], ['supervisor: not running']]) assert.equal(page(status).split('turbo failure reports:').length - 1, 1, page(status));
+});
+
+// Hunt of 2026-12-24: the page of a session start said «nothing waits» with phases open, since it had not read them
+test('a session start that did not read the phases says so in Next and for the notes, never that nothing waits', () => {
+  const at = (o = {}) => briefText({ project: 'app', at: '2026-12-24T10:00:00.000Z', turbo: '0.13.1', gsd: 'x', supervisor: { running: false }, phases: [], phasesError: NOT_READ_AT_START, ...o });
+  assert.match(at(), /## Next\n\n- the phase list was not read: run turbo-run brief before you decide what is next\n$/);
+  assert.match(at(), /\n## Standing notes\n\n- not looked at, like the phases \(Next, below, says what reads both\)\n/);
+  assert.match(at({ stoppedByUser: true }), /## Next\n\n- the user stopped the run: start it only when they say so; the phase list was not read: /);
+  assert.match(at({ supervisor: { running: true } }), /## Next\n\n- the supervisor runs: nothing to do until it asks/);
+  assert.ok(!at({ questions: [{ id: 'ask-1', phase: '3', question: 'Which?' }] }).includes('before you decide'), 'what waits is said as before');
+});
+
 test('v0.9.2: the brief names no owner request file of a closed phase, in its own list or in the status lines', () => {
   // seen in a live run 2026-11-19: «owner request: .planning/turbo/run/p33-owner.md» for phase 33, closed weeks before
   const page = briefText({
@@ -256,6 +272,19 @@ test('v0.10.0: brief keeps GSD\'s phase list while the roadmap and the phase fil
   assert.match(run('--cached-only').stdout, /- GSD did not list the phases: not read at the session start \(the roadmap or a phase file changed since the last turbo-run brief; it reads them\)\n/);
   assert.match(run().stdout, /## Milestone v2\.0\n/);
   assert.match(run('--cached-only').stdout, /## Milestone v2\.0\n/);
+});
+
+test('a project set up and never run gets no page at a session start, whatever was looked at by hand', () => {
+  const root = tmpDir('never-run');
+  const dir = path.join(root, '.planning', 'turbo', 'run');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), '{}');
+  for (const f of ['brief-phases.json', 'closed-phases.json']) fs.writeFileSync(path.join(dir, f), '{}');
+  const env = { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', TURBO_UPDATE_CHECK: 'off', CLAUDE_CONFIG_DIR: tmpDir('home') };
+  const start = () => spawnSync(process.execPath, [BIN, 'brief', '--session-start'], { cwd: root, encoding: 'utf8', windowsHide: true, env, timeout: 60000 }).stdout;
+  assert.equal(start(), '');
+  fs.writeFileSync(path.join(dir, 'p1.json'), '{"status":"done"}');
+  assert.match(start(), /^gsd-turbo shows this page at each session start/);
 });
 
 test('v0.10.0: the session-start page is capped at a line, and says where the whole page is', () => {

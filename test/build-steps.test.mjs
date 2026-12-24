@@ -161,7 +161,7 @@ test('research: by the phase\'s signals', async (t) => {
   assert.equal(await runStep(b.ctx, 'research'), 'done');
   const call = b.f.calls()[0];
   assert.equal(call.argv[call.argv.indexOf('--agent') + 1], 'gsd-phase-researcher');
-  assert.equal(call.argv[call.argv.indexOf('--effort') + 1], 'medium');
+  assert.equal(call.argv[call.argv.indexOf('--effort') + 1], 'high');
   for (const s of ['Research how to implement Phase 5: Demo Feature', `Write to: ${REL}/05-RESEARCH.md`, LEAN_RESEARCH_RULE, 'Keep RESEARCH.md under 25 KB.']) assert.ok(call.stdin.includes(s), s);
   assert.equal(b.git('log', '-1', '--format=%s'), 'docs(phase-5): research');
 

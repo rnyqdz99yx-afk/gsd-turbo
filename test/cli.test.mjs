@@ -696,6 +696,17 @@ test('a daemon that dies on a fatal error notifies the owner', async () => {
   assert.match(logOf(p.root), /fatal/);
 });
 
+// a live run: a machine under load; start said the supervisor did not report, exit 1, and it ran a moment later
+test('start waits for a daemon that takes its time to come up', async () => {
+  const p = fakeProject({ phases: [] });
+  const slow = path.join(tmpDir('slow'), 'slow.cjs');
+  fs.writeFileSync(slow, "if (process.argv[2] === 'daemon') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7000);\n");
+  const r = await runAsync(['start'], p.root, { ...p.env, NODE_OPTIONS: `--require "${slow.replace(/\\/g, '/')}"` });
+  assert.equal(r.code, 0, `${r.stdout}${r.stderr}`);
+  assert.doesNotMatch(r.stderr, /did not report/);
+  await runAsync(['stop'], p.root, p.env);
+});
+
 test('start fails with the log tail when the daemon exits at once', async (t) => {
   const p = fakeProject({ phases: [{ number: '4', name: 'four', phase_complete: false }] });
   const holder = sleeper(t); // a daemon that holds the lock but never wrote supervisor.json
@@ -1848,7 +1859,8 @@ test('F5: resume N in slots mode with a running supervisor hands the phase to it
   assert.match(done.stdout, /^phase 4: handed to the running supervisor /m);
   assert.ok(fs.existsSync(path.join(runDir, 'p4-resume.json')));
   assert.equal(await exited(child, 300), false);
-  // a phase without a lane: only cleared
+  // a phase without a lane: only cleared (one the project has: another is refused, test/cli-project-arg.test.mjs)
+  fs.mkdirSync(path.join(p.root, '.planning', 'phases', '07-seven'), { recursive: true });
   assert.match((await runAsync(['resume', '7'], p.root, env)).stdout, /^phase 7: handed to the running supervisor \(pid \d+\): at its next check it clears the phase; the other lanes keep running$/m);
 });
 

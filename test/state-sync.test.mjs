@@ -568,6 +568,16 @@ test('trimStateHistory leaves a STATE.md within its budget untouched', () => {
   assert.deepEqual([r.moved, r.text, r.over, r.archive], [[], text, false, '']);
 });
 
+// a Windows checkout: CR LF on disk, LF in the commit
+test('a CRLF checkout is within the budget when its committed bytes are', () => {
+  const text = bigState();
+  const crlf = text.replace(/\n/g, '\r\n');
+  const budgetKb = Math.ceil(Buffer.byteLength(text) / KB);
+  assert.ok(Buffer.byteLength(crlf) > budgetKb * KB, 'over it on disk');
+  const r = trimStateHistory(crlf, { budgetKb, date: '2026-01-05' });
+  assert.deepEqual([r.moved, r.text === crlf, r.over, r.before], [[], true, false, Buffer.byteLength(text)]);
+});
+
 test('over budget: history sections trimmed largest first until within budget; protected sections byte-identical; table headers and Velocity lines kept', () => {
   const text = bigState();
   const size = Buffer.byteLength(text);

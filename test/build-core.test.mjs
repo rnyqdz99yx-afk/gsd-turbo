@@ -65,7 +65,7 @@ test('stepSession runs a role under a machine slot and records its cost', async 
   const r = await stepSession(ctx, { step: 'review', role: 'reviewer', effortKey: 'reviewer', agent: 'gsd-code-reviewer', prompt: 'x', cwd: root, key: '5-review' });
   const argv = f.calls()[0].argv;
   assert.equal(argv[argv.indexOf('--agent') + 1], 'gsd-code-reviewer');
-  assert.equal(argv[argv.indexOf('--effort') + 1], 'high');
+  assert.equal(argv[argv.indexOf('--effort') + 1], 'xhigh');
   const settings = argv[argv.indexOf('--settings') + 1];
   assert.ok(settings.startsWith(path.join(H.home, 'turbo', 'tmp')), settings);
   const cost = JSON.parse(fs.readFileSync(path.join(runDir(root), 'cost-p5.json'), 'utf8'));

@@ -346,7 +346,7 @@ export const TEXT = {
     answered: (what, at, note) => `Answer recorded: “${what}”${at ? ` · ${at}` : ''}${note ? ` · not committed to git: ${note}` : ''}`,
     parkedToast: (phase) => `Phase ${phase} parked: the phases waiting for it may start; its question stays open`,
     already: (what, how, at) => `Already answered${how || at ? ` (${[how, at].filter(Boolean).join(', ')})` : ''}${what ? `: “${what}”` : ''}`,
-    channel: { session: 'in a session', pane: 'in the pane', telegram: 'in Telegram', agent: 'by your assistant, not by you', 'standing-rule': 'by a standing rule' },
+    channel: { session: 'in a session', pane: 'in the pane', telegram: 'in Telegram', agent: 'by your assistant, not by you', 'standing-rule': 'by a standing rule', auto: 'by turbo itself' },
     changed: 'The question changed — the pane now shows the new one; answer again',
     refused: (why) => `Not recorded: ${why}`,
     refusal: { secret: 'the answer looks like it holds a secret — say it without', tooLong: (n) => `the answer is longer than ${n} characters`, empty: 'the answer is empty', gone: 'the question is closed', noOption: 'no such option', optionsOnly: 'this question takes one of its options only', sitting: (p) => `this is a live sitting, never answered done: run /turbo-autonomous attend ${p} in a new Claude Code window`, lane: "a phase's own session cannot answer" },
@@ -379,7 +379,7 @@ export const TEXT = {
     answered: (what, at, note) => `Ответ принят: «${what}»${at ? ` · ${at}` : ''}${note ? ` · не сохранён в git: ${note}` : ''}`,
     parkedToast: (phase) => `Фаза ${phase} отложена: фазы, которые её ждут, могут начинать; её вопрос остаётся открытым`,
     already: (what, how, at) => `Уже отвечено${how || at ? ` (${[how, at].filter(Boolean).join(', ')})` : ''}${what ? `: «${what}»` : ''}`,
-    channel: { session: 'в сессии', pane: 'в панели', telegram: 'в Telegram', agent: 'вашим помощником, не вами', 'standing-rule': 'по постоянному правилу' },
+    channel: { session: 'в сессии', pane: 'в панели', telegram: 'в Telegram', agent: 'вашим помощником, не вами', 'standing-rule': 'по постоянному правилу', auto: 'самим turbo' },
     changed: 'Вопрос изменился — панель показала новый, ответьте ещё раз',
     refused: (why) => `Не принято: ${why}`,
     refusal: { secret: 'похоже, в ответе секрет — напишите без него', tooLong: (n) => `ответ длиннее ${n} символов`, empty: 'пустой ответ', gone: 'вопрос уже закрыт', noOption: 'такого варианта нет', optionsOnly: 'этот вопрос принимает только варианты из списка', sitting: (p) => `это живой сеанс, «сделано» здесь не ответ: запустите /turbo-autonomous attend ${p} в новом окне Claude Code`, lane: 'из сессии самой фазы отвечать нельзя' },
@@ -1456,7 +1456,8 @@ function refusalWords(t, why) {
 // turbo-run answer's line for exit 3: the first answer, its channel and time. The answer may be own words with line
 // breaks (describeAnswer cuts it, newlines kept), so the whole output is read as one line and the channel and time are
 // taken from its end.
-const ALREADY = /^already answered: (.*), (session|pane|telegram|standing-rule), (\S+)$/;
+// (lib/answers.mjs CHANNELS, held equal by test/view-model.test.mjs)
+const ALREADY = /^already answered: (.*), (session|pane|telegram|agent|standing-rule|auto), (\S+)$/;
 const NOT_COMMITTED = / · not committed: (.*)$/;
 
 // The toast after `turbo-run answer` exits, from S1's exit code (0 recorded, 3 already answered, 4 changed since it

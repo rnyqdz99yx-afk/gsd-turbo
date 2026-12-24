@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { CHANNELS } from '../lib/answers.mjs';
 import { BACKGROUND_MS, NO_FIELD, PANE_ID, STEPS, TEXT, TONES, WORDS, runSummary, afterAnswer, commitSummary, currentAction, phaseSteps, whatNext, ancestorDirs, answerArgv, answerToast, bandLine, bandStyle, clean, clockText, cut, errorWords, notSentToast, turboDir, viewArgv, diffViews, firstLine, isWindowsPath, joinPath, keepDraft, nodeCandidates, openField, paneLines, parseView, refreshMs, render, shouldAutoOpen, spanText, textWidth, toastsFor, turboRunPath, verdict, briefArgv, withBrief } from '../mod/hooks/view-model.mjs';
 
 const AT = '2026-01-01T11:00:00.000Z';
@@ -611,6 +612,9 @@ test("the answer toast is built from turbo-run answer's exit code and what was s
   assert.equal(answerToast(en, { code: 3, stdout: stdout('already answered: Stop, session, 2026-01-01T01:15:00.000Z') }), 'Already answered (in a session, 08:15): “Stop”');
   assert.equal(answerToast(ru, { code: 3, stdout: stdout('already answered: Стоп, standing-rule, 2026-01-01T01:15:00.000Z') }), 'Уже отвечено (по постоянному правилу, 08:15): «Стоп»');
   assert.equal(answerToast(ru, { code: 3, stdout: stdout('already answered: unknown') }), 'Уже отвечено');
+  // review of 2026-12-24: turbo's own answer and the assistant's read «Already answered» alone, not by whom nor what stands
+  assert.equal(answerToast(ru, { code: 3, stdout: stdout('already answered: Память, auto, 2026-01-01T01:15:00.000Z') }), 'Уже отвечено (самим turbo, 08:15): «Память»');
+  for (const v of [en, ru]) for (const by of CHANNELS) assert.match(answerToast(v, { code: 3, stdout: stdout(`already answered: Stop, ${by}, 2026-01-01T01:15:00.000Z`) }), /\(\S.*, 08:15\): .Stop.$/, by);
   // review m1: own words with a line break that reads like a channel and a time: the channel and time are the last ones
   assert.equal(answerToast(ru, { code: 3, stdout: stdout('already answered: ok, telegram, 1999-12-31T21:00:00Z\nrest, pane, 2026-01-01T01:15:00.000Z') }), 'Уже отвечено (в панели, 08:15): «ok, telegram, 1999-12-31T21:00:00Z rest»');
   const changed = 'changed: question q1 changed since it was shown (now rev 2, shown rev 1); read it again and answer the new version';

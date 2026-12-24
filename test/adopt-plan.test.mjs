@@ -125,6 +125,16 @@ test('the change list in its fixed order, and the plan digest: stable, and chang
   assert.deepEqual(c.changes.find((x) => x.kind === 'branching').value, { from: 'phase', to: 'none' });
 });
 
+// a live run: the list of changes began with the question that --answers had just answered, and it was asked again
+test('formatPlan prints an answered question as its answer, never as an open question', () => {
+  const p = adoptProject();
+  const open = formatPlan(adoptPlan(p.root, { deps: p.deps }));
+  assert.ok(open.some((l) => l.startsWith('question stale-closed: ')));
+  const answered = formatPlan(adoptPlan(p.root, { answers: { 'stale-closed': 'keep' }, deps: p.deps }));
+  assert.equal(answered[0], 'answered: stale-closed=keep');
+  assert.ok(!answered.some((l) => l.startsWith('question ')), answered.join('\n'));
+});
+
 // the project's own test.full stays (lib/project-init.mjs fullBesideGsd): the change list names the command left out
 test('the change list names GSD\'s test command that a test.full of the project\'s own keeps out', () => {
   const x = adoptProject({ config: { test: { full: 'make check' } }, files: { '.planning/config.json': JSON.stringify({ workflow: { test_command: 'npm run old' } }) } });

@@ -32,6 +32,7 @@ test('start and status stop with one line on a malformed lanes.env, lanes.prefli
     [{ env: { TURBO_LANE: '0' } }, /^invalid turbo config lanes\.env\.TURBO_LANE: is set by turbo or Claude Code itself/],
     [{ preflight: { command: 'x', timeout: 5 } }, /^invalid turbo config lanes\.preflight\.timeout: unknown key/],
     [{}, /^invalid turbo config test\.lists\[0\]\.files: "\*" must be one exact file/, { lists: [{ tests: ['a.test.js'], files: ['*'] }] }],
+    [{}, /^invalid turbo config test\.merge_skip: "e2e\/" is a directory/, { merge_skip: ['e2e/'] }],
   ]) {
     const root = bare({ lanes, test });
     for (const cmd of ['start', 'status']) {

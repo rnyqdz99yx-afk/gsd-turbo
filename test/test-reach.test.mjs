@@ -13,6 +13,11 @@ const plan = (files, changed, { script = 'node --test', ...extra } = {}) => plan
 });
 const filesOf = (r) => (r.mode === 'targeted' ? r.groups.flatMap((g) => g.args.slice(g.args.indexOf('--test') + 1)) : `${r.mode}: ${r.reason}`);
 const chosen = (files, changed, extra) => filesOf(plan(files, changed, extra));
+// the same under vitest: the files stand in the command line of npx
+const vitestOf = (files, changed) => {
+  const r = plan(files, changed, { script: 'vitest run' });
+  return r.mode === 'targeted' ? r.groups.flatMap((g) => [...g.args[1].matchAll(/'([^']+)'/g)].map((m) => m[1])) : `${r.mode}: ${r.reason}`;
+};
 
 test('a bare word is no link: a property, a title, a route, an installed package or a path in a comment ties nothing', () => {
   const files = {
@@ -124,6 +129,107 @@ test('a page leads to its scripts, a snapshot to its test, a build\'s output and
   assert.deepEqual(chosen(files, 'src/cli.ts'), ['test/cli.test.js']);
   assert.deepEqual(chosen(files, 'src/lib/date.ts'), ['src/alias.test.ts', 'src/date.test.ts']);
   assert.deepEqual(chosen(files, 'server/date.ts'), ['src/alias.test.ts'], "'@lib' may stand for any directory, '@/lib' for one only");
+});
+
+// GitHub #61 (a TypeScript project of 153 vitest files: 149 of them for 11 of 17 merges): file names that are everyday words,
+// which every file also says in its strings
+test('#61: everyday words as file names (page, live, main, account, server, table) tie nothing', () => {
+  const words = ['page', 'live', 'main', 'account', 'server', 'table'];
+  const said = words.map((w) => `'${w}'`).join(', ');
+  const files = Object.fromEntries(words.flatMap((w) => [
+    [`src/${w}/${w}.ts`, `export const id = '${w}'; export const all = [${said}]; export const attrs = { 'data-testid': 'main', role: "table" };`],
+    [`src/${w}/${w}.test.ts`, `import { id } from './${w}'; test('the live page of an account: server table', () => { fetch('/account'); pick(${said}); });`],
+  ]));
+  for (const w of words) assert.deepEqual(vitestOf(files, `src/${w}/${w}.ts`), [`src/${w}/${w}.test.ts`]);
+});
+
+test('#61: a chain of files of any length leads to a test: a barrel, a type, a dynamic import, a component, a circle', () => {
+  const files = {
+    'src/a.ts': '', 'src/t.ts': '', 'src/b.ts': "export { a } from './a';", 'src/index.ts': "export * from './b'; import type { X } from './t';", 'src/lazy.ts': "const all = await import('./index');",
+    'src/view.vue': "<script setup>import { l } from './lazy'</script>", 'src/view.test.ts': "import V from './view.vue';", 'src/one.ts': "import './two'", 'src/two.ts': "import './one'; import './a.js';", 'src/one.test.ts': "import './one';", 'src/other.test.ts': "test('a', () => {})",
+  };
+  assert.deepEqual(vitestOf(files, 'src/a.ts'), ['src/one.test.ts', 'src/view.test.ts']);
+  assert.deepEqual(vitestOf(files, 'src/t.ts'), ['src/view.test.ts']);
+});
+
+// #61: until then a named alias tied every file of the bare name together ('@shared/types' every types.ts), and one that stands
+// for a file or a folder of another name led nowhere: with another test on the file, its own were passed by without a word
+test('#61: an alias of the project\'s config leads to the file it stands for, and to no other', () => {
+  const app = (spec, more) => ({
+    'src/shared/types.ts': '', 'src/orders/types.ts': '', 'src/shared/types.test.ts': "import './types';", 'src/orders/orders.ts': "import './types';", 'src/orders/orders.test.ts': "import './orders';",
+    'src/cart.ts': `import { T } from '${spec}';`, 'src/cart.test.ts': "import './cart';", ...more,
+  });
+  const ts = (paths, more = {}) => ({ 'tsconfig.json': `{ // the editor's\n  "compilerOptions": { "paths": ${JSON.stringify(paths)}, },\n}`, ...more });
+  const vite = (alias) => ({ 'vitest.config.ts': `import path from 'node:path';\nimport { fileURLToPath } from 'node:url';\nconst SRC = path.resolve(__dirname, 'src');\nexport default defineConfig({ test: { environment: 'node' }, resolve: { alias: ${alias} } });` });
+  const jest = (map) => ({ 'jest.config.js': `module.exports = { moduleNameMapper: ${map} };` });
+  const cases = [
+    ['@shared/types', ts({ '@shared/*': ['./src/shared/*'] })],
+    ['$common/types.js', ts({ '$common/*': ['./src/shared/*'] })],
+    ['@contract', ts({ '@contract': ['./src/shared/types.ts'] })],
+    ['shared/types', { 'tsconfig.json': '{ "compilerOptions": { "baseUrl": "src" } }' }],
+    ['kind/types', { 'tsconfig.base.json': '{ "compilerOptions": { "baseUrl": "./src", "paths": { "*": ["./*"], "kind/*": ["gone/*", "shared/*"] } } }' }],
+    ['#types', { 'package.json': '{ "imports": { "#types": { "types": "./src/shared/types.d.ts", "default": "./src/shared/types.ts" } } }' }],
+    ['#lib/types', { 'package.json': '{ "imports": { "#lib/*": "./src/shared/*.ts" } }' }],
+    ['@shared/types', vite("{ react: 'preact/compat', '@shared': path.resolve(__dirname, './src/shared') }")],
+    ['@contract', vite("{ '@contract': fileURLToPath(new URL('./src/shared/types.ts', import.meta.url)), }")],
+    ['~s/types', vite("[{ find: /^x$/, replacement: 'y' }, { find: '~s', replacement: path.join(SRC, 'shared') }]")],
+    ['@shared/types', vite("{ '@shared': '/src/shared' }")],
+    ['@shared/types', jest("{ '\\\\.css$': 'x', '^@shared/(.*)$': '<rootDir>/src/shared/$1' }")],
+    ['@contract', { 'package.json': '{ "jest": { "moduleNameMapper": { "^@contract$": "<rootDir>/src/shared/types" } } }' }],
+  ];
+  for (const [spec, more] of cases) {
+    const files = app(spec, more);
+    const what = `${spec} by ${Object.keys(more)[0]}`;
+    assert.deepEqual(vitestOf(files, 'src/shared/types.ts'), ['src/cart.test.ts', 'src/shared/types.test.ts'], what);
+    assert.deepEqual(vitestOf(files, 'src/orders/types.ts'), ['src/orders/orders.test.ts'], what);
+  }
+});
+
+test('#61: an alias for a folder leads to its index; with a part only the run knows, to the files that fit; one to nothing here is what it was', () => {
+  const tsconfig = JSON.stringify({ compilerOptions: { paths: { '$lib': ['./src/lib'], '$lib/*': ['./src/lib/*'] } } });
+  const files = {
+    'tsconfig.json': tsconfig, 'src/lib/index.ts': '', 'src/lib/server/index.ts': '', 'src/lib/words/en.ts': '', 'src/lib/words/ru.ts': '', 'src/lib/all.test.ts': "import './index'; import './server/index'; import './words/en';",
+    'src/a.test.ts': "import { x } from '$lib';", 'src/b.test.ts': "import { x } from '$lib/server';", 'src/c.test.ts': 'const w = await import(`$lib/words/${lang}.ts`);', 'src/d.test.ts': "import { g } from '$lib/gone';", 'src/e.test.ts': "import React from 'react';",
+  };
+  assert.deepEqual(vitestOf(files, 'src/lib/index.ts'), ['src/a.test.ts', 'src/lib/all.test.ts']);
+  assert.deepEqual(vitestOf(files, 'src/lib/server/index.ts'), ['src/b.test.ts', 'src/lib/all.test.ts']);
+  assert.deepEqual(vitestOf(files, 'src/lib/words/en.ts'), ['src/c.test.ts', 'src/lib/all.test.ts']);
+  assert.deepEqual(vitestOf(files, 'src/lib/words/ru.ts'), ['src/c.test.ts']);
+  // a file the merge removed still leads to those who import it
+  assert.deepEqual(vitestOf(files, 'src/lib/gone.ts'), ['src/d.test.ts']);
+});
+
+test('#61: two packages with the same alias: each file goes by the config nearest to it', () => {
+  const own = JSON.stringify({ compilerOptions: { paths: { '@ui/*': ['./src/*'] } } });
+  const files = { 'web/tsconfig.json': own, 'shop/tsconfig.json': own, 'web/src/table.ts': '', 'shop/src/table.ts': '', 'web/src/table.test.ts': "import '@ui/table';", 'shop/src/table.test.ts': "import '@ui/table';" };
+  assert.deepEqual(vitestOf(files, 'web/src/table.ts'), ['web/src/table.test.ts']);
+  assert.deepEqual(vitestOf(files, 'shop/src/table.ts'), ['shop/src/table.test.ts']);
+});
+
+// Every merge of a build writes documents (a SUMMARY at least). Measured on a second project of 123 vitest files: 105 of them for a
+// merge of three documents, since a folder of them is called 'site' and a helper of nearly every test says that word.
+test('#61: a document runs the tests that name its folder by a path, never the ones that say the folder\'s name as a word', () => {
+  const files = {
+    'docs/letters/site/one.md': '', 'docs/letters/hub/two.md': '', 'test/helpers/app.ts': "export const channel = { name: 'site' }; export const of = (x) => pick('letters', x);", 'test/a.test.ts': "import './helpers/app';", 'test/b.test.ts': "import './helpers/app'; test('the site', () => open('/site'));",
+    'test/path.test.ts': "for (const f of list('docs/letters')) read(f);", 'test/join.test.ts': "walk(path.join(root(), 'docs', 'letters', 'site'));", 'test/top.test.ts': "walk('docs');", 'test/here.test.ts': "const DIR = new URL('../docs/letters/', import.meta.url); walk(DIR);",
+    'test/command.test.ts': "execSync('git grep -l TODO docs/letters/');", 'test/hub.test.ts': "walk('docs/letters/hub');", 'test/end.test.ts': "walk(`${ROOT}/letters/site`);", 'test/url.test.ts': "fetch(`${base}/site`); open('/letters/site'); say('the site/');",
+  };
+  const all = ['test/command.test.ts', 'test/end.test.ts', 'test/here.test.ts', 'test/join.test.ts', 'test/path.test.ts', 'test/top.test.ts'];
+  assert.deepEqual(vitestOf(files, 'docs/letters/site/one.md'), all);
+  // one the merge took away with its folder is found the same way
+  delete files['docs/letters/site/one.md'];
+  assert.deepEqual(vitestOf(files, 'docs/letters/site/one.md'), all);
+});
+
+// what no import leads to (the issue's last point): what turbo sees by itself, and what the project names (test.merge_always)
+test('#61: a test that starts a built program is found by the program\'s name, one that reads the tree by the directory it lists; past that nothing is seen', () => {
+  const files = {
+    'src/cli.ts': "import './run';", 'src/run.ts': '', 'src/run.test.ts': "import './run';",
+    'e2e/named.test.ts': "spawnSync('node', ['dist/cli.js']);", 'e2e/other.test.ts': "spawnSync('node', ['build/app.js']);", 'e2e/npm.test.ts': "execSync('npm run start');",
+    'guards/lists.test.ts': "for (const f of readdirSync('src')) read(f);", 'guards/git.test.ts': "execSync('git ls-files -z');",
+    'guards/helped.test.ts': "import { allSources } from './sources'; allSources();", 'guards/sources.ts': 'export const allSources = () => walk(process.cwd());',
+  };
+  assert.deepEqual(vitestOf(files, 'src/run.ts'), ['e2e/named.test.ts', 'guards/git.test.ts', 'guards/lists.test.ts', 'src/run.test.ts']);
 });
 
 test('a file that was removed or moved still leads to those who import it; a removed test nothing names needs no run', () => {

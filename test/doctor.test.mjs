@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { tmpDir } from './helpers/tmp.mjs';
 import { bashCheck, doctor, supportsMods } from '../lib/doctor.mjs';
 import { mainProject, slotFixture } from './helpers/slots.mjs';
@@ -69,6 +70,59 @@ test('a warning where targeted tests are off for good, with the reason', () => {
   fs.writeFileSync(path.join(e.root, 'package.json'), JSON.stringify({ scripts: { test: 'jest' }, jest: { collectCoverage: true, coverageThreshold: {} } }));
   const exec = (cmd, args, opts) => (cmd === 'git' && args[0] === 'ls-files' ? 'package.json\0' : execOk('2.1.291')(cmd, args, opts));
   assert.deepEqual(doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home }, exec, claudeBin: BIN }).warnings, ['targeted tests are off in (root): jest config sets coverageThreshold; every merge of a build runs all of its tests']);
+});
+
+// GitHub #61
+test('test.merge_skip and test.merge_always: no line without them; what they come to in this project; a warning where they do nothing', () => {
+  const e = env();
+  const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(e.root, f)), { recursive: true }); fs.writeFileSync(path.join(e.root, f), s); };
+  const files = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' } }), 'src/a.test.ts': '', 'e2e/buy.test.ts': '', 'e2e/tour.test.ts': '', 'e2e/helper.ts': '' };
+  for (const [f, s] of Object.entries(files)) w(f, s);
+  const exec = (cmd, args, opts) => (cmd === 'git' && args[0] === 'ls-files' ? Object.keys(files).join('\0') : execOk('2.1.291')(cmd, args, opts));
+  const line = (test, more = {}) => {
+    w('.planning/turbo/config.json', JSON.stringify({ test: { full: 'npm test', ...test }, ...more }));
+    const r = doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home }, exec, claudeBin: BIN });
+    assert.equal(r.mode, 'full', JSON.stringify(r.checks));
+    return r.checks.find((c) => c.name === 'merge-tests') ?? r.warnings;
+  };
+  assert.deepEqual(line({}), []);
+  assert.deepEqual(line({ merge_skip: ['e2e/**'], merge_always: ['e2e/buy.test.ts'] }), { name: 'merge-tests', ok: true, detail: "a merge of a build leaves out 1 of 3 test files unless it changed them, and the phase's full run holds them; 1 runs with every targeted run" });
+  const wrong = line({ merge_skip: ['e2e/**', 'e2e'], merge_always: ['e2e/gone.test.ts'] }, { build: { enabled: false } });
+  assert.equal(wrong.warn, true);
+  assert.match(wrong.detail, /But the mask e2e fits no test file that test\.full holds; git does not track e2e\/gone\.test\.ts, so it does not run; the build path is off \(build\.enabled\), and only its merges leave tests out: every run holds them$/);
+  w('package.json', JSON.stringify({ scripts: { test: 'jest' }, jest: { collectCoverage: true, coverageThreshold: {} } }));
+  assert.match(line({ merge_skip: ['e2e/**'] }).detail, /But in \(root\) targeted tests are off, so nothing is left out there$/);
+  assert.deepEqual(line({ merge_skip: 'e2e/**' }).filter((x) => /merge_skip/.test(x)), ['invalid turbo config test.merge_skip: must be a list of path masks, for example ["e2e/**"]']);
+});
+
+test('tests a phase\'s merges left out and no full run ever held (a phase completed by hand) are told until one has', () => {
+  const e = env();
+  const git = (...a) => execFileSync('git', a, { cwd: e.root, encoding: 'utf8', stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
+  const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(e.root, f)), { recursive: true }); fs.writeFileSync(path.join(e.root, f), s); };
+  const commit = (n) => { w('src/a.js', `${n}\n`); git('add', '-A'); git('commit', '-q', '-m', `c${n}`); return git('rev-parse', 'HEAD'); };
+  w('package.json', JSON.stringify({ scripts: { test: 'node --test' } }));
+  w('.gitignore', '.planning/turbo/run/\n');
+  w('.planning/turbo/config.json', JSON.stringify({ test: { full: 'npm test' } }));
+  git('init', '-q', '-b', 'main');
+  const base = commit(1);
+  const merged = commit(2);
+  const exec = (cmd, args, opts) => (cmd === 'git' && args[0] !== '--version' ? execFileSync(cmd, args, opts) : execOk('2.1.291')(cmd, args, opts));
+  const told = () => doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home }, exec, claudeBin: BIN }).warnings.filter((x) => /merge_skip/.test(x));
+  const state = (leftOut) => w('.planning/turbo/run/build-p5.json', JSON.stringify({ v: 1, phase: '5', leftOut }));
+  const green = (sha) => fs.writeFileSync(path.resolve(e.root, git('rev-parse', '--git-path', 'turbo-last-green')), JSON.stringify({ fullSha: sha, targetedSince: 0 }));
+  state({ files: ['e2e/buy.test.js', 'e2e/tour.test.js'], at: merged });
+  green(base);
+  assert.deepEqual(told(), ["phase 5: 2 test file(s) its merges left out (test.merge_skip) have run in no full run since: e2e/buy.test.js, e2e/tour.test.js. The phase's own full run holds them; if its build does not go on, run TURBO_FULL=1 turbo-run test-changed"]);
+  // a phase in a slot, its commits not here yet: its build goes on
+  state({ files: ['e2e/buy.test.js'], at: 'a'.repeat(40) });
+  assert.deepEqual(told(), []);
+  // a full run by hand, on that code or later: held
+  state({ files: ['e2e/buy.test.js'], at: merged });
+  green(commit(3));
+  assert.deepEqual(told(), []);
+  state(undefined);
+  green(base);
+  assert.deepEqual(told(), []);
 });
 
 test('a warning per nested package with its own test script that test.full does not run; an invalid test.full is reported', () => {

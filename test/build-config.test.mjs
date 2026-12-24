@@ -80,6 +80,8 @@ test('status names what a phase that is on still works with: its own test settin
   assert.deepEqual(settingsApart(p.root, first), []);
   const now = main({ build: { max_builders: 3 }, test: { full: 'npm run all' } });
   assert.deepEqual(settingsApart(p.root, now), [{ phase: '5', slot, kept: ['test.full'], waits: [] }], 'no build runs');
+  // (#61) a setting without a default is named by its own key too
+  assert.deepEqual(settingsApart(p.root, main({ build: { max_builders: 3 }, test: { merge_skip: ['e2e/**'] } }))[0].kept, ['test.merge_skip']);
   // its build runs since before the change
   fs.mkdirSync(path.dirname(runnerFile(p.root, '5')), { recursive: true });
   fs.writeFileSync(runnerFile(p.root, '5'), JSON.stringify({ pid: process.pid, token: 'x', beat: new Date().toISOString() }));

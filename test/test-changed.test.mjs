@@ -896,7 +896,8 @@ test('follow-up 2: a test reading docs/ never stands in for the alias consumer o
   w('src/util.js', 'export const u = 2;\n');
   git('commit', '-qam', 'break util');
   assert.notEqual(await r.run(), 0, 'the alias consumer runs and fails');
-  assert.equal(r.logs.at(-1), 'full: no related test for src/util.js');
+  // (until #61 every test ran for it: turbo did not read package.json's imports; without that file, as in the test above, it still does)
+  assert.equal(r.logs.at(-1), 'targeted: 1 related test file(s)');
 });
 
 test('follow-up 2: braces in a prefix-flag value are never carried (bash expands them in the full run)', async (t) => {

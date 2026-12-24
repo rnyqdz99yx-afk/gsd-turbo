@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { DEFAULTS } from '../lib/config.mjs';
-import { PhaseLocked, readAnswers, writeQuestions } from '../lib/questions.mjs';
+import { VERIFY_PLAN, writePhase } from './helpers/plans.mjs';
+import { PhaseLocked, readAnswers, refreshQuestions, writeQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { ownerTick } from '../lib/owner-tick.mjs';
 import {
@@ -211,6 +212,23 @@ test('a question answered on another channel: its message loses its buttons and 
   assert.equal(state.sent['3:03-01-t2'], undefined);
   assert.deepEqual([state.sent['3:03-01-t5'].rev, state.sent['3:03-01-t5'].messageId], [2, 103]);
   assert.equal(Object.values(state.nonces).filter((r) => r.id === '03-01-t2' || r.rev === 1).length, 0, 'the old buttons work no more');
+});
+
+test('a verification the plan rewrote: the old message closes, its button records nothing, the new text goes out', async () => {
+  const { root, ctx, bot } = project();
+  const dir = writePhase(root, '32-auth', { '32-10-PLAN.md': VERIFY_PLAN });
+  refreshQuestions(root, '32', { now: NOW });
+  await telegramTick(ctx, NOW);
+  const old = bot.sent()[0].body.reply_markup.inline_keyboard[0][0].callback_data;
+  fs.writeFileSync(path.join(dir, '32-10-PLAN.md'), VERIFY_PLAN.replace('Dashboard layout - dev server running at http://localhost:3000', 'All old sessions are ended for every user'));
+  refreshQuestions(root, '32', { now: NOW });
+  bot.updates.push({ update_id: 5, callback_query: { id: 'c1', from: { id: 4242 }, data: old } });
+  await telegramTick(ctx, NOW);
+  const edit = bot.calls.find((c) => c.method === 'editMessageText');
+  assert.match(edit.body.text, /The question changed — answer the new message below$/);
+  assert.equal(bot.sent().length, 2);
+  assert.match(bot.sent()[1].body.text, /Verify: All old sessions are ended for every user/);
+  assert.deepEqual(readAnswers(root, '32'), [], 'the button under the old text accepts nothing');
 });
 
 test('an edit the network loses keeps the message and its buttons for the next tick; one Telegram refuses is logged and let go (Review Focus 3)', async () => {

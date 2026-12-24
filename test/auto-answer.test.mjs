@@ -186,6 +186,17 @@ test('a rebuilt question keeps its clock; new options (a new rev) start it again
   assert.deepEqual([q.rev, q.askedAt], [2, later(40).toISOString()]);
 });
 
+test('a verification the plan rewrote is never accepted on the clock and the class of the check it was', async () => {
+  const { root, ctx } = project();
+  const file = path.join(root, '.planning', 'phases', '32-auth', '32-10-PLAN.md');
+  fs.writeFileSync(file, VERIFY_PLAN.replace('Dashboard layout - dev server running at http://localhost:3000', 'All old sessions are ended for every user'));
+  refreshQuestions(root, '32', { now: later(50) });
+  assert.deepEqual((await autoTick(ctx, later(61))).map((d) => d.id), ['32-09-t2'], 'not 11 min after it was written');
+  assert.deepEqual(await autoTick(ctx, later(500)), [], 'nor later, before the phase has classified it');
+  classifyQuestions(root, '32', '32-10-t3=verify');
+  assert.deepEqual((await autoTick(ctx, later(501))).map((d) => d.id), ['32-10-t3']);
+});
+
 test('the lane reads an owner-correction as data with what to do', async () => {
   const { formatInboxMessage } = await import('../lib/inbox.mjs');
   const text = formatInboxMessage({ kind: 'owner-correction', id: '32-09-t2', label: 'Clerk', question: 'Select the\nprovider', delivered: true, seq: 1 }, { phase: '32', ciFixRounds: 2 });

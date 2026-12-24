@@ -109,7 +109,7 @@ test('refreshQuestions: one question per checkpoint of every plan without a SUMM
   assert.deepEqual(refreshQuestions(tmpDir('none'), '7'), []);
 });
 
-test('a refresh keeps the class, the agent and the stop; state and answer come from the answers file; rev counts option changes', () => {
+test('a refresh keeps the class, the agent and the stop; state and answer come from the answers file; rev counts what changed on the card', () => {
   const { root, dir } = project();
   refreshQuestions(root, '32');
   classifyQuestions(root, '32', '32-09-t2=consent:deploy');
@@ -122,7 +122,8 @@ test('a refresh keeps the class, the agent and the stop; state and answer come f
   assert.deepEqual(v.answer, { option: 1, label: 'Accept if the checks pass', answer: 'approved', by: 'session', at: '2026-01-01T00:00:00.000Z', conditional: true });
   fs.writeFileSync(path.join(dir, '32-09-PLAN.md'), DECISION_PLAN.replace('<name>Clerk</name>', '<name>Clerk (hosted)</name>'));
   list = refreshQuestions(root, '32');
-  assert.deepEqual([list[0].rev, list[0].class, list[0].options[0].label], [2, 'consent', 'Clerk (hosted)']);
+  // the class was given to the text the plan had then: the rewritten checkpoint is classified anew
+  assert.deepEqual([list[0].rev, list[0].class, list[0].classified, list[0].options[0].label], [2, 'decision', false, 'Clerk (hosted)']);
   fs.writeFileSync(path.join(dir, '32-10-SUMMARY.md'), '# done\n');
   assert.deepEqual(refreshQuestions(root, '32').map((q) => q.id), ['32-09-t2', '32-11-t2']);
   assert.equal(readAnswers(root, '32').length, 1, 'answers stay');
@@ -302,6 +303,35 @@ test('an answer given ahead holds for the checkpoint it answered: a plan that ch
   const recs = readAnswers(root, '32');
   assert.deepEqual(recs.filter((r) => r.superseded).map((r) => [r.id, r.supersededBy]), [['32-09-t2', 'plan-change']]);
   assert.equal(refreshQuestions(root, '32').find((q) => q.id === '32-09-t2').rev, rev + 1, 'once');
+});
+
+// review of 2026-12-24: every verification asked ahead has the same two options, so a rewritten one kept its rev, its
+// clock and the class of the check it was: the button under the old text accepted the new one
+test('a checkpoint the plan rewrote while its question is open is a new question: a new rev, a fresh clock, classified anew; the same card again keeps its rev', () => {
+  const { root, dir } = project();
+  const T1 = new Date('2026-01-02T08:00:00Z');
+  const T2 = new Date('2026-01-02T09:00:00Z');
+  const verify = (list) => list.find((q) => q.id === '32-10-t3');
+  refreshQuestions(root, '32', { now: T1 });
+  classifyQuestions(root, '32', '32-09-t2=consent:deploy,32-10-t3=verify');
+  const file = path.join(dir, '32-10-PLAN.md');
+  fs.writeFileSync(file, VERIFY_PLAN.replace('Dashboard layout - dev server running at http://localhost:3000', 'All old sessions are ended for every user'));
+  let list = refreshQuestions(root, '32', { now: T2 });
+  let v = verify(list);
+  assert.deepEqual([v.question, v.state, v.rev, v.askedAt, v.classified, v.class], ['Verify: All old sessions are ended for every user', 'open', 2, T2.toISOString(), false, 'decision']);
+  const d = list.find((q) => q.id === '32-09-t2');
+  assert.deepEqual([d.rev, d.class, d.topic, d.classified, d.askedAt], [1, 'consent', 'deploy', true, T1.toISOString()], 'the checkpoint that stayed');
+  assert.throws(() => owner(root, '32-10-t3', { option: 1, rev: 1 }), /changed since it was shown/);
+  // a change of the executor's own lines alone: the card is the one the owner has read, but the lane judges it again
+  classifyQuestions(root, '32', '32-10-t3=verify');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('describe layout issues', 'describe the issues'));
+  v = verify(refreshQuestions(root, '32'));
+  assert.deepEqual([v.rev, v.askedAt, v.classified], [2, T2.toISOString(), false]);
+  // at a stop the lane stands there: the stop and its agent stay, the text the owner has not seen is a new rev
+  stopQuestion(root, '32', '32-10-t3', { agentId: AG, now: T2 });
+  fs.writeFileSync(file, VERIFY_PLAN.replace('Dashboard layout - dev server running at http://localhost:3000', 'The start page opens'));
+  v = verify(refreshQuestions(root, '32'));
+  assert.deepEqual([v.rev, v.stopped, v.agentId, v.question], [4, true, AG, 'Verify: The start page opens']);
 });
 
 test('markDelivered records the path on the question and as a note of the step in progress', () => {

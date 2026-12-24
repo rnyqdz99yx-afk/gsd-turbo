@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isTestFile, planRun, relatedTests } from '../lib/test-changed.mjs';
+import { isTestFile, planEntries, planRun, relatedTests } from '../lib/test-changed.mjs';
 import { reachOf, stringsOf } from '../lib/test-reach.mjs';
 
 // v0.13.2, H6-12 of the hunt of 2026-12-24: which files lead to a changed file. Every case is asked of planRun, as a merge asks.
@@ -91,6 +91,29 @@ test('a helper that reads by a name leads to the files whose names its users hol
   };
   assert.deepEqual(chosen(files, 'test/fixtures/rules.json'), ['test/a.test.js', 'test/c.test.js', 'test/d.test.js']);
   assert.deepEqual(chosen(files, 'test/fixtures/users.json'), ['test/b.test.js']);
+});
+
+// The read before the release: with another test on the fixture the ones that read it so were passed by; v0.13.1 took the held word
+test('a fixture read by a name put together leads to the tests that hold the name, wherever its folder is written', () => {
+  const files = { 'test/fixtures/rules.json': '', 'test/fixtures/users.json': '', 'test/fixtures/cases/rules.input.json': '', 'src/rules.js': '', 'test/helpers/paths.js': "export const FIXTURES = new URL('../fixtures/', import.meta.url).pathname;", 'test/direct.test.js': `${T}import '../src/rules.js'; read('test/fixtures/rules.json'); read('test/fixtures/users.json'); read('test/fixtures/cases/rules.input.json');` };
+  const uses = "\nfor (const n of ['rules', 'more']) test(n, () => read(n));";
+  for (const say of [
+    'const FIX = new URL(\'./fixtures/\', import.meta.url);\nconst read = (n) => readFileSync(new URL(`${n}.json`, FIX));', "const FIX = new URL('./fixtures/', import.meta.url);\nconst read = (n) => readFileSync(new URL(n + '.json', FIX));",
+    "const DIR = path.join(__dirname, 'fixtures');\nconst read = (n) => readFileSync(DIR + '/' + n + '.json');", 'const DIR = path.join(__dirname, \'fixtures/\');\nconst read = (n) => readFileSync(`${DIR}${n}.json`);',
+    'import { FIXTURES } from \'./helpers/paths.js\';\nconst read = (n) => readFileSync(path.join(FIXTURES, `${n}.json`));', "const DIR = 'test/fixtures';\nconst read = (n) => readFileSync(path.join(DIR, n + '.json'));",
+    "const DIR = path.join(\n  path.dirname(fileURLToPath(import.meta.url)),\n  'fixtures',\n);\nconst read = (n) => readFileSync(path.join(DIR, n + '.json'));", "const DIR: string = path.join(__dirname, 'fixtures');\nconst read = (n) => readFileSync(path.join(DIR, n + '.json'));",
+  ]) {
+    const all = { ...files, 'test/x.test.js': T + say + uses };
+    assert.deepEqual(chosen(all, 'test/fixtures/rules.json'), ['test/direct.test.js', 'test/x.test.js'], say);
+    assert.deepEqual(chosen(all, 'test/fixtures/users.json'), ['test/direct.test.js'], `${say}: a name it does not hold`);
+    assert.deepEqual(chosen(all, 'src/rules.js'), ['test/direct.test.js'], `${say}: another kind of file`);
+  }
+  const source = { 'src/state.js': '', 'test/state.test.js': `${T}import '../src/state.js'`, 'src/plan.js': 'export const at = (dir, name) => `${dir}${name}.js`;', 'test/plan.test.js': `${T}import { at } from '../src/plan.js'; at('/x/', 'state');` };
+  assert.deepEqual(chosen(source, 'src/state.js'), ['test/state.test.js'], 'a source that puts a name of code together');
+  // the held name is the part that is put in; such a guess never stands for a test of the file's own
+  const part = { ...files, 'test/x.test.js': `${T}const read = (n) => readFileSync(new URL(\`\${n}.input.json\`, base())); read('rules');` };
+  assert.deepEqual(chosen(part, 'test/fixtures/cases/rules.input.json'), ['test/direct.test.js', 'test/x.test.js']);
+  assert.equal(chosen({ 'data/rules.json': '', 'test/x.test.js': `${T}const read = (n) => load(\`\${base}\${n}.json\`); read('rules');` }, 'data/rules.json'), 'full: no related test for data/rules.json');
 });
 
 test('a file that loads by a name nobody can read, and names the directory, leads to the files it holds the names of', () => {
@@ -199,11 +222,92 @@ test('#61: an alias for a folder leads to its index; with a part only the run kn
   assert.deepEqual(vitestOf(files, 'src/lib/gone.ts'), ['src/d.test.ts']);
 });
 
+// The read before the release: the bare name counted for every file but an index, so with another test on that file the ones that
+// reach it so were passed by, green, where v0.13.1 had run them: SvelteKit's $lib, whose tsconfig git ignores, a folder of
+// components behind an alias of Babel's, and every package tested by what its build makes
+test('an index behind a path no file of the project ends in: an alias turbo cannot read, a build\'s output', () => {
+  const files = {
+    'src/index.ts': "export * from './lib/server';", 'src/lib/server/index.ts': "export * from './db';", 'src/lib/server/db.ts': '', 'src/lib/words/index.ts': '',
+    'src/lib/server/db.test.ts': "import './db';", 'src/index.test.ts': "import './index';", 'src/lib/words/words.test.ts': "import './index';", 'src/lib/index.ts': '', 'src/lib/lib.test.ts': "import './index';",
+  };
+  const own = ['src/index.test.ts', 'src/lib/server/db.test.ts'];
+  for (const say of ["import { x } from '$lib/server';", "import { x } from '$lib/server/index.js';", "import x from '@parts/server';", "require('../dist/lib/server/index.js');", "require('../dist/lib/server');", "import '../dist/esm/lib/server/index.js';", "spawnSync('node', ['dist/server/index.js']);", "spawnSync('node', ['dist/server.js']);"]) {
+    const all = { ...files, 'test/x.test.ts': say };
+    assert.deepEqual(vitestOf(all, 'src/lib/server/db.ts'), [...own, 'test/x.test.ts'], say);
+    assert.deepEqual(vitestOf(all, 'src/lib/words/index.ts'), ['src/lib/words/words.test.ts'], `${say}: the folder is named`);
+  }
+  assert.deepEqual(vitestOf({ ...files, 'test/x.test.ts': "import { x } from '$lib';" }, 'src/lib/index.ts'), ['src/lib/lib.test.ts', 'test/x.test.ts']);
+  // dist/index.js is made of any index: it runs for each, and never stands for a test of its own
+  for (const say of ["import { x } from '../dist/index.js';", "require('../dist');", "spawnSync('node', ['dist/index.js']);", "const CLI = path.join(__dirname, '..', 'dist', 'index.js');"]) {
+    const all = { ...files, 'test/x.test.ts': say };
+    assert.deepEqual(vitestOf(all, 'src/lib/server/db.ts'), [...own, 'test/x.test.ts'], say);
+    assert.equal(vitestOf({ 'src/page/index.ts': '', 'test/x.test.ts': say }, 'src/page/index.ts'), 'full: no related test for src/page/index.ts', say);
+  }
+  // an installed package's is none of the project's
+  const pad = { ...files, 'test/x.test.ts': "const P = path.join(root(), 'app', 'node_modules', 'pad', 'index.js'); say('left-pad/index.js');" };
+  assert.deepEqual(filesOf(plan(pad, 'src/index.ts', { packages: [{ dir: '', testScript: 'node --test', hooks: [], deps: ['left-pad'] }] })), ['src/index.test.ts']);
+  const main = plan({ ...files, 'test/x.test.ts': "require('..');" }, 'src/index.ts', { script: 'vitest run', packages: [{ dir: '', testScript: 'vitest run', hooks: [], main: './dist/index.js', name: 'my-pkg' }] });
+  assert.match(main.groups[0].args[1], /'test\/x\.test\.ts'/, 'the package itself, by its main file');
+});
+
+test('what a build makes, named without its extension, leads to its source', () => {
+  const files = { 'src/cli.ts': "import './run';", 'src/run.ts': '', 'src/run.test.ts': "import './run';", 'src/menu.ts': '', 'src/menu.test.ts': "import './menu';" };
+  for (const say of ["const cli = require('../dist/cli');", "import { main } from '../build/cli';", "require(path.join(__dirname, '..', 'dist', 'cli'));", "spawnSync('node', ['dist/cli']);"]) {
+    const all = { ...files, 'test/x.test.ts': say };
+    assert.deepEqual(vitestOf(all, 'src/run.ts'), ['src/run.test.ts', 'test/x.test.ts'], say);
+    assert.deepEqual(vitestOf(all, 'src/menu.ts'), ['src/menu.test.ts'], say);
+  }
+});
+
+test('several packages: an index behind an unread alias concerns the package that imports it; one\'s built index is made of its own files', () => {
+  const files = {
+    'web/src/page.ts': "import { x } from '@core/src';", 'web/src/page.test.ts': "import './page';", 'core/src/index.ts': '', 'core/src/index.test.ts': "import './index';",
+    'web/test/built.test.ts': "import '../dist/index.js';", 'web/src/index.ts': '', 'core/test/built.test.ts': "spawnSync('node', ['dist/index.js']);",
+  };
+  const entries = ['web', 'core'].map((dir) => ({ dir, command: 'npm test' }));
+  const of = (changed) => Object.fromEntries(planEntries({
+    entries, markers: { web: { fullSha: 'X', targetedSince: 0 }, core: { fullSha: 'X', targetedSince: 0 } }, windows: { web: { changed: [changed] }, core: { changed: [changed] } },
+    allFiles: Object.keys(files), packages: entries.map(({ dir }) => ({ dir, testScript: 'vitest run', hooks: [], main: '', name: `${dir}-part` })), readFile: (f) => files[f] ?? '', head: 'H',
+  }).plans.map(({ entry, plan: p }) => [entry.dir, p.mode === 'targeted' ? [...p.groups[0].args[1].matchAll(/'([^']+)'/g)].map((m) => m[1]) : p.mode]));
+  assert.deepEqual(of('core/src/index.ts'), { web: ['src/page.test.ts'], core: ['src/index.test.ts', 'test/built.test.ts'] }, 'web had nothing to run; v0.13.1 ran all of it');
+});
+
 test('#61: two packages with the same alias: each file goes by the config nearest to it', () => {
   const own = JSON.stringify({ compilerOptions: { paths: { '@ui/*': ['./src/*'] } } });
   const files = { 'web/tsconfig.json': own, 'shop/tsconfig.json': own, 'web/src/table.ts': '', 'shop/src/table.ts': '', 'web/src/table.test.ts': "import '@ui/table';", 'shop/src/table.test.ts': "import '@ui/table';" };
   assert.deepEqual(vitestOf(files, 'web/src/table.ts'), ['web/src/table.test.ts']);
   assert.deepEqual(vitestOf(files, 'shop/src/table.ts'), ['shop/src/table.test.ts']);
+});
+
+// the read before the release: the config of another package settled the import, and the test of the package's own file was passed by
+test('two packages with the same alias, one of them set where turbo cannot read it: the other\'s config does not settle its imports', () => {
+  const at = (dir) => JSON.stringify({ compilerOptions: { paths: { '@/*': [`${dir}*`] } } });
+  const pages = {
+    'web/utils/api.ts': '', 'web/utils/api.test.ts': "import './api';", 'web/pages/home.test.ts': "import { x } from '@/utils/api';", 'web/pages/any.test.ts': 'const m = await import(`@/utils/${name}.ts`);', 'web/utils/words.ts': '', 'web/utils/words.test.ts': "import './words';",
+    'admin/utils/api.ts': '', 'admin/utils/api.test.ts': "import './api';", 'admin/pages/list.test.ts': "import { x } from '@/utils/api';",
+  };
+  const web = ['web/pages/any.test.ts', 'web/pages/home.test.ts', 'web/utils/api.test.ts'];
+  // web's lies in a folder git ignores (.nuxt/tsconfig.json)
+  const files = { 'admin/tsconfig.json': at('./'), 'web/tsconfig.json': '{ "extends": "./.nuxt/tsconfig.json" }', ...pages };
+  assert.deepEqual(vitestOf(files, 'web/utils/api.ts'), web);
+  assert.deepEqual(vitestOf(files, 'web/utils/words.ts'), ['web/pages/any.test.ts', 'web/utils/words.test.ts']);
+  // the root's config has the same alias for files of its own
+  const g = (more) => reachOf({ files: Object.keys(more), packages: [{ dir: '', name: 'all' }, { dir: 'web', name: 'web' }], readFile: (f) => more[f], isTest: isTestFile });
+  const root = { 'tsconfig.json': at('./src/'), 'src/utils/api.ts': '', 'src/a.test.ts': "import '@/utils/api';", ...pages };
+  assert.deepEqual([...g(root).closure('web/utils/api.ts')].filter(isTestFile).sort(), web);
+  assert.ok(g(root).closure('src/utils/api.ts').has('src/a.test.ts'));
+  // the root's named alias, read by a package below it, ties no file of the bare name
+  const named = { 'tsconfig.base.json': JSON.stringify({ compilerOptions: { paths: { '@shared/*': ['./shared/src/*'] } } }), 'shared/src/types.ts': '', 'web/types.ts': '', 'web/a.test.ts': "import '@shared/types';", 'web/b.test.ts': "import './types';" };
+  assert.deepEqual([...g(named).closure('shared/src/types.ts')], ['shared/src/types.ts', 'web/a.test.ts']);
+  assert.deepEqual([...g(named).closure('web/types.ts')], ['web/types.ts', 'web/b.test.ts']);
+});
+
+test('a part of an import only the run knows, behind an alias turbo cannot read or the name of a package', () => {
+  const files = { 'src/lib/words/en.ts': '', 'src/lib/words/en.test.ts': "import './en';", 'src/a.test.ts': 'const w = await import(`$lib/words/${lang}.ts`);', 'src/b.test.ts': 'const w = await import(`$lib/tunes/${lang}.ts`);' };
+  assert.deepEqual(vitestOf(files, 'src/lib/words/en.ts'), ['src/a.test.ts', 'src/lib/words/en.test.ts']);
+  const parts = { 'core/src/en.ts': '', 'web/a.test.ts': 'await import(`@me/core/${lang}.js`);' };
+  const g = reachOf({ files: Object.keys(parts), packages: [{ dir: '' }, { dir: 'core', name: '@me/core' }], readFile: (f) => parts[f], isTest: isTestFile });
+  assert.ok(g.closure('core/src/en.ts').has('web/a.test.ts'));
 });
 
 // Every merge of a build writes documents (a SUMMARY at least). Measured on a second project of 123 vitest files: 105 of them for a
@@ -219,6 +323,53 @@ test('#61: a document runs the tests that name its folder by a path, never the o
   // one the merge took away with its folder is found the same way
   delete files['docs/letters/site/one.md'];
   assert.deepEqual(vitestOf(files, 'docs/letters/site/one.md'), all);
+});
+
+// The read before the release: a merge that added an English page without its Russian one was green, with no test run: v0.13.1 took
+// any mention of the folder, and the paths that took its place held nothing whose last part only the run knows
+test('a document runs the tests and the sources that list its folder, however the folder is written', () => {
+  const files = { 'docs/en/setup.md': '', 'docs/ru/setup.md': '', 'src/a.js': '', 'test/a.test.js': `${T}import '../src/a.js'`, 'test/plain.test.js': `${T}if (kind === 'docs' || o['docs']) run();` };
+  const reads = [
+    "const root = path.resolve(import.meta.dirname, '..');\nfor (const lang of ['en', 'ru']) readdirSync(path.join(root, 'docs', lang));",
+    "readdirSync(path.join(process.cwd(), 'docs', lang));", 'readdirSync(`docs/${lang}`);', 'const ROOT = path.join(import.meta.dirname, \'..\');\nreaddirSync(`${ROOT}/docs/${lang}`);', 'readdirSync(`${ROOT}/docs/${lang}`);',
+    "import { ROOT } from './paths.js';\nreaddirSync(path.join(ROOT, 'docs'));", "const DOCS = 'docs';\nreaddirSync(DOCS);", "const DIRS = { docs: 'docs' };\nreaddirSync(DIRS.docs);", "const dir = process.env.DOCS || 'docs';\ncheck(dir);",
+    "readdirSync('./docs');", "for (const f of globSync('./docs/**/*')) check(f);", "const DOCS = './docs/en';\nreaddirSync(DOCS);", 'readdirSync(`./docs/${lang}`);',
+    "globSync('**/*', { cwd: 'docs' });", "globSync('**/*.{md,mdx}');", "globSync(\"**/*.{txt, md}\");",
+  ];
+  for (const say of reads) assert.deepEqual(chosen({ ...files, 'test/x.test.js': T + say }, 'docs/en/setup.md'), ['test/x.test.js'], say);
+  // a site's posts are listed by a source, and its test leads to them
+  const site = { 'posts/first.md': '', 'posts/deep/last.md': '', 'test/posts.test.js': `${T}import { all } from '../lib/posts.js'`, 'test/kind.test.js': `${T}import '../lib/kind.js'`, 'lib/kind.js': "export const kinds = ['posts', 'pages'];" };
+  for (const say of ["const dir = path.join(process.cwd(), 'posts');\nexport const all = () => fs.readdirSync(dir);", "export const all = () => fs.readdirSync('posts');", "const POSTS = 'posts';\nexport const all = () => fs.readdirSync(POSTS);", "export const all = () => globSync('**/*.md', { cwd: base });"]) {
+    for (const f of ['posts/first.md', 'posts/deep/last.md']) assert.deepEqual(chosen({ ...site, 'lib/posts.js': say }, f), ['test/posts.test.js'], `${f}: ${say}`);
+  }
+});
+
+test('a test that lists a folder of code by its name, or one below it by a name only the run knows, runs for the files there', () => {
+  const files = { 'src/routes/a.js': '', 'test/a.test.js': `${T}import '../src/routes/a.js'`, 'lib/b.js': '', 'test/b.test.js': `${T}import '../lib/b.js'` };
+  for (const say of ["const SRC = 'src';\nfor (const f of readdirSync(SRC)) check(f);", "readdirSync(path.join(process.cwd(), 'src'));", "readdirSync(path.join(ROOT, 'src', part));", 'readdirSync(`src/${part}`);']) {
+    assert.deepEqual(chosen({ ...files, 'test/x.test.js': T + say }, 'src/routes/a.js'), ['test/a.test.js', 'test/x.test.js'], say);
+    assert.deepEqual(chosen({ ...files, 'test/x.test.js': T + say }, 'lib/b.js'), ['test/b.test.js'], say);
+  }
+  // from the folder the tests run in, a package's own; a dot or an import is no folder that is listed
+  const two = { 'web/src/a.js': '', 'web/lib/b.js': '', 'web/test/x.test.js': "readdirSync('./src');", 'web/test/y.test.js': "readdirSync(tmp); name.split('.'); join('./'); require('../lib/b.js');", 'web/test/z.test.js': "readdirSync(tmp); import '../src/a.js';" };
+  const g = reachOf({ files: Object.keys(two), packages: [{ dir: '' }, { dir: 'web' }], readFile: (f) => two[f], isTest: isTestFile });
+  assert.deepEqual([[...g.readersOf('web/src/a.js')], [...g.readersOf('web/lib/b.js')]], [['web/test/x.test.js'], []]);
+  // a folder has to be named: '..' with an unknown part behind it is not the whole project
+  assert.deepEqual(chosen({ ...files, 'test/x.test.js': `${T}readdirSync(path.join(__dirname, '..', part));` }, 'lib/b.js'), ['test/b.test.js']);
+});
+
+test('a test that lists every file of a kind runs for one of that kind, of its own package', () => {
+  const files = { 'src/a.js': '', 'test/a.test.js': `${T}import '../src/a.js'`, 'src/b.css': '', 'test/b.test.js': `${T}read('src/b.css')` };
+  for (const glob of ['**/*.js', '**/*.{js,ts}', './**/*.js', '**/src/*.js', '**/[a-z].js', '**/*.@(js|ts)', '**/?.js']) {
+    const all = { ...files, 'test/x.test.js': `${T}for (const f of globSync('${glob}')) check(f);` };
+    assert.deepEqual(chosen(all, 'src/a.js'), ['test/a.test.js', 'test/x.test.js'], glob);
+    if (!/[[@]/.test(glob)) assert.deepEqual(chosen(all, 'src/b.css'), ['test/b.test.js'], glob); // what is not read stands for anything
+  }
+  // a pattern that is no list of files (a linter's config) ties nothing
+  assert.deepEqual(chosen({ ...files, 'test/x.test.js': `${T}lint({ files: ['**/*.js'] });` }, 'src/a.js'), ['test/a.test.js']);
+  const two = { 'web/a.js': '', 'app/a.js': '', 'web/x.test.js': `${T}globSync('**/*.js')` };
+  const g = reachOf({ files: Object.keys(two), packages: [{ dir: 'web' }, { dir: 'app' }], readFile: (f) => two[f], isTest: isTestFile });
+  assert.deepEqual([[...g.readersOf('web/a.js')], [...g.readersOf('app/a.js')]], [['web/x.test.js'], []]);
 });
 
 // what no import leads to (the issue's last point): what turbo sees by itself, and what the project names (test.merge_always)

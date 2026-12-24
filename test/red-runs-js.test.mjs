@@ -74,6 +74,40 @@ test('H1-10 a red test marked todo is no failure, a test named after the marker 
   assert.deepEqual(ids('✖ waits (3ms) # soon (5.1ms)\n'), ['waits (3ms) # soon']);
 });
 
+test('a todo\'s reason may hold brackets', () => {
+  assert.deepEqual(ids('✖ later (3.6ms) # waits for the fix (#12)\n✖ soon (2ms) # see plan (b)\n✖ real (1ms)\n'), ['real']);
+});
+
+// The read before the release. vitest's verbose reporter (3 to 5) names the project and the file in its tree line too: a second red
+// test whose file was «|web| src/a.test.ts», so none of the run ran again alone
+test('vitest\'s verbose reporter: the tree line and the FAIL line are one test, with a project and with a line number', () => {
+  for (const [label, name] of [['|web| ', ' |web|'], ['', '']]) {
+    for (const at of ['', ':3:1']) {
+      const run = [` × ${label}src/a.test.ts${at} > door > opens 12ms`, '   → expected 1 to be 2', '', ` FAIL  ${label}src/a.test.ts${at} > door > opens`, 'AssertionError: expected 1 to be 2', ''].join('\n');
+      assert.deepEqual(ids(run), [`src/a.test.ts > door > opens${name}`]);
+      assert.deepEqual(failingFiles(run, ids(run), { root }), ['src/a.test.ts']);
+    }
+  }
+  assert.deepEqual(ids('   × |x| is absolute 3ms\n FAIL  test/a.test.ts > |x| is absolute\n'), ['test/a.test.ts > |x| is absolute']);
+});
+
+test('vitest: a test tried again (retry, repeats) or with its memory printed is one test, and runs again alone', () => {
+  for (const more of [' (retry x2)', ' (repeat x3)', ' (retry x1) (repeat x3)', ' 34 MB heap used', ' (retry x2) 34 MB heap used']) {
+    const run = `   × waits 50ms 12ms${more}\n     → x\n   ✓ closes 1ms${more}\n\n FAIL  src/a.test.ts > waits 50ms\nAssertionError: x\n`;
+    assert.deepEqual(ids(run), ['src/a.test.ts > waits 50ms'], more);
+    assert.deepEqual(failingFiles(run, ids(run), { root }), ['src/a.test.ts'], more);
+    assert.deepEqual([...passingTests(run)], ['closes'], more);
+  }
+});
+
+// a test red at the phase base read as a new one in every run
+test('node-tap: the time behind a name is no part of it', () => {
+  const run = (ms) => `TAP version 14\nnot ok 1 - test/a.js # time=${ms}ms\nok 2 - test/b.js # time=${ms}ms\nnot ok 3 - part # time=${ms}ms {\n}\n`;
+  assert.deepEqual(ids(run('532.114')), ['part', 'test/a.js']);
+  assert.deepEqual(ids(run('498.2')), ids(run('532.114')));
+  assert.deepEqual([...passingTests(run('12.3'))], ['test/b.js']);
+});
+
 // H1-11: beside a test red at the phase base the error was not seen, and the merge that brought it counted green
 test('H1-11 an error vitest caught outside its tests makes the run red as a whole', () => {
   const why = 'vitest caught 1 error outside its tests («Unhandled Errors»)';

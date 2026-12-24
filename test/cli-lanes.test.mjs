@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { agree } from './helpers/agree.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { ISOLATED, mainProject, slotFixture } from './helpers/slots.mjs';
 import { runLanesCommand } from '../lib/cli-lanes.mjs';
@@ -82,6 +83,7 @@ test('turbo-run lanes refuses inside a lane and inside a slot; a bad subcommand 
   assert.equal(lanes(p.root, t, ['remove', 'x']).code, 2);
   assert.equal(lanes(p.root, t, ['trust', '1']).code, 2);
   const home = tmpDir('home');
+  agree(p.root, { home });
   const u = spawnSync(process.execPath, [CLI, 'lanes'], { cwd: p.root, env: { ...ISOLATED, TURBO_LANE: '', CLAUDE_CONFIG_DIR: home }, encoding: 'utf8', windowsHide: true });
   assert.equal(u.status, 2);
   assert.match(u.stderr, /usage: turbo-run lanes setup \[--no-trust-write\] \| lanes trust \[--no-trust-write\] \| lanes remove \[<k>\]/);

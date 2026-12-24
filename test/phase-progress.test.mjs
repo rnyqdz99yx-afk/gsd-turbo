@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { agree } from './helpers/agree.mjs';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { STEPS, readProgress, nextStep, completeStep, resetProgress, activePhase, countAttempt, clearAttempts } from '../lib/phase-progress.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
@@ -102,7 +103,7 @@ test('attempt counters: increment, persist across sessions and steps, reset, unk
 });
 
 test('bin/turbo-run.mjs routes phase-step to the stage-2 CLI', () => {
-  const root = project();
+  const root = agree(project());
   const out = execFileSync(process.execPath, [path.resolve('bin/turbo-run.mjs'), 'phase-step', '3', '--project', root], { encoding: 'utf8' });
   assert.match(out, /phase 3: next freshness/);
 });

@@ -72,6 +72,7 @@ Stop here: your session was open before the install and has none of turbo's skil
 | No turbo skills, no pane, no start page | Open a new session. Still none: doctor's `turbo-view-mod` line; update Claude Code, then run `install.mjs` again |
 | `FAIL gsd-core`, `FAIL gsd-version` | GSD is missing: the `npx` line above. Too old: `/gsd-update`. Too new: `turbo-run update` |
 | `FAIL bash` | Only WSL's bash was found: install Git for Windows |
+| `nobody has agreed on this computer yet` | The project came from somewhere else. The `turbo-config` skill asks the user once; the yes is theirs, never yours |
 | A folder is not trusted | The user opens Claude Code there once and confirms |
 | `supervisor: not running` or `state damaged` after a crash | Start again with `turbo-autonomous`: the phases go on where they stood |
 | Waits for the usage limit | Nothing: it goes on by itself. Renewed sooner: `turbo-run limit-reset` |

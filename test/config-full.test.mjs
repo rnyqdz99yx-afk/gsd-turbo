@@ -4,10 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runConfigCommand } from '../lib/cli-config.mjs';
 import { leavePlan, leaveUndo, leaveWords, writeLeave } from '../lib/claude-settings.mjs';
-import { DEFAULTS, agreeHere, deepMerge, initConfig, leadSetting } from '../lib/config.mjs';
+import { DEFAULTS, deepMerge, initConfig, leadSetting } from '../lib/config.mjs';
 import { journalPlace, journalText, leads, leadsAt } from '../lib/lead.mjs';
 import { createGit } from '../lib/push.mjs';
 import { setupSlots, slotsDir } from '../lib/slots.mjs';
+import { agree } from './helpers/agree.mjs';
 import { ISOLATED, fakeSlot, gitIn, mainProject, slotFixture } from './helpers/slots.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
@@ -21,7 +22,7 @@ function project({ ignore = ['node_modules'], config = {}, settings = null } = {
   gitIn(p.root, 'commit', '-qam', 'config');
   const file = path.join(p.root, ...REL.split('/'));
   if (settings !== null) p.write(REL, settings);
-  if (config.lead) agreeHere(p.root, { deploy: config.way_deploy === true });
+  agree(p.root, { lead: config.lead === true, deploy: config.way_deploy === true });
   const git = createGit(p.root, { env: { ...ISOLATED, LC_ALL: 'C' } });
   const run = (args, deps = {}) => {
     const out = [];
@@ -154,7 +155,7 @@ test('lead: a boolean, off by default; a slot asks its main checkout; the journa
   assert.deepEqual([leads({ lead: true }), leads({ lead: 'yes' }), leads(null)], [true, false, false]);
   const { control, slot } = fakeSlot();
   initConfig(control, { lead: true });
-  agreeHere(control);
+  agree(control, { lead: true });
   fs.mkdirSync(path.join(slot, '.planning', 'turbo'), { recursive: true });
   fs.writeFileSync(path.join(slot, '.planning', 'turbo', 'config.json'), '{}');
   assert.deepEqual([leadsAt(control), leadsAt(slot), leadsAt(tmpDir('none'))], [true, true, false]);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { agree } from './helpers/agree.mjs';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { DEFAULTS, deepMerge, initConfig } from '../lib/config.mjs';
 import { projectChecks, remoteRepo, runConfigCommand } from '../lib/cli-config.mjs';
@@ -21,6 +22,7 @@ function project(content) {
   if (typeof content === 'string') fs.writeFileSync(file, content);
   else if (content) fs.writeFileSync(file, JSON.stringify(content));
   const home = tmpDir('config-home');
+  if (content !== null) for (const h of [home, undefined]) agree(root, { home: h }); // set up here; the commands' home, and this process's
   const env = { ...process.env, [PATH_KEY]: tmpDir('no-path'), CLAUDE_CONFIG_DIR: home, TURBO_LANE: '', TURBO_BUILD_LANE: '', TURBO_TELEGRAM_TOKEN: '', TURBO_TELEGRAM_CHAT: '' };
   const run = (args, extra = {}) => {
     const r = spawnSync(process.execPath, [CLI, 'config', ...args], { cwd: root, env: { ...env, ...extra }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
@@ -456,6 +458,7 @@ test('a real repository through turbo\'s own git: a branch the remote lacks, the
   execFileSync('git', ['init', '-q', '--bare', bare], { stdio: 'pipe' });
   git('remote', 'add', 'origin', bare);
   initConfig(root);
+  agree(root);
   const dry = (deps) => inProcess(root, ['apply', 'orchestrator', '--dry-run'], deps).out;
   assert.match(dry(), /missing +branch on the remote: main is not on origin yet/);
   git('push', '-q', 'origin', 'main');
@@ -497,6 +500,7 @@ test('the preview asks no askpass program and opens no password window: a remote
   const port = await new Promise((resolve) => server.stdout.once('data', (d) => resolve(String(d).trim())));
   const root = tmpGitRepo();
   initConfig(root);
+  agree(root);
   const git = (...a) => execFileSync('git', a, { cwd: root, stdio: 'pipe' });
   git('remote', 'add', 'origin', `http://127.0.0.1:${port}/acme/app.git`);
   const dir = tmpDir('askpass');

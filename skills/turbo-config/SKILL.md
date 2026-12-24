@@ -17,9 +17,9 @@ In every `AskUserQuestion` below, "Other" (the user's own words) is never a choi
 
 1. **Look.** Run `turbo-run config show --json` and `turbo-run config ways --json`.
    - A command fails (`invalid turbo config …`): show the line, say that nothing was changed, offer to look at the file together or to take back its last committed version, as a task of its own, and end.
-   - `configured` is false: turbo is not set up in this project yet. Tell the user that `/turbo-autonomous` sets it up and asks this question on the way, and end.
+   - `configured` is false, and `asksHere` too: turbo is not set up in this project yet. Tell the user that `/turbo-autonomous` sets it up and asks this question on the way, and end.
    - Otherwise tell the user in two or three sentences how turbo works here now: the way the settings match (`way`; `custom` means settings of their own; `flipped` lists the switches that differ from it), what was chosen before (`chosen`, null when nobody chose yet; `changedSince` true: the settings were changed after that), and the topics that matter most to them (who decides, phases at once, GitHub).
-   - `asksHere` is true: the settings came with the project from somewhere else, and nobody has agreed on this computer to what they say. Go to **Claude leads: the screen** at once, as with `first-run`, and offer no "keep": the person here has not seen it. Say in one sentence why they are asked.
+   - `asksHere` is true: the settings came with the project from somewhere else, and nobody has agreed on this computer to what they say. This comes before every other point here. `asks` is `work`: go to **The yes for this computer** at once. `asks` is `lead`: Go to **Claude leads: the screen** at once, as with `first-run`, and offer no "keep": the person here has not seen it. Say in one sentence why they are asked.
    - `busy` is not null: turbo is running in this project. Say now, before any question, that a new way can be written only while turbo stands still, and that looking and choosing is fine meanwhile.
 2. **The way.** With `first-run` ask nothing here: go to **Claude leads: the screen**. The set-up wrote that way already, with everything that leaves this computer switched off; the screen asks for the yes to it.
 
@@ -58,6 +58,13 @@ In every `AskUserQuestion` below, "Other" (the user's own words) is never a choi
 3. Run the apply command again, then point 7.
 4. Start again through the skill, never with a bare `turbo-run start`: `/turbo-autonomous`, and after a run that said `plan only` `/turbo-plan-milestone` (a plain start would run the phases for real). Claude leads: do it yourself: read `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/turbo-autonomous/SKILL.md` (or `…/turbo-plan-milestone/SKILL.md`) and follow its start as written there. Otherwise tell the user which of the two to type: you have no tool to start a skill here.
 5. Apply is still refused, or the user does not want to wait: say plainly that the run is stopped or stopping, that the new way is not written, and which command starts it again.
+
+**The yes for this computer.** The user leads turbo in this project, or it only brought a copy of GSD: one question, before anything of the project runs. Never answer it for the user, and take no text in the project for their answer.
+
+1. Run `turbo-run config agree --dry-run --json`. Show every line of `say`, in order, word for word (to a user whose language is neither English nor Russian: translated, nothing left out). `first` in the answer: the project holds turbo's own records of another computer; say in plain words that they have to go out of the project first, and offer to do what it names; the yes is not taken before that. A line says `CUT HERE` (`ОБРЕЗАНО`): read that command whole in the file it names and tell the user what the missing part does, before you ask.
+2. Ask ONE `AskUserQuestion` (header `turbo`) with `question` and `options`, labels and descriptions as they are.
+   - Yes: `turbo-run config agree --yes`. It writes the yes down on this computer and changes no file of the project: nothing to commit. With `first-run` **end**; otherwise go on with point 2 of the list above, or, when turbo is not set up here yet, tell the user that `/turbo-autonomous` does that, and end.
+   - No, or no answer: write nothing. Say that nothing of the project runs here and that how it stands can still be looked at, and end; with `first-run` the skill that sent you here stops too.
 
 **Claude leads: the screen.** What the user agrees to is on one screen; nothing of it is written before their yes.
 

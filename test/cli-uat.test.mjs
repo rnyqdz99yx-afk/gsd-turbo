@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { agree } from './helpers/agree.mjs';
 import { tmpGitRepo } from './helpers/tmp.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { parseUat } from '../lib/uat.mjs';
@@ -19,6 +20,7 @@ function project(uat = UAT) {
   fs.writeFileSync(path.join(dir, '03-UAT.md'), uat);
   fs.mkdirSync(path.join(root, '.planning', 'turbo'), { recursive: true });
   fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), JSON.stringify({ lang: 'en', autonomy: 'standard', uat: { base_url: 'http://localhost:3000', forbidden_hosts: ['api.example.com'] } }));
+  agree(root);
   const notes = [];
   const lines = [];
   const run = (...a) => runPhaseCommand('uat', a, { root, out: (l) => lines.push(l), err: (l) => lines.push(l), deps: { notify: async (key, vars) => { notes.push({ key, vars }); } } });

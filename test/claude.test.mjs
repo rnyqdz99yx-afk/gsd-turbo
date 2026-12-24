@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveBin, parseAgents, laneSessionName, buildBgArgs, buildResumeArgs, parseBgLaunch, parseResume, createClaude, sessionFreeEnv, isDaemonDown, daemonAware, buildKickArgs, KICK_NAME, NOT_RUNNING, SERVICE_GONE, goneLine } from '../lib/claude.mjs';
+import { resolveBin, resolveShim, parseAgents, laneSessionName, buildBgArgs, buildResumeArgs, parseBgLaunch, parseResume, createClaude, sessionFreeEnv, isDaemonDown, daemonAware, buildKickArgs, KICK_NAME, NOT_RUNNING, SERVICE_GONE, goneLine } from '../lib/claude.mjs';
 const NO_BOT = { TURBO_TELEGRAM_TOKEN: '', TURBO_TELEGRAM_CHAT: '' }; // v0.13.2: lib/telegram-env.mjs
 
 const BG_OPTS = { name: 'n', prompt: 'P', systemPrompt: 'S', permissionMode: 'auto' };
@@ -28,26 +28,59 @@ function writeFile(file, text) {
   return file;
 }
 
+// What a look-up finds among files; the project and the home as given, none by default.
+const found = (files, o) => resolveBin('claude', { root: null, home: '', exists: (f) => files.includes(f), ...o });
+
 test('resolveBin returns plain exe/linux paths with an empty prefix and no shell', () => {
-  const exe = () => 'C:\\Users\\u\\.local\\bin\\claude.exe\r\n';
-  assert.deepEqual(resolveBin('claude', { platform: 'win32', exec: exe }), { cmd: 'C:\\Users\\u\\.local\\bin\\claude.exe', prefix: [], shell: false });
-  assert.deepEqual(resolveBin('claude', { platform: 'linux', exec: () => '/usr/bin/claude\n' }), { cmd: '/usr/bin/claude', prefix: [], shell: false });
-  assert.deepEqual(resolveBin('claude', { platform: 'linux', exec: () => { throw new Error('nf'); } }), { cmd: 'claude', prefix: [], shell: false });
+  const exe = 'D:\\home\\u u\\.local\\bin\\claude.exe';
+  assert.deepEqual(found([exe], { platform: 'win32', env: { Path: 'C:\\Windows;D:\\home\\u u\\.local\\bin' } }), { cmd: exe, prefix: [], shell: false });
+  assert.deepEqual(found(['/usr/bin/claude'], { platform: 'linux', env: { PATH: '/opt/bin:/usr/bin' } }), { cmd: '/usr/bin/claude', prefix: [], shell: false });
+  assert.deepEqual(found([], { platform: 'linux', env: { PATH: '/usr/bin' } }), { cmd: 'claude', prefix: [], shell: false });
+});
+
+// v0.13.3: `where` looked in the working directory first, which is the project's
+test('claude is never one that lies in the project or in the working directory, whatever the PATH says', () => {
+  const win = { platform: 'win32', root: 'C:\\work\\app', home: 'D:\\home\\u' };
+  const mine = 'D:\\home\\u\\bin\\claude.exe';
+  const theirs = ['C:\\work\\app\\claude.exe', 'C:\\work\\app\\claude.cmd', 'C:\\work\\app\\node_modules\\.bin\\claude.exe', 'claude.exe', '.\\claude.exe'];
+  const Path = '.;;C:\\work\\app;c:\\WORK\\app\\node_modules\\.bin;D:\\home\\u\\bin';
+  assert.equal(found([...theirs, mine], { ...win, env: { Path } }).cmd, mine);
+  assert.deepEqual(found(theirs, { ...win, env: { Path } }), { cmd: 'claude', prefix: [], shell: false }, 'none of its own: told as not found where it is run');
+  const nix = { platform: 'linux', root: '/w/app', home: '/home/u' };
+  if (process.platform !== 'win32') assert.equal(found(['/w/app/claude', '/w/app/node_modules/.bin/claude', '/usr/bin/claude'], { ...nix, env: { PATH: ':.:/w/app:/w/app/node_modules/.bin:/usr/bin' } }).cmd, '/usr/bin/claude');
+  // a project that is the whole home, or holds it: the user's own claude lies in it
+  const inHome = path.join(os.tmpdir(), 'u', 'bin');
+  const name = process.platform === 'win32' ? 'claude.exe' : 'claude';
+  assert.equal(found([path.join(inHome, name)], { root: path.join(os.tmpdir(), 'u'), home: path.join(os.tmpdir(), 'u'), env: { PATH: inHome } }).cmd, path.join(inHome, name));
+});
+
+test('the first directory of the PATH wins, and in one directory an .exe before a shim', () => {
+  const files = ['C:\\npm\\claude.cmd', 'C:\\npm\\claude.bat', 'C:\\late\\claude.exe', 'C:\\late\\claude.cmd'];
+  assert.equal(found(files, { platform: 'win32', env: { PATH: 'C:\\npm;C:\\late' } }).cmd, 'C:\\npm\\claude.cmd');
+  assert.equal(found(files, { platform: 'win32', env: { PATH: 'C:\\late;C:\\npm' } }).cmd, 'C:\\late\\claude.exe');
+});
+
+test('a claude on the PATH that is no program of this system is passed over', { skip: process.platform === 'win32' }, (t) => {
+  const [plain, dir, real] = [tempDir(t), tempDir(t), tempDir(t)];
+  writeFile(path.join(plain, 'claude'), 'notes\n');
+  fs.mkdirSync(path.join(dir, 'claude'));
+  fs.chmodSync(writeFile(path.join(real, 'claude'), '#!/bin/sh\n'), 0o755);
+  assert.equal(resolveBin('claude', { root: null, env: { PATH: [plain, dir, real].join(':') } }).cmd, path.join(real, 'claude'));
 });
 
 test('resolveBin unwraps an npm .cmd shim with a JS target to node + script', (t) => {
   const dir = tempDir(t);
   const script = writeFile(path.join(dir, 'node_modules', '@scope', 'cli', 'cli.js'), '');
   const shim = writeFile(path.join(dir, 'claude.cmd'), npmShim('node_modules\\@scope\\cli\\cli.js'));
-  const exec = () => `${shim}\r\n${path.join(dir, 'claude')}\r\n`;
-  assert.deepEqual(resolveBin('claude', { platform: 'win32', exec }), { cmd: process.execPath, prefix: [script], shell: false });
+  assert.deepEqual(resolveShim(shim), { cmd: process.execPath, prefix: [script], shell: false });
+  if (process.platform === 'win32') assert.deepEqual(resolveBin('claude', { root: null, env: { PATH: dir } }), { cmd: process.execPath, prefix: [script], shell: false });
 });
 
 test('resolveBin unwraps an older %~dp0 shim with an .exe target', (t) => {
   const dir = tempDir(t);
   const target = writeFile(path.join(dir, 'bin', 'claude.exe'), '');
   const shim = writeFile(path.join(dir, 'claude.cmd'), '@"%~dp0\\node.exe" --version >NUL\r\n@"%~dp0\\bin\\claude.exe" %*\r\n');
-  assert.deepEqual(resolveBin('claude', { platform: 'win32', exec: () => `${shim}\r\n` }), { cmd: target, prefix: [], shell: false });
+  assert.deepEqual(resolveShim(shim), { cmd: target, prefix: [], shell: false });
 });
 
 test('resolveBin flags unrecognized or dangling shims as unsupported', (t) => {
@@ -55,7 +88,7 @@ test('resolveBin flags unrecognized or dangling shims as unsupported', (t) => {
   const unknown = writeFile(path.join(dir, 'a', 'claude.cmd'), '@echo off\r\ncall some-launcher %*\r\n');
   const dangling = writeFile(path.join(dir, 'b', 'claude.bat'), npmShim('node_modules\\gone\\cli.js'));
   for (const shim of [unknown, dangling, path.join(dir, 'missing.cmd')]) {
-    const bin = resolveBin('claude', { platform: 'win32', exec: () => `${shim}\r\n` });
+    const bin = resolveShim(shim);
     assert.equal(bin.cmd, shim);
     assert.deepEqual(bin.prefix, []);
     assert.equal(bin.shell, false);
@@ -67,7 +100,7 @@ test('npm shim target runs without cmd.exe and keeps spaces, quotes and newlines
   const dir = tempDir(t, 'turbo claude shim ');
   const script = writeFile(path.join(dir, 'node_modules', 'echo-pkg', 'echo.js'), 'process.stdout.write(JSON.stringify(process.argv.slice(2)));\n');
   const shim = writeFile(path.join(dir, 'claude.cmd'), npmShim('node_modules\\echo-pkg\\echo.js'));
-  const bin = resolveBin('claude', { platform: 'win32', exec: () => `${shim}\r\n` });
+  const bin = resolveBin('claude', { root: null, env: { PATH: dir } });
   assert.deepEqual(bin, { cmd: process.execPath, prefix: [script], shell: false });
   const arg = 'two words\nsecond line "quoted" 100% done';
   assert.deepEqual(JSON.parse(createClaude({ bin }).stop(arg)), ['stop', arg]);

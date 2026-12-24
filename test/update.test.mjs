@@ -56,7 +56,7 @@ test('newer compares versions by number', () => {
 
 test('latestRelease: the highest vX.Y.Z tag; other tags are no release', () => {
   const git = (a) => String(execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
-  assert.deepEqual(latestRelease(REPO, { git }), { tag: 'v0.10.0', version: '0.10.0' });
+  assert.deepEqual(latestRelease(REPO, { git }), { tag: 'v0.10.0', version: '0.10.0', sha: git(['-C', REPO, 'rev-parse', 'v0.10.0']).trim() });
   assert.equal(latestRelease(tmpGitRepo(), { git }), null);
 });
 
@@ -78,6 +78,59 @@ test('update installs the newest version with its own installer and leaves no te
   // the newest already: nothing to do
   assert.equal(await m.run(), 0);
   assert.deepEqual(m.lines, ['installed: 0.10.0 · latest: 0.10.0', 'turbo is up to date']);
+});
+
+// v0.13.3: a tag's name alone is not trusted
+test('a release that is no part of the main branch is not installed; one behind its tip is, whether the tag is annotated or not', async () => {
+  const repo = releaseRepo();
+  const git = (...a) => execFileSync('git', a, { cwd: repo, stdio: 'pipe' });
+  const release = (version) => {
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'gsd-turbo', version }));
+    git('commit', '-qam', `v${version}`);
+  };
+  const extra = { TURBO_UPDATE_REPO: repo };
+  release('0.11.0');
+  git('tag', '-a', 'v0.11.0', '-m', 'v0.11.0');
+  git('commit', '-q', '--allow-empty', '-m', 'later work');
+  const m = machine('0.9.0');
+  assert.equal(await m.run([], {}, extra), 0, m.lines.join('\n'));
+  assert.equal(m.version(), '0.11.0');
+
+  git('switch', '-qc', 'aside');
+  release('0.12.0');
+  git('tag', 'v0.12.0');
+  git('switch', '-q', 'main');
+  const before = leftovers();
+  assert.equal(await m.run([], {}, extra), 1);
+  assert.match(m.lines.at(-1), /^update failed: the release v0\.12\.0 is no part of the main branch of .*, as every release of turbo is, so it is not installed/);
+  assert.deepEqual([m.version(), leftovers()], ['0.11.0', before]);
+  // the same release once the main branch has it
+  git('merge', '-q', '--ff-only', 'aside');
+  assert.equal(await m.run([], {}, extra), 0, m.lines.join('\n'));
+  assert.equal(m.version(), '0.12.0');
+});
+
+test('a release that is not what this computer first saw under its name is not installed, however often it looks', async () => {
+  const repo = releaseRepo();
+  const git = (...a) => execFileSync('git', a, { cwd: repo, stdio: 'pipe' });
+  const extra = { TURBO_UPDATE_REPO: repo };
+  const m = machine('0.9.0');
+  assert.equal(await m.run(['--check'], {}, extra), 0);
+  const seen = readUpdateCheck(m.env);
+  assert.deepEqual([seen.tag, /^[0-9a-f]{40}$/.test(seen.sha), seen.seenAt], ['v0.10.0', true, seen.checkedAt]);
+  git('commit', '-q', '--allow-empty', '-m', 'another');
+  git('tag', '-f', 'v0.10.0');
+  for (const args of [['--check'], [], ['--dry-run']]) {
+    assert.equal(await m.run(args, {}, extra), 1, args.join(' '));
+    assert.match(m.lines.at(-1), /^refused: the release v0\.10\.0 is not what it was when this computer first saw it \(\d{4}-\d\d-\d\d\): a release never changes, so it is not installed/);
+  }
+  assert.deepEqual([m.version(), readUpdateCheck(m.env).sha], ['0.9.0', seen.sha]);
+  // a later release is a new one
+  fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'gsd-turbo', version: '0.10.1' }));
+  git('commit', '-qam', 'v0.10.1');
+  git('tag', 'v0.10.1');
+  assert.equal(await m.run([], {}, extra), 0, m.lines.join('\n'));
+  assert.equal(m.version(), '0.10.1');
 });
 
 test('update refuses while turbo runs, and --dry-run changes nothing', async () => {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { agree } from './helpers/agree.mjs';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { PHASES, ROADMAP } from './fixtures/roadmap-lanes.mjs';
 import { analysisFile } from '../lib/annotate.mjs';
@@ -68,6 +69,7 @@ test('annotate apply --relax: the forms it takes, and its refusal without a card
 test('bin routes annotate; without a GSD core brief says so', () => {
   const root = project();
   const env = { ...process.env, CLAUDE_CONFIG_DIR: tmpDir('claude-home'), GIT_CONFIG_NOSYSTEM: '1' };
+  agree(root, { home: env.CLAUDE_CONFIG_DIR });
   delete env.TURBO_CONTROL_ROOT;
   const run = (...a) => spawnSync(process.execPath, [path.resolve('bin/turbo-run.mjs'), ...a], { cwd: root, env, encoding: 'utf8' });
   let r = run('annotate');

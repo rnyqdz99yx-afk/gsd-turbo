@@ -201,7 +201,7 @@ test('a part of the red tests of a retest after the review fixes passes when run
   assert.ok(seen[0].details.includes('red now (1): test/b.test.js > b'), seen[0].details.join('\n'));
   assert.deepEqual(r.ctx.state.steps.review.red.tests, ['test/b.test.js > b'], 'what the fixer after Try again gets');
   assert.deepEqual(r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['retest', 'review', ['test/a.test.js > a']]]);
-  assert.match(r.lines.join('\n'), /: of the 2 red tests after the review fixes, 1 stays red when run again alone: test\/b\.test\.js > b; the owner is asked$/m);
+  assert.match(r.lines.join('\n'), /: of the 2 red tests after the review fixes, 1 stays red when run again alone: test\/b\.test\.js > b; the red stands$/m);
 });
 
 // review of 0.11.7 (seen twice in live runs): a card the review fixer asked was answered by the owner's assistant
@@ -356,14 +356,19 @@ const greenBase = { baseTests: async () => ({ green: true, code: 0, tests: [], w
 const breaks = (code) => ({ files: { 'src/a.js': 'module.exports = () => 2;\n', 'test/a.test.js': specOf(1) }, message: `fix(05): ${code} null check`, result: `${code} — not fixed: the check covers one path only` });
 const mends = { files: { 'test/a.test.js': specOf(2) }, message: 'fix(05): the test expects the new value', result: 'a — fixed def5678' };
 
-test('review: Try again after a red retest gives the fixer that red run, not the review findings again (#28)', async (t) => {
-  const r = await gatesRig(t, { deps: greenBase, script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [breaks('CR-01'), mends] } });
+// (v0.13.2: the first fixer on that red runs by itself, as after a merge; the card comes when it stays red)
+const gaveUp = { result: 'a — not fixed: the cause was not found' };
+test('review: a red retest gets one fixer on that red run by itself, then the card; Try again is that fixer again, not the review findings (#28)', async (t) => {
+  const r = await gatesRig(t, { deps: greenBase, script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [breaks('CR-01'), gaveUp, mends] } });
   const seen = answerCard(t, r.root, 'Try again');
   assert.equal(await runStep(r.ctx, 'review'), 'done', r.lines.join('\n'));
   assert.equal(seen.length, 1);
   assert.match(seen[0].question, /the tests stay red after one fix/);
-  const [first, second, ...more] = fixers(r);
+  const [first, second, third, ...more] = fixers(r);
   assert.equal(more.length, 0);
+  assert.match(third.stdin, /The retest after the review fixes is red in this test: test[\\/]a\.test\.js > a\./);
+  const own = r.lines.findIndex((l) => l.includes('one fixer works on that red before the owner is asked'));
+  assert.ok(own >= 0 && own < r.lines.findIndex((l) => l.includes('asked ask-1')), r.lines.join('\n'));
   assert.ok(first.stdin.includes('05-REVIEW.md is a GSD code review.'), first.stdin);
   assert.match(second.stdin, /tests-retest-\d+\.log is the output of tests that failed/);
   assert.equal(second.stdin.includes('is a GSD code review'), false, second.stdin);
@@ -374,11 +379,11 @@ test('review: Try again after a red retest gives the fixer that red run, not the
   assert.equal(r.ctx.state.steps.review.red, undefined);
 });
 
-test('security: Try again after a red retest gives the fixer that red run, not the audit again (#28)', async (t) => {
+test('security: the fixer after a red retest gets that red run, not the audit again, and no card when it mends it (#28, v0.13.2)', async (t) => {
   const OPEN = '## OPEN_THREATS\n\n**threats_open:** 1\n\n### Open (blocking)\n\n| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| T-5-01 | Spoofing | high | session check |\n';
   const r = await gatesRig(t, { deps: greenBase, script: { audits: [OPEN, '## SECURED\n\n**threats_open:** 0\n'], fixes: [breaks('T-5-01'), mends] } });
-  answerCard(t, r.root, 'Try again');
   assert.equal(await runStep(r.ctx, 'security'), 'done', r.lines.join('\n'));
+  assert.deepEqual(readQuestions(r.root, '5'), []);
   const [first, second] = fixers(r);
   assert.match(first.stdin, /05-SECURITY\.md is a GSD security audit\. Fix exactly these: T-5-01;/);
   assert.match(second.stdin, /tests-retest-\d+\.log is the output of tests that failed/);
@@ -395,7 +400,7 @@ test('review: a resume while the red card is open waits for it; its answer is fo
     x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
     x.commit('docs: summary');
   };
-  const r = await gatesRig(t, { setup: built, deps: { ...greenBase, checkpoint: (n) => { if (n === 'owner:ask-1') throw new Error('crash'); } }, script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [breaks('CR-01'), mends] } });
+  const r = await gatesRig(t, { setup: built, deps: { ...greenBase, checkpoint: (n) => { if (n === 'owner:ask-1') throw new Error('crash'); } }, script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [breaks('CR-01'), gaveUp, mends] } });
   await assert.rejects(runStep(r.ctx, 'review'), /crash/);
   r.ctx.release();
   assert.deepEqual([r.ctx.state.steps.review.halt, r.ctx.state.steps.review.question], ['red', 'ask-1']);
@@ -413,7 +418,7 @@ test('review: a resume while the red card is open waits for it; its answer is fo
   const retested = after.findIndex((l) => /tests red after the review fixes/.test(l));
   assert.ok(answered >= 0 && retested > answered, `no retest before the answer was taken:\n${after.join('\n')}`);
   // the answer went to the red it was given for: the fixer after it got that red alone
-  const second = fixers(r)[1];
+  const second = fixers(r)[2];
   assert.match(second.stdin, /The retest after the review fixes is red in this test: test[\\/]a\.test\.js > a\./);
   // the red found after it asked a card of its own
   assert.equal(seen[0].id, 'ask-2');

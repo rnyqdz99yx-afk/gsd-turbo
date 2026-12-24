@@ -241,7 +241,8 @@ test('a phase base the preflight stops twice keeps no list and is taken again at
   const ctx = await openBuild(r.root, '5', { deps: r.deps });
   t.after(() => end(ctx));
   ctx.state.base = r.git('rev-parse', 'HEAD');
-  setStep(ctx.state, 'review', { phase: 'retest', since: r.git('rev-parse', 'HEAD'), findings: [], fixerResult: '' });
+  // (v0.13.2: the fixer that works on a red by itself first has had its turn: one retest per step)
+  setStep(ctx.state, 'review', { phase: 'retest', since: r.git('rev-parse', 'HEAD'), findings: [], fixerResult: '', redTried: true });
   ctx.save();
   answerNext(t, r.root, [2, 2]);
   assert.equal(await runStep(ctx, 'review'), 'stopped');

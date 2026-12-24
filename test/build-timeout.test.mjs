@@ -88,6 +88,8 @@ test('the card of a test run the time limit ended twice: plain words in both lan
     assert.ok(h.details.includes('time limit: 30 min'), h.details.join('\n'));
     assert.ok(h.details.includes('the test running when the run was ended: tests/test_slow.py::test_waits'), h.details.join('\n'));
     assert.doesNotThrow(() => laneQuestion({ ...h, phase: '5', id: 'ask-1', lang }));
+    const left = haltQuestion('red', { phase: '5', lang, facts: { ...facts, timedOut: { min: 30, left: '4711 node' } } });
+    assert.ok(left.details.includes('processes of that run turbo could not end (end them before Try again): 4711 node'), left.details.join('\n'));
     // (#63) a run of the whole suite says so, and names the setting that is its limit; ended twice in a row, Try again is no
     // longer the recommended answer
     const all = haltQuestion('red', { phase: '5', lang, facts: { ...facts, timedOut: { min: 120, full: true } } });
@@ -573,7 +575,8 @@ test('#39 the test runs of a build get the guards the config names, each with it
   assert.equal(runs.length, 2, JSON.stringify(runs));
   for (const [i, name] of [[0, /^tests-[0-9a-f]{7}\.log$/], [1, /^tests-full-\d+\.log$/]]) {
     // (#63) a merge's run knows the longer limit too, and the line of its log that gives it that
-    const [ms, silence, log, memory, ...rest] = runs[i];
+    const [ms, whole, silence, log, memory, ...rest] = runs[i];
+    assert.equal(whole, '--whole-tree', 'its processes are kept together (#64)');
     const command = rest.indexOf(process.execPath);
     assert.deepEqual([ms, silence, memory, rest.slice(0, command).map((x) => x.split('=')[0])], i ? ['7200000', '--silence-ms=600000', '--memory-pct=80', []] : ['1800000', '--silence-ms=600000', '--memory-pct=80', ['--log', '--full-ms', '--full-line']]);
     if (!i) assert.deepEqual(rest.slice(0, 3), [log, '--full-ms=7200000', `--full-line=${queue.RAN_FULL.source}`]);

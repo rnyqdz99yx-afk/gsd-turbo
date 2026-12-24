@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { A, P, annotated, freshLanes, lanesHarness } from './helpers/lanes.mjs';
-import { tick } from '../lib/supervisor.mjs';
+import { resumableLanes, tick } from '../lib/supervisor.mjs';
+import { mergeState } from '../lib/merge.mjs';
+import { STEPS, nextStep, readProgress } from '../lib/phase-progress.mjs';
 import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { laneSessionName } from '../lib/claude.mjs';
 import { requestResume, writeAttend } from '../lib/attend.mjs';
@@ -626,4 +630,51 @@ test('a held merge whose redo finds the lane\'s head no longer in main relaunche
   h.advance(1);
   s = await tick(s, h.ctx);
   assert.deepEqual(h.merges, ['1 again', '1']);
+});
+
+// A live run's reader, 2026-12-24: run/p<N>-merge.json of a merged phase says released for ever. A new milestone that
+// counts its phases from 1 again (or a phase opened again in ROADMAP.md) met it: the lane just opened read as merged, «done»
+// went to the owner without a session, its slot kept the job, and the next check took the next slot.
+for (const left of ['released', 'held after the merge, closed by hand']) {
+  test(`a phase whose number was merged once before starts anew (${left}): what is left of the old one is set aside, one slot is used`, async () => {
+    const h = lanesHarness({ phases: [P('1')], merge: () => ({ outcome: 'wait', reason: 'w' }) });
+    h.ctx.deps.mergeState = mergeState;
+    const run = (name) => path.join(h.root, '.planning', 'turbo', 'run', name);
+    fs.mkdirSync(run('build-p1'), { recursive: true });
+    fs.writeFileSync(run('build-p1/tests.log'), 'old');
+    const old = left === 'released' ? { state: 'released' } : { state: 'needs-owner', afterMerge: true, reason: HELD };
+    fs.writeFileSync(run('p1-merge.json'), JSON.stringify({ v: 1, phase: '1', completed: true, readyAt: '2025-12-01T00:00:00.000Z', at: '2025-12-01T01:00:00.000Z', ...old }));
+    fs.writeFileSync(run('build-p1.json'), '{}');
+    fs.writeFileSync(run('phase-p1.json'), JSON.stringify({ phase: '1', done: STEPS }));
+    let s = await tick(freshLanes(), h.ctx);
+    for (let i = 0; i < 4; i++) {
+      h.advance(1);
+      s = await tick(s, h.ctx);
+    }
+    assert.deepEqual([h.launched.length, h.notes.map((x) => x.key), h.prepared.length], [1, [], 1], h.logs.join('\n'));
+    assert.deepEqual([s.lanes['1'].sessionId, h.slots.map((x) => x.job?.state ?? null)], ['s1', ['active', null, null]]);
+    assert.equal(nextStep(readProgress(h.root, '1')), 'freshness', 'the old steps are not this phase\'s');
+    assert.deepEqual(['p1-merge.json', 'build-p1.json', 'phase-p1.json', 'build-p1'].filter((n) => fs.existsSync(run(n))), []);
+    const [aside] = fs.readdirSync(run('old'));
+    assert.deepEqual(fs.readdirSync(run(`old/${aside}`)).sort(), ['build-p1', 'build-p1.json', 'p1-merge.json', 'phase-p1.json'], 'nothing is deleted');
+  });
+}
+
+test('a slot an earlier run took for a phase whose number was merged before (no lane names it): the start resumes the phase there, not its old end', async () => {
+  const h = lanesHarness({ phases: [P('1')], merge: () => ({ outcome: 'wait', reason: 'w' }) });
+  h.ctx.deps.mergeState = mergeState;
+  const file = path.join(h.root, '.planning', 'turbo', 'run', 'p1-merge.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const put = (at) => fs.writeFileSync(file, JSON.stringify({ v: 1, phase: '1', state: 'released', at }));
+  h.slots[0].job = { kind: 'phase', phase: '1', branch: 'turbo/p1', state: 'active', startedAt: h.at() };
+  put('2025-12-01T01:00:00.000Z');
+  const lanes = resumableLanes(freshLanes(), null, h.ctx);
+  const s = await tick({ ...freshLanes(), lanes }, h.ctx);
+  assert.deepEqual([h.launched.length, h.notes, s.lanes['1']?.sessionId], [1, [], 's1'], h.logs.join('\n'));
+  // merged from this very slot while no supervisor ran: its end is its own
+  const m = lanesHarness({ phases: [P('1', [], true)], merge: () => ({ outcome: 'wait', reason: 'w' }) });
+  m.ctx.deps.mergeState = () => ({ state: 'released', at: new Date(Date.parse(m.at()) + 60000).toISOString() });
+  m.slots[0].job = { kind: 'phase', phase: '1', branch: 'turbo/p1', state: 'active', startedAt: m.at() };
+  await tick({ ...freshLanes(), lanes: resumableLanes(freshLanes(), null, m.ctx) }, m.ctx);
+  assert.deepEqual([m.launched.length, m.notes[0]?.key], [0, 'phaseDone']);
 });

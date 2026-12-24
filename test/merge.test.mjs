@@ -803,3 +803,22 @@ test('GSD\'s state.json in git, rewritten in main by a GSD step nobody committed
   assert.equal(r.outcome, 'merged', r.reason);
   assert.equal(p.inMain('status', '--porcelain', '--untracked-files=no'), '');
 });
+
+test('what somebody stages in main while the merge completes the phase stays theirs: not in the complete commit, still staged', async () => {
+  const p = laneProject();
+  finishPhase(p);
+  reportReady(p);
+  const base = fakeGsd();
+  const gsd = (args, o) => {
+    const out = base(args, o);
+    if (args[1] === 'phase.complete') {
+      p.writeMain('src/theirs.js', 'export const theirs = 1;\n');
+      p.inMain('add', 'src/theirs.js');
+    }
+    return out;
+  };
+  const r = await mergeReady(mergeCtx(p, { gsd }).ctx, laneOf(p));
+  assert.equal(r.outcome, 'merged', r.reason);
+  assert.deepEqual(p.inMain('show', '--name-only', '--format=', 'HEAD').split('\n').filter(Boolean).sort(), ['.planning/ROADMAP.md', '.planning/STATE.md']);
+  assert.equal(p.inMain('diff', '--cached', '--name-only'), 'src/theirs.js');
+});

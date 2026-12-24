@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpGitRepo } from './helpers/tmp.mjs';
-import { ADOPT_REL, currentPhase, formatOverview, phaseList, phaseStates, scanProject, supervisorState } from '../lib/adopt.mjs';
+import { ADOPT_REL, currentPhase, formatOverview, nothingToAdopt, phaseList, phaseStates, scanProject, supervisorState } from '../lib/adopt.mjs';
 
 // The journal's milestone (spec §4.2): 24 and 31 checked off with a stale or missing verification, 32 built but not
 // checked off, 33 half built, 34 planned (chunked, one plan of two written), 35 discussed, 36 empty, 37 done.
@@ -125,6 +125,13 @@ test('a project below the top of its repository: turbo\'s run files and the re-c
   assert.deepEqual([r.refused, r.dirty], [[], ['.planning/phases/32-x/32-VERIFICATION.md']]);
   write(top, 'other/notes.txt', 'mine\n');
   assert.match(scanProject(root, { deps: deps(root) }).refused.join('\n'), /^uncommitted changes: other\/notes\.txt:/);
+});
+
+test('a ROADMAP GSD reads no phase from is said so, never «every phase is done»', () => {
+  const root = project();
+  const r = scanProject(root, { deps: deps(root, { manager: { phases: [] } }) });
+  assert.deepEqual(r.refused, ['GSD lists no phase in .planning/ROADMAP.md: the milestone has none yet, or their headings are not in the form GSD reads (### Phase 1: Name)']);
+  assert.equal(nothingToAdopt({ phases: [] }), false);
 });
 
 test('a dirty tree is accepted only inside an adopt that stopped before its commit, or turbo run files', () => {

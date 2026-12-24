@@ -85,7 +85,7 @@ test('a phase session at a permission prompt is named at once with the command t
   await h.tick(1);
   for (let i = 0; i < 6; i++) l = await h.tick(5);
   assert.equal(h.resumed.length, 1, 'never a second time for one command');
-  assert.deepEqual(told(h).map((v) => [v.phase, v.command, v.id, v.next]), [['1', ASKED, h.id, 'again']], 'told once');
+  assert.deepEqual(told(h), [{ phase: '1', id: h.id, kind: 'delete', next: 'again' }], 'told once');
   assert.equal(l.prompt.told, 'stands');
   assert.deepEqual(h.notes.map((n) => n.key), ['lanePermission'], 'no other notice hides the cause');
   // somebody answered it: nothing of it is left but the command; another command is woken for
@@ -113,7 +113,7 @@ test('a prep session is woken the same way and resumes its job; when the transcr
   await h.tick(1);
   await h.tick(30);
   assert.equal(h.resumed.length, 1);
-  assert.deepEqual(told(h).map((v) => [v.phase, v.command]), [['2 (prep)', '']]);
+  assert.deepEqual(told(h).map((v) => [v.phase, v.kind]), [['2 (prep)', '']]);
 });
 
 test('while other work of the lane goes on nothing is stopped: the prompt is told once, and the wake waits until the rest is silent', async () => {
@@ -157,7 +157,7 @@ test('with a lane_permission_mode that asks on purpose the prompt is the owner\'
   h.advance(1);
   h.asks('npm publish');
   const l = await h.tick();
-  assert.deepEqual(told(h).map((v) => [v.command, v.next]), [['npm publish', '']]);
+  assert.deepEqual(told(h).map((v) => [v.kind, v.next]), [['npm', '']]);
   assert.equal(l.prompt.told, 'stands');
   await h.tick(30);
   assert.deepEqual([h.resumed.length, h.notes.length], [0, 1]);
@@ -275,15 +275,48 @@ test('turbo-run wait: a prompt somebody was told of is an event of its own, neve
   assert.match(facts()[0].lines.join('\n'), /without the command/);
 });
 
-test('the notification, in both languages: the command, what turbo does, and where to answer; no command to type where Claude leads', () => {
-  const vars = { phase: '5', id: 's1abcdef', minutes: 3, command: ASKED };
-  for (const lang of ['en', 'ru']) {
+
+// 0.13.1: the notice carried the first 80 characters of the command, and it goes to the desktop and to Telegram. The mask of
+// secrets does not know every way a command carries a password, and no list of such ways is ever complete.
+test('the notice names the kind of command alone, whatever the command carries; turbo-run status and the pane keep the command', async () => {
+  const PW = 'hunter2x';
+  const sent = async (command) => {
+    const h = await lane();
+    h.ctx.mode = 'safe';
+    h.advance(1);
+    h.asks(command);
+    await h.tick();
+    const l = await h.tick(3);
+    assert.equal(l.prompt.what, command, 'the record status and the pane read');
+    assert.equal(h.notes.length, 1);
+    const { key, vars } = h.notes[0];
+    const texts = ['en', 'ru'].flatMap((lang) => [false, true].map((lead) => msg(lang, key, vars, { lead }))).map((m) => `${m.title}\n${m.body}`);
+    assert.ok(![JSON.stringify(vars), ...texts].some((t) => t.includes(PW)), `${command}\n${texts.join('\n')}`);
+    return texts[0];
+  };
+  for (const [command, name] of [
+    [`PGPASSWORD=${PW} psql app`, 'psql'],
+    [`PGPASSWORD='my ${PW} word' /usr/bin/psql app`, 'psql'],
+    [`mysql -p${PW} app`, 'mysql'],
+    [`curl -u me:${PW} example.test`, 'curl'],
+    [`git clone https://me:${PW}@example.test/x`, 'git'],
+    [`rm -rf "$OUT"/* && deploy --password ${PW}`, 'a delete'],
+  ]) assert.ok((await sent(command)).includes(`(${name})`), command);
+  // where it does not read as a program after plain assignments, nothing of it is said
+  for (const command of [`X="$(echo ${PW} x)" psql`, `X=$(echo ${PW} x) psql`, `PGPASSWORD="a ${PW}`, `KEY=${PW}`, `$(echo ${PW})`, `"${PW}" x`]) {
+    assert.ok((await sent(command)).includes('background session, and nobody'), command);
+  }
+});
+
+test('the notification, in both languages: the kind of command, what turbo does, where the command stands and where to answer; no command to type where Claude leads', () => {
+  const vars = { phase: '5', id: 's1abcdef', kind: 'delete' };
+  for (const [lang, kind] of [['en', '(a delete)'], ['ru', '(удаление файлов)']]) {
     const bodies = ['later', 'again', ''].map((next) => msg(lang, 'lanePermission', { ...vars, next }).body);
     assert.equal(new Set(bodies).size, 3);
-    for (const b of bodies) assert.ok(b.includes(ASKED) && b.includes('claude attach s1abcdef'), b);
-    const unknown = msg(lang, 'lanePermission', { ...vars, command: '', next: '' }).body;
-    assert.ok(!/: \.|undefined|\{/.test(unknown), unknown);
+    for (const b of bodies) assert.ok(b.includes(kind) && b.includes('turbo-run status') && b.includes('claude attach s1abcdef'), b);
+    const unknown = msg(lang, 'lanePermission', { ...vars, kind: '', next: '' }).body;
+    assert.ok(!/\(|undefined|\{/.test(unknown), unknown);
     const lead = msg(lang, 'lanePermission', { ...vars, next: 'again' }, { lead: true }).body;
-    assert.ok(lead.includes(ASKED) && !lead.includes('claude attach'), lead);
+    assert.ok(lead.includes(kind) && !/claude attach|turbo-run/.test(lead), lead);
   }
 });

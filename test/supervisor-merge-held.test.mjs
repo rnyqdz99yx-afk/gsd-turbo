@@ -244,6 +244,24 @@ test('a resume of a merge a stop cut short before it reached main redoes it from
   assert.equal(launches(b), 0);
 });
 
+// v0.13.2: the phase that had this number in an earlier milestone: its merge failed before it reached main, the user merged
+// and closed it by hand, and its merge record stayed. The new lane's first resume read it as its own.
+test('a resume never redoes the failed merge of an earlier phase of the same number: its lane is relaunched, nothing reads as merged', async () => {
+  const p = laneProject();
+  const { h, b, s } = supervised(p, mergeCtx(p));
+  const old = p.inMain('rev-parse', 'HEAD');
+  const rec = { v: 1, phase: '3', state: 'needs-owner', readyAt: '2025-12-01T00:00:00.000Z', laneHead: old, base: old, slot: 1, branch: 'turbo/p3', mergeSha: null, rounds: 0, afterMerge: false, outcome: 'needs-owner', reason: 'merging phase 3 into main failed: changed files are in the way: a.js; nothing was merged' };
+  writeJsonAtomic(merge.mergeFile(p.root, '3'), rec);
+  requestResume(p.root, '3');
+  h.advance(1);
+  const st = await tick(s, h.ctx);
+  assert.equal(launches(b), 1, h.logs.join('\n'));
+  assert.equal(st.lanes['3'].forceRelaunch ?? false, false);
+  assert.deepEqual(mergeState(p.root, '3'), rec, 'the old record is left as it was');
+  assert.equal(readLaneStatus(p.root, '3').status, 'running');
+  assert.deepEqual(h.notes, []);
+});
+
 // The lane merged with push on (this project has no remote): the push record is written as the push work leaves it.
 async function mergedLane(p, h, s) {
   finishPhase(p);

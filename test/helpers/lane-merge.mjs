@@ -29,7 +29,8 @@ export function laneProject({ files = {}, config = {}, job = { kind: 'phase', ph
   });
   const fx = slotFixture(main.root, { max: 1 });
   setupSlots(main.root, fx.config, fx.deps);
-  const slot = prepareSlot(main.root, 1, job, fx.deps).path;
+  // before every ready record of reportReady: a record older than the slot's job is another job's (lib/merge.mjs)
+  const slot = prepareSlot(main.root, 1, job, { ...fx.deps, now: () => new Date('2026-10-13T11:00:00.000Z') }).path;
   const commitIn = (dir, message) => {
     gitIn(dir, 'add', '-A');
     gitIn(dir, 'commit', '-q', '-m', message);

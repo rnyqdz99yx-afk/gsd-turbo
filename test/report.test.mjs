@@ -61,6 +61,44 @@ test('scrub: POSIX paths, names, links and secrets', () => {
   assert.ok(!s(`token=ghp_${'a'.repeat(36)} here`).includes('ghp_'));
 });
 
+// Hunt of 2026-12-24: what the project builds, a client's folder and the address of a private repository stood in the
+// text the owner was told holds nothing of the project
+test('scrub: a phase directory loses its name whatever its number looks like: a letter, a project code, an archived milestone', () => {
+  const s = (t) => scrub(t, WIN);
+  assert.equal(s('D:\\home\\bob\\work\\acme-shop\\.planning\\phases\\10A-customer-billing\\10A-CONTEXT.md'), '<project>/.planning/phases/10A-…/10A-CONTEXT.md');
+  assert.equal(s('.planning/phases/CRM-05-customer-billing/05-01-PLAN.md'), '.planning/phases/05-…/05-01-PLAN.md');
+  assert.equal(s('.planning/phases/04.1b-customer-billing'), '.planning/phases/04.1b-…');
+  assert.equal(s('.planning/milestones/v1.0-phases/03-customer-billing/03-UAT.md'), '.planning/milestones/v1.0-phases/03-…/03-UAT.md');
+});
+
+test('scrub: a path with spaces goes whole, in quotes and without', () => {
+  const s = (t) => scrub(t, WIN);
+  assert.equal(s('cannot read D:\\Work\\Client Acme\\spec one.docx'), 'cannot read <path>');
+  assert.equal(s("open 'D:\\Work\\Client Acme\\spec one' failed"), "open '<path>' failed");
+  assert.equal(s('D:\\home\\bob\\work\\acme-shop\\Client Files\\contract.txt is locked'), '<project>/<…> is locked');
+  assert.equal(s('"D:\\home\\bob\\My Notes\\to do"'), '"~/<…>"');
+  assert.equal(scrub('/srv/Client Files/deep dir/contract.txt is locked', NIX), '<path> is locked');
+  // a folder of the user's own with a space is still known by its place, in quotes too
+  const spaced = { ...WIN, root: 'D:\\My Work\\acme-shop', home: 'D:\\My Work' };
+  assert.equal(scrub("open 'D:\\My Work\\acme-shop\\.planning\\STATE.md'", spaced), "open '<project>/.planning/STATE.md'");
+  // words after a file's name are no part of its path; a quoted command of turbo's stays
+  assert.equal(s('D:\\other\\thing.txt was read, then lib/uat.mjs failed'), '<path> was read, then lib/uat.mjs failed');
+  assert.equal(s('type /turbo-autonomous status, then look at lib/uat.mjs'), 'type /turbo-autonomous status, then look at lib/uat.mjs');
+  assert.equal(s('it told the user to type "/turbo-autonomous resume 3"'), 'it told the user to type "/turbo-autonomous resume 3"');
+  assert.equal(s('at D:\\home\\bob\\.claude\\turbo\\lib\\build.mjs:12 and lib/uat.mjs:3'), 'at <turbo>/lib/build.mjs:12 and lib/uat.mjs:3');
+});
+
+test('scrub: an address becomes <url>, but turbo\'s own repository and GSD\'s', () => {
+  const s = (t) => scrub(t, NIX);
+  assert.equal(s('To https://github.com/acme/private-shop.git ! [rejected] main'), 'To <url> ! [rejected] main');
+  assert.equal(s('git@github.com:acme/private-shop.git: Permission denied'), '<url>: Permission denied');
+  assert.equal(s('ssh://git@git.acme.example:22/shop.git, http://10.0.0.7:8080/admin?x=1 (https://acme.example/a).'), '<url>, <url> (<url>).');
+  assert.equal(s('push to github.com/acme/private-shop failed'), 'push to <url> failed');
+  assert.equal(s('file:///srv/acme/x.html'), '<url>');
+  assert.equal(s('see https://github.com/rnyqdz99yx-afk/gsd-turbo/issues/1, https://github.com/open-gsd/gsd-core'), 'see https://github.com/rnyqdz99yx-afk/gsd-turbo/issues/1, https://github.com/open-gsd/gsd-core');
+  assert.equal(s('https://github.com/rnyqdz99yx-afk/gsd-turbo-private/x'), '<url>', 'a name that only begins like turbo\'s');
+});
+
 test('scrub: a generic folder or user name is left alone', () => {
   assert.equal(scrub('turbo-run test of the project', { ...NIX, root: '/srv/turbo', user: 'test' }), 'turbo-run test of the project');
 });

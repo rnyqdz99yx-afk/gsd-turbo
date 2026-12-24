@@ -360,6 +360,15 @@ test('a document runs the tests and the sources that list its folder, however th
   }
 });
 
+test('a planning document runs what names its folder or takes its extension in a test, not all that is behind a source that lists such files', () => {
+  const files = { 'src/notes.js': "export const notes = (dir) => readdirSync(dir).filter((f) => f.endsWith('.md'));", 'src/app.js': "import './notes.js';", 'test/app.test.js': `${T}import '../src/app.js'`, 'test/more.test.js': `${T}import '../src/app.js'` };
+  const plan = '.planning/phases/01-a/01-01-SUMMARY.md';
+  assert.deepEqual(chosen({ ...files, [plan]: '' }, plan), []);
+  assert.deepEqual(chosen({ ...files, 'notes/one.md': '' }, 'notes/one.md'), ['test/app.test.js', 'test/more.test.js'], 'any other document as before');
+  for (const say of ["import { notes } from '../src/notes.js'; notes('.planning');", "check(files.filter((f) => f.endsWith('.md')));"]) assert.deepEqual(chosen({ ...files, [plan]: '', 'test/x.test.js': T + say }, plan), ['test/x.test.js'], say);
+  assert.deepEqual(chosen({ ...files, [plan]: '', 'src/plans.js': "export const plans = () => readdirSync(path.join(root, '.planning'));", 'test/x.test.js': `${T}import '../src/plans.js'` }, plan), ['test/x.test.js']);
+});
+
 test('a test that lists a folder of code by its name, or one below it by a name only the run knows, runs for the files there', () => {
   const files = { 'src/routes/a.js': '', 'test/a.test.js': `${T}import '../src/routes/a.js'`, 'lib/b.js': '', 'test/b.test.js': `${T}import '../lib/b.js'` };
   for (const say of ["const SRC = 'src';\nfor (const f of readdirSync(SRC)) check(f);", "readdirSync(path.join(process.cwd(), 'src'));", "readdirSync(path.join(ROOT, 'src', part));", 'readdirSync(`src/${part}`);']) {

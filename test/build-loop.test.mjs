@@ -1552,7 +1552,7 @@ test('#25: two slices that turn one registry test outside them red: the scope ca
   const fixers = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
   assert.equal(fixers.length, 2);
   assert.ok(!fixers[0].stdin.includes('earlier in this phase'), fixers[0].stdin);
-  assert.ok(fixers[1].stdin.includes('Change only the files of slice 05-02: src/b.js, test/b.test.js. The owner already allowed changes to these files outside the slice earlier in this phase; you may change them too: test/registry.test.js. Code checks your commits against these lists'), fixers[1].stdin);
+  assert.ok(fixers[1].stdin.includes('Change only the files of slice 05-02: src/b.js, test/b.test.js. Changes to these files outside the slice were allowed earlier in this phase; you may change them too: test/registry.test.js. Code checks your commits against these lists'), fixers[1].stdin);
   assert.ok(fixers[1].stdin.includes('The registry lists every source by name.'), 'the note reaches the next fixer');
   const log = read(r, '.planning/turbo/logs/supervisor.log');
   assert.match(log, /ask-\d+ \(by the owner\) allows test\/registry\.test\.js to every later fixer of this phase/);

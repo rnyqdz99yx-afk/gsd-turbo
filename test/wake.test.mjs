@@ -36,7 +36,7 @@ test('the stall wake prompt: the unfinished subagents first, then the lane\'s ow
 test('laneUserPrompt carries the owner\'s undelivered answers into a new full-mode session; unchanged without them and in safe mode', () => {
   assert.equal(laneUserPrompt({ phase: '2', mode: 'full', resume: true, turboRun: 'node x' }), 'Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume');
   const p = laneUserPrompt({ phase: '2', mode: 'full', resume: true, turboRun: 'node x', answered: ['02-01-t2'] });
-  assert.equal(p, "Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume. Before its step loop, deliver the owner's answers to 02-01-t2: run node x questions 2 --deliver and follow the skill's section Owner questions, Delivery. This is a new session: SendMessage cannot reach those agents, so take the continuation path for each.");
+  assert.equal(p, "Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume. Before its step loop, deliver the answers to 02-01-t2: run node x questions 2 --deliver and follow the skill's section Owner questions, Delivery. This is a new session: SendMessage cannot reach those agents, so take the continuation path for each.");
   assert.ok(plain(p));
   assert.equal(laneUserPrompt({ phase: '2', resume: true, turboRun: 'node x', answered: ['02-01-t2'] }), laneUserPrompt({ phase: '2', resume: true, turboRun: 'node x' }));
 });
@@ -190,7 +190,7 @@ test('v0.3.3: a wake for checkpoint answers and the lane\'s own question names b
   assert.ok(plain(p));
   assert.equal(answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'] }), answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'], lane: [], mode: 'full' }), 'a checkpoint wake is unchanged');
   const u = laneUserPrompt({ phase: '2', mode: 'full', resume: true, turboRun: 'node x', laneAnswered: ['ask-1'] });
-  assert.equal(u, "Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume. Before its step loop, take the owner's answer to the question you asked: ask-1. Run node x questions 2 --deliver, do what the chosen option says, then run node x questions 2 --delivered ask-1 --path lane.");
+  assert.equal(u, "Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume. Before its step loop, take the answer to the question you asked: ask-1. Run node x questions 2 --deliver, do what the chosen option says, then run node x questions 2 --delivered ask-1 --path lane.");
   assert.ok(plain(u));
 });
 

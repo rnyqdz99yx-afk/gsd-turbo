@@ -334,7 +334,7 @@ test('#38 round 4: the fixer of a run red as a whole is told so and why, never t
 test('v0.11.7: the fixer is told the files outside its slice the owner allowed earlier in the phase', () => {
   const red = { findingsPath: '.planning/turbo/run/tests-retest-1.log', diffRange: undefined, redSlice: '05-02', redTests: ['test/registry.test.js > every source is registered'], allowedFiles: ['src/b.js'], ownerFiles: ['test/registry.test.js'] };
   const p = rolePrompt('fixer', fixerCtx(red));
-  assert.ok(p.includes('Change only the files of slice 05-02: src/b.js. The owner already allowed changes to these files outside the slice earlier in this phase; you may change them too: test/registry.test.js. Code checks your commits against these lists and takes back any that change another file'), p);
+  assert.ok(p.includes('Change only the files of slice 05-02: src/b.js. Changes to these files outside the slice were allowed earlier in this phase; you may change them too: test/registry.test.js. Code checks your commits against these lists and takes back any that change another file'), p);
   const none = rolePrompt('fixer', fixerCtx({ ...red, ownerFiles: [] }));
   assert.ok(none.includes('Change only the files of slice 05-02: src/b.js. Code checks your commits against that list'), none);
 });

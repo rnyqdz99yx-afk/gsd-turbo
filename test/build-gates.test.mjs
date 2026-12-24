@@ -451,6 +451,30 @@ test('a session\'s card that waited across a restart is answered before another 
   assert.deepEqual([q.ctx.state.steps.tests.state, q.ctx.state.steps.tests.halt], ['owner', undefined]);
 });
 
+// v0.13.2: a reviewer (or a verifier) that ended in good order and wrote nothing: the report of the round before was taken
+// for its own, so a gap round's code was passed with no look at it
+test('review, verify: a session that leaves the report of the round before as it was gets one fresh try, then its card (v0.13.2)', async (t) => {
+  const earlier = (x) => {
+    x.write(REVIEW, clean.text);
+    x.write(`${REL}/05-VERIFICATION.md`, verification('gaps_found').text);
+    x.commit('docs: the reports of the round before');
+  };
+  const nothing = { answer: { result: 'No problems found.' } };
+  const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hi, ${n}`;\n' }, message: 'fix(05): CR-01 null', result: 'CR-01 — fixed abc1234' };
+  const r = await gatesRig(t, { setup: earlier, script: { reviews: [nothing, reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [fix], verifications: [nothing, verification('passed')] } });
+  assert.equal(await runStep(r.ctx, 'review'), 'done');
+  assert.equal(fixers(r).length, 1, 'the critical of the second session reaches the fixer');
+  assert.ok(r.lines.some((l) => l.includes("reviewer session ended and wrote no report (the one there is the run before's)")), r.lines.join('\n'));
+  assert.equal(await runStep(r.ctx, 'verify'), 'done');
+  assert.equal(byAgent(r, 'gsd-verifier').length, 2);
+  // twice, with no report at all as well: the card, never a failed build
+  const n = await gatesRig(t, { script: { reviews: [nothing, nothing] } });
+  const seen = answerCard(t, n.root, 'Stop here');
+  assert.equal(await runStep(n.ctx, 'review'), 'stopped');
+  assert.match(seen[0].question, /a step of the build failed twice/);
+  assert.match(seen[0].context, /it ended but wrote no report/);
+});
+
 test('verify: passed ends; gaps start a gap round through the slicer, at most gap_rounds', async (t) => {
   const gap = compactPlan({ id: '05-03', files: ['src/c.js'], extra: ['gap_closure: true'] });
   const r = await gatesRig(t, {

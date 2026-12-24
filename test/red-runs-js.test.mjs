@@ -89,6 +89,8 @@ test('vitest\'s verbose reporter: the tree line and the FAIL line are one test, 
     }
   }
   assert.deepEqual(ids('   × |x| is absolute 3ms\n FAIL  test/a.test.ts > |x| is absolute\n'), ['test/a.test.ts > |x| is absolute']);
+  // a suite whose name looks like a file with a line, or like one behind a label
+  for (const name of ['a.b:3 > opens', '|x| is.abs > opens']) assert.deepEqual(ids(`   × ${name} 5ms\n FAIL  src/a.test.ts > ${name}\n`), [`src/a.test.ts > ${name}`]);
 });
 
 test('vitest: a test tried again (retry, repeats) or with its memory printed is one test, and runs again alone', () => {

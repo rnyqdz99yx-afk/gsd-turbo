@@ -2307,6 +2307,36 @@ test('a builder blocked a second time for another file: the slice takes that one
   assert.match(builders[1].stdin, /## Facts from the build\n- An earlier try of this slice is kept on the branch turbo-salvage\/05-01-\d{8}T\d{6}Z: read what it did/);
 });
 
+// v0.13.2 (seen live: seven of eleven tests put off had nobody to mend them, and every builder was told they were planned)
+test('a red put off that no slice ahead is known to change is said so: the log names it, no builder is told that it is red on purpose', async (t) => {
+  // 05-01 breaks t1, which nobody planned; 05-02 is built on it and renews t2 alone
+  const old = (name) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('${name}', () => assert.equal(require('../src/${name}.js')(), 1));\n`;
+  const r = await loopRig(t, {
+    plans: {
+      '05-01': compactPlan({ id: '05-01', files: ['src/t1.js', 'src/t2.js'], decisions: ['D-01'] }),
+      '05-02': compactPlan({ id: '05-02', files: ['test/t2.test.js'], reqs: ['DEMO-02'], decisions: ['D-02'], wave: 2, deps: ['05-01'] }),
+    },
+    config: { build: { flake_rerun: false } },
+    slices: {
+      '05-01': { files: { 'src/t1.js': 'module.exports = () => 2;\n', 'src/t2.js': 'module.exports = () => 2;\n' } },
+      '05-02': { files: { 'test/t2.test.js': spec('t2', 2) } },
+    },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }, { files: { 'src/t1.js': 'module.exports = () => 1;\n' }, message: 'fix(05): t1', result: 'fixed' }] },
+    before: (x) => {
+      for (const n of ['t1', 't2']) {
+        x.write(`src/${n}.js`, 'module.exports = () => 1;\n');
+        x.write(`test/${n}.test.js`, old(n));
+      }
+      x.commit('test: two old tests');
+    },
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.match(logOf(r), /of the tests put off, no slice ahead is known to change test\/t1\.test\.js > t1: nobody planned that red/);
+  const { stdin } = r.f.calls().find((c) => /^You are a builder[\s\S]*plan 05-02,/.test(c.stdin));
+  assert.match(stdin, /Tests red on this branch on purpose \(a later part of the work updates them\): test\/t2\.test\.js > t2\. /);
+  assert.match(stdin, /Tests red on this branch already, which no later part is known to update: test\/t1\.test\.js > t1\. /);
+});
+
 test('a builder is told which tests are red on the branch on purpose while a red is put off', async (t) => {
   // 05-01 breaks test b on purpose; 05-03, built on it, edits test b; 05-02 is built in between and must know
   const plans = {

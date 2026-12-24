@@ -288,6 +288,37 @@ test('#62: with two merges whose tests have no result yet a slice starts from th
   assert.equal(s['05-03'].base, base);
 });
 
+test('#62: an error nothing expected in a start beside the tests ends the build once the tests are over, and the log has both, the error and what the tests came to', LIMIT, async (t) => {
+  // red: the tests after 05-01 come out so; broken: they cannot even run
+  const run = async ({ red = false, broken = false }) => {
+    const none = mark('none');
+    const r = await rig(t, {
+      plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') },
+      slices: { '05-01': { files: slowTest('a', none, { cap: 2000, ...(red ? { value: 1, expect: 2 } : {}) }) }, '05-02': { files: sliceFiles('b') } },
+    });
+    secondSeatAt(r, '05-01', () => {
+      if (!broken) return;
+      r.ctx.runDir = path.join(tmpDir('file'), 'no-folder');
+      put(r.ctx.runDir);
+    });
+    const { save } = r.ctx;
+    r.ctx.save = () => {
+      if (r.ctx.state.slices['05-02'].state === 'dispatched') throw new Error('EPERM: the state cannot be written');
+      save();
+    };
+    await assert.rejects(runStep(r.ctx, 'build'), /EPERM: the state cannot be written/);
+    assert.equal(r.ctx.state.slices['05-01'].tests, null, 'the next run tests that merge again');
+    return { over: capped(none), said: r.lines.map((l) => l.replace(/^\S+ phase 5 build: /, '')).filter((l) => /beside the tests|the tests after/.test(l)) };
+  };
+  const start = 'warn: a slice could not be started beside the tests after 05-01 (EPERM: the state cannot be written): the build ends with that error once they are over';
+  const again = 'that merge is tested again when the build goes on';
+  assert.deepEqual(await run({ red: true }), { over: true, said: [start, `the tests after 05-01 ended red (test/a.test.js > a); ${again}`] });
+  assert.deepEqual(await run({}), { over: true, said: [start, `the tests after 05-01 ended green; ${again}`] });
+  const { over, said } = await run({ broken: true });
+  assert.deepEqual([over, said[0], said.length], [false, start, 2]);
+  assert.match(said[1], /^the tests after 05-01 ended with an error \(.+\); that merge is tested again when the build goes on$/);
+});
+
 // A builder's own npm ci empties the packages (through the link of its worktree) while the phase base's tests run for the first red
 // merge: that run is no base, and the install waits for the builder. The merge counts green, so no other test run comes to look
 // at the packages again.

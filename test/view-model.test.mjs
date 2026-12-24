@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { CHANNELS } from '../lib/answers.mjs';
-import { BACKGROUND_MS, NO_FIELD, PANE_ID, STEPS, TEXT, TONES, WORDS, runSummary, afterAnswer, commitSummary, currentAction, phaseSteps, whatNext, ancestorDirs, answerArgv, answerToast, bandLine, bandStyle, clean, clockText, cut, errorWords, notSentToast, turboDir, viewArgv, diffViews, firstLine, isWindowsPath, joinPath, keepDraft, nodeCandidates, openField, paneLines, parseView, refreshMs, render, shouldAutoOpen, spanText, textWidth, toastsFor, turboRunPath, verdict, briefArgv, withBrief } from '../mod/hooks/view-model.mjs';
+import { BACKGROUND_MS, LEAD_TEXT, NO_FIELD, PANE_ID, STEPS, TEXT, TONES, WORDS, runSummary, afterAnswer, commitSummary, currentAction, phaseSteps, whatNext, ancestorDirs, answerArgv, answerToast, bandLine, bandStyle, clean, clockText, cut, errorWords, notSentToast, turboDir, viewArgv, diffViews, firstLine, isWindowsPath, joinPath, keepDraft, nodeCandidates, openField, paneLines, parseView, refreshMs, render, shouldAutoOpen, spanText, textWidth, toastsFor, turboRunPath, verdict, briefArgv, withBrief } from '../mod/hooks/view-model.mjs';
 
 const AT = '2026-01-01T11:00:00.000Z';
 const agent = (over) => ({ agentId: 'a1', type: 'gsd-executor', description: '', plan: '32-07', task: '2', model: 'opus', worktreeBranch: null, state: 'running', action: { tool: 'Edit', detail: 'lib/x.mjs' }, startedAt: '2026-01-01T10:54:00.000Z', lastAt: '2026-01-01T10:59:50.000Z', elapsedMs: 360000, tokens: 166000, sessionId: 's', transcript: 't', ...over });
@@ -1031,6 +1031,30 @@ test('phaseSteps of a build phase: its own steps by their place against the buil
   assert.deepEqual(states({ step: 'odd', skipped: null }), ['now:odd']);
   assert.deepEqual(states({}, { status: 'done' }), []);
   assert.deepEqual(states({ skipped: 'research' }).length, 11, 'skipped that is not a list is no skip');
+});
+
+// review of 2026-12-24: «the supervisor's state is damaged — start it again» in red, and under it «Nothing needed from you now»
+// in green: whoever reads the last line waits for a run nobody carries on
+test('whatNext never says that nothing is needed while the supervisor halted, crashed, fails or lost its state; a stop of the owner\'s, an end and a sitting keep it', () => {
+  const sup = view().supervisor;
+  const text = (v) => paneLines(render(v)).join('\n');
+  const down = { ...STOPPED_SUP };
+  for (const [name, s, word] of [['halted', { ...down, halted: true }, 'down'], ['crashed', down, 'down'], ['damaged', { ...down, damaged: { why: 'cut short', at: null } }, 'down'], ['failing', { ...sup, failingSince: '2026-01-01T10:10:00.000Z' }, 'failing']]) {
+    for (const lang of ['en', 'ru']) for (const lead of [false, true]) {
+      const over = { supervisor: s, questions: [], ui: { ...view().ui, lang, lead } };
+      const say = (lead ? LEAD_TEXT : TEXT)[lang].need;
+      for (const v of [calm(over), lanes3(over, { agents: [agent()] })]) {
+        assert.ok(text(v).includes(say[word]), `${name} ${lang} ${lead}\n${text(v)}`);
+        assert.ok(!text(v).includes(say.none), `${name} ${lang}`);
+      }
+    }
+    // a phase that stopped says already why nothing goes on
+    assert.deepEqual(whatNext(calm({ supervisor: s }, { status: 'failed' }), calm({}, { status: 'failed' }).lanes[0]).needs.length, 1, name);
+  }
+  for (const over of [{ supervisor: { ...down, stoppedByOwner: true } }, { supervisor: { ...down, finished: true } }, {}]) {
+    const v = calm(over);
+    assert.deepEqual(whatNext(v, v.lanes[0]).needs.map((n) => n.tone), ['ok'], JSON.stringify(over));
+  }
 });
 
 test('whatNext: the steps ahead to the next phase or the end of the run, and when the owner is needed, from what turbo knows', () => {

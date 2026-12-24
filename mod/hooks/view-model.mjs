@@ -176,6 +176,8 @@ const VIEW_WORDS = {
       decide: 'Needed from you: the phase waits for your decision — the reason is above', failed: 'Needed from you: the phase stopped by a failure and will not go on by itself', fullMode: 'Needed from you: its final checks need full mode',
       ciLast: 'If the last CI attempt fails, the phase will ask you',
       halted: 'Needed from you: a stopped lane waits for you to resume it',
+      // v0.13.2: the supervisor itself (stands)
+      down: 'Needed from you: the run stands still and does not go on by itself — start it again: /turbo-autonomous', failing: 'Needed from you: the supervisor cannot go on — see why: /turbo-autonomous status',
       stalled: (id) => `Needed from you: the phase stays silent after turbo woke it — to look inside: claude attach ${id}`,
       // an attended phase: its session asks the owner now, or its questions wait there
       inSession: (asking, n) => (asking ? 'Your session waits for your answer' : `The phase's questions (${n}) wait for you in your session`),
@@ -294,6 +296,7 @@ const VIEW_WORDS = {
       decide: 'Нужны вы: фаза ждёт вашего решения — причина выше', failed: 'Нужны вы: фаза остановилась из-за сбоя и сама не продолжит', fullMode: 'Нужны вы: финальным проверкам нужен полный режим',
       ciLast: 'Если последняя попытка починить CI не выйдет, фаза спросит вас',
       halted: 'Нужны вы: остановленная полоса ждёт, что вы её возобновите',
+      down: 'Нужны вы: работа стоит и сама не продолжится — запустите её снова: /turbo-autonomous', failing: 'Нужны вы: супервизор не может продолжить — посмотрите почему: /turbo-autonomous status',
       stalled: (id) => `Нужны вы: фаза молчит и после пробуждений — посмотреть: claude attach ${id}`,
       inSession: (asking, n) => (asking ? 'Ваша сессия ждёт вашего ответа' : `Вопросы фазы (${n}) ждут вас в вашей сессии`),
     },
@@ -402,6 +405,7 @@ const LEAD_WORDS = {
     sittingAsks: (n) => `${n} ${n === 1 ? 'question' : 'questions'} of the phase in its sitting · it goes on in the project's chat with Claude`,
     need: {
       failed: "The phase stopped by a failure — Claude deals with it in the project's chat", fullMode: "The final checks need full mode — Claude deals with it in the project's chat",
+      down: "The run stands still — Claude starts it again; if it has said nothing about it yet, write «go on» in the project's chat", failing: "The supervisor cannot go on — Claude deals with it in the project's chat",
       halted: "A lane stopped — Claude starts it again from the project's chat", stalled: () => "The phase stays silent after turbo woke it — Claude looks into it in the project's chat",
     },
   },
@@ -413,6 +417,7 @@ const LEAD_WORDS = {
     sittingAsks: (n) => `${n} ${ruPlural(n, 'вопрос', 'вопроса', 'вопросов')} фазы — в её сеансе · он продолжается в чате проекта с Claude`,
     need: {
       failed: 'Фаза остановилась из-за сбоя — этим займётся Claude в чате проекта', fullMode: 'Финальным проверкам нужен полный режим — этим займётся Claude в чате проекта',
+      down: 'Работа стоит — Claude запустит её снова; если он ещё не написал об этом, напишите «продолжай» в чат проекта', failing: 'Супервизор не может продолжить — этим займётся Claude в чате проекта',
       halted: 'Полоса остановилась — Claude запустит её снова из чата проекта', stalled: () => 'Фаза молчит и после пробуждений — Claude разберётся в чате проекта',
     },
   },
@@ -1112,6 +1117,17 @@ const besideAtWork = (lane, s, halt) => s.state === 'beside' && (!halt || lane.b
 // A step of the lane's list in words: a build phase's as a noun of its own (buildNoun), else /turbo-phase's.
 const stepsWord = (t, lane, step) => (isBuild(lane) ? t.buildNoun[step] ?? cut(step, 40) : stepWord(t, step));
 
+// v0.13.2: whether the run goes on at all: 'down' (the supervisor halted, crashed or lost its state), 'failing' (its checks
+// fail one after the other), else null: also where the owner stopped it, where it finished, and while attend holds it. The
+// pane said «state damaged» in red and, under it, «Nothing needed from you now» in green.
+function stands(view) {
+  const sup = view?.supervisor;
+  if (!sup || sup.stoppedByOwner) return null;
+  if (sup.damaged || sup.halted) return 'down';
+  if (sup.running) return sup.failingSince ? 'failing' : null;
+  return sup.finished || list(view.attended).length ? null : 'down';
+}
+
 // What comes next (D4): the steps ahead joined with arrows, to the next phase or the end of the run; then when the
 // owner is needed, from what turbo knows: the question the phase waits for, or a stop for a decision without one, a
 // failure, full mode, the questions that can be answered ahead, the last CI attempt; else nothing needed. null for a
@@ -1135,6 +1151,8 @@ function nextOf(t, view, lane) {
   if (own && lane.held === 'fullMode') need('bad', t.need.fullMode);
   if (own && lane.halted) need('bad', t.need.halted);
   if (own && gaveUp(view, lane)) need('bad', t.need.stalled(cut(lane.sessionId ?? '', 64)));
+  // a stop of the phase says already why nothing goes on
+  if (own && !needs.length && stands(view)) need('bad', t.need[stands(view)]);
   if (questions.length > held) need('warn', t.need.ahead(questions.length - held));
   if (selfFixing(view, lane)?.last) need('warn', t.need.ciLast);
   const sitting = attended ? sittingNeed(t, [lane]) : null;
@@ -1173,6 +1191,7 @@ function nextOfRun(t, view) {
   if (lanes.some((l) => l.halted)) need('bad', t.need.halted);
   const stalled = lanes.find((l) => gaveUp(view, l));
   if (stalled) need('bad', t.need.stalled(cut(stalled.sessionId ?? '', 64)));
+  if (!needs.length && stands(view)) need('bad', t.need[stands(view)]);
   if (questions.length > held) need('warn', t.need.ahead(questions.length - held));
   if (lanes.some((l) => selfFixing(view, l)?.last)) need('warn', t.need.ciLast);
   const sitting = sittingNeed(t, list(view?.lanes).filter((l) => attendedLane(view, l)));

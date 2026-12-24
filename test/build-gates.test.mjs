@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildRig, claudeHome, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { BuildFailed, adoptRound, openBuild, resultWith, runStep, securityReport, securityVerdict, setStep, whoAnswered, withOverrides } from '../lib/build.mjs';
+import { BuildFailed, adoptRound, openBuild, ownerAsk, resultWith, runStep, securityReport, securityVerdict, setStep, whoAnswered, withOverrides } from '../lib/build.mjs';
 import { needsSecurity, readPhaseInfo } from '../lib/phase-signals.mjs';
 import { liveAnswer, readAnswers, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
@@ -328,6 +328,115 @@ test('review: a resume while the red card is open waits for it; its answer is fo
   // the red found after it asked a card of its own
   assert.equal(seen[0].id, 'ask-2');
   assert.match(seen[0].details[0], /^red now \(1\): test[\\/]b\.test\.js > b$/);
+});
+
+// v0.13.2: a build that stopped while a halt card waited did the step again first, and the owner's answer, given to the
+// finding the card showed, was taken for the new result: a critical nobody had seen was booked as accepted, or a clean new
+// look left the card open for good. A card carries what it was asked about: its answer comes first while that is still so.
+const crashAt = (id) => ({ checkpoint: (n) => { if (n === `owner:${id}`) throw new Error('crash'); } });
+async function reopened(t, r) {
+  r.ctx.release();
+  const ctx = await openBuild(r.root, '5', { resume: true, deps: { ...r.deps, checkpoint: () => {} } });
+  t.after(() => ctx.release());
+  return ctx;
+}
+const NULLS = finding('CR-01', 'greet crashes on null');
+const TOKEN = finding('CR-02', 'the admin token is written to the log');
+const tryFix = { files: { 'src/a.js': 'module.exports = (n) => `Hi, ${n}`;\n' }, message: 'fix(05): CR-01 try', result: 'CR-01 — fixed abc1234' };
+const reviewCardRig = async (t, reviews) => {
+  const r = await gatesRig(t, { deps: crashAt('ask-1'), script: { reviews: [reviewOf(NULLS), reviewOf(NULLS), ...reviews], fixes: [tryFix] } });
+  await assert.rejects(runStep(r.ctx, 'review'), /crash/);
+  assert.deepEqual([r.ctx.state.steps.review.halt, r.ctx.state.steps.review.question], ['review', 'ask-1']);
+  return r;
+};
+test('review: a card that waited across a restart is answered for the findings it showed, with no new look before it (v0.13.2)', async (t) => {
+  const r = await reviewCardRig(t, [reviewOf(TOKEN)]);
+  answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+  const ctx = await reopened(t, r);
+  assert.equal(await runStep(ctx, 'review'), 'done');
+  assert.equal(byAgent(r, 'gsd-code-reviewer').length, 2, 'no look on what the owner has accepted');
+  assert.equal(ctx.state.steps.review.accepted, 'ask-1');
+
+  // Try again: the fixer gets that card's findings
+  const again = await reviewCardRig(t, [clean]);
+  answerQuestion({ root: again.root, phase: '5', id: 'ask-1', option: 1, by: 'pane', laneRunning: true });
+  assert.equal(await runStep(await reopened(t, again), 'review'), 'done');
+  assert.match(fixers(again)[1].stdin, /Fix exactly these: CR-01;/);
+});
+
+test('review: once the code the card was asked on is another, its answer accepts nothing: the look runs and asks anew, or nothing is left to ask (v0.13.2)', async (t) => {
+  const mend = (r) => {
+    r.write('src/a.js', 'module.exports = (n) => `Hi, ${n ?? "you"}`;\n');
+    r.commit('fix: null, by hand');
+  };
+  const r = await reviewCardRig(t, [reviewOf(TOKEN)]);
+  answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+  mend(r);
+  const ctx = await reopened(t, r);
+  const seen = answerCard(t, r.root, 'Stop here');
+  // (a new critical in round 2: the card, never the old Go on)
+  ctx.state.steps.review.rounds = 2;
+  assert.equal(await runStep(ctx, 'review'), 'stopped');
+  assert.equal(seen[0].id, 'ask-2');
+  assert.ok(seen[0].details.some((d) => d.includes('the admin token is written to the log')), seen[0].details.join(' | '));
+  assert.equal(ctx.state.steps.review.accepted, undefined);
+
+  // the look is clean: the step ends, and the old card is not left waiting for nobody
+  const c = await reviewCardRig(t, [clean]);
+  mend(c);
+  assert.equal(await runStep(await reopened(t, c), 'review'), 'done');
+  assert.deepEqual(readQuestions(c.root, '5').filter((q) => q.state === 'open'), []);
+
+  // Stop here stops, whatever changed
+  const s = await reviewCardRig(t, [clean]);
+  mend(s);
+  answerQuestion({ root: s.root, phase: '5', id: 'ask-1', option: 3, by: 'pane', laneRunning: true });
+  assert.equal(await runStep(await reopened(t, s), 'review'), 'stopped');
+  assert.equal(byAgent(s, 'gsd-code-reviewer').length, 2);
+});
+
+test('security: a card that waited across a restart is answered for the verdict it showed, with no new audit before it (v0.13.2)', async (t) => {
+  const open = (id) => `## OPEN_THREATS\n\n**threats_open:** 1\n\n### Open (blocking)\n\n| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| ${id} | Spoofing | high | session check |\n`;
+  const fix = { files: { 'src/a.js': 'module.exports = 1;\n' }, message: 'fix(05): T-5-01', result: 'T-5-01 — fixed abc1234' };
+  const rig = async () => {
+    const r = await gatesRig(t, { deps: crashAt('ask-1'), script: { audits: [open('T-5-01'), open('T-5-01'), open('T-5-02')], fixes: [fix] } });
+    await assert.rejects(runStep(r.ctx, 'security'), /crash/);
+    answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+    return r;
+  };
+  const r = await rig();
+  const ctx = await reopened(t, r);
+  assert.equal(await runStep(ctx, 'security'), 'done');
+  assert.equal(byAgent(r, 'gsd-security-auditor').length, 2);
+  assert.equal(ctx.state.steps.security.accepted, 'ask-1');
+  // the code changed since: the Go on accepts no threat of the new audit
+  const c = await rig();
+  c.write('src/b.js', 'module.exports = 2;\n');
+  c.commit('feat: b, by hand');
+  const other = await reopened(t, c);
+  const seen = answerCard(t, c.root, 'Stop here');
+  assert.equal(await runStep(other, 'security'), 'stopped');
+  assert.deepEqual([seen[0].id, other.state.steps.security.accepted], ['ask-2', undefined]);
+});
+
+test('a session\'s card that waited across a restart is answered before another session starts; a question asked after a halt card reaches its session (v0.13.2)', async (t) => {
+  const r = await gatesRig(t, { deps: crashAt('ask-1'), script: { reviews: [{ answer: { result: 'failed', isError: true, exitCode: 1 } }, { answer: { result: 'failed', isError: true, exitCode: 1 } }, clean] } });
+  await assert.rejects(runStep(r.ctx, 'review'), /crash/);
+  assert.equal(r.ctx.state.steps.review.halt, 'session');
+  const ctx = await reopened(t, r);
+  setTimeout(() => answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option: 1, by: 'pane', laneRunning: true }), 1500);
+  const from = r.lines.length;
+  assert.equal(await runStep(ctx, 'review'), 'done');
+  assert.equal(byAgent(r, 'gsd-code-reviewer').length, 3);
+  const after = r.lines.slice(from).join('\n');
+  assert.ok(after.indexOf('ask-1 (halt: session) answered') >= 0, after);
+  assert.equal(readQuestions(r.root, '5').length <= 1, true);
+
+  // ownerAsk on a record that still names a halt: the question has its waiter
+  const q = await gatesRig(t);
+  setStep(q.ctx.state, 'tests', { state: 'owner', halt: 'red', question: 'ask-9', session: { id: 'b4000000-0000-4000-8000-000000000001', key: '5-fix-full' } });
+  await ownerAsk(q.ctx, { ownerQuestion: { question: 'Which greeting should the bot use?', context: 'Two styles fit.', options: [{ label: 'Formal', description: 'Hello, Ann', recommended: true }, { label: 'Casual', description: 'Hi, Ann' }] } }, { step: 'tests' });
+  assert.deepEqual([q.ctx.state.steps.tests.state, q.ctx.state.steps.tests.halt], ['owner', undefined]);
 });
 
 test('verify: passed ends; gaps start a gap round through the slicer, at most gap_rounds', async (t) => {

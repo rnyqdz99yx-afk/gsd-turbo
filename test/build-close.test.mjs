@@ -296,6 +296,66 @@ test('v0.9.2: a full-run fixer that changes nothing is not followed by the same 
   assert.match(seen[0].context, /The fixer changed nothing, so the run was not repeated\./);
 });
 
+// v0.13.2: a build that stopped while the full run's card waited ran the whole suite and a fixer before it read the answer,
+// also when that was Stop here; the answer was then nobody's.
+test('tests: a red card that waited across a restart is answered before any run; code that changed since is run at once and leaves no card open (v0.13.2)', async (t) => {
+  const FIX = [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }];
+  const rig = async (runs) => {
+    const r = await closeRig(t, { turbo: { 'test-changed': runs.map((code) => ({ code, out: code ? 'red\n' : '' })) }, script: { fixes: FIX }, deps: { checkpoint: (n) => { if (n === 'owner:ask-1') throw new Error('crash'); } } });
+    await assert.rejects(runStep(r.ctx, 'tests'), /crash/);
+    r.runs = () => r.turbo.calls.filter((c) => c.args[0] === 'test-changed').length;
+    assert.equal(r.runs(), 2);
+    r.again = async () => {
+      r.ctx.release();
+      const ctx = await openBuild(r.root, '5', { resume: true, deps: { ...r.ctx.deps, checkpoint: () => {} } });
+      t.after(() => ctx.release());
+      return ctx;
+    };
+    r.answer = (option) => answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option, by: 'pane', laneRunning: true });
+    return r;
+  };
+  const stop = await rig([1, 1, 1]);
+  stop.answer(2);
+  assert.equal(await runStep(await stop.again(), 'tests'), 'stopped');
+  assert.equal(stop.runs(), 2, 'no run and no fixer before Stop here');
+  assert.equal(fullFixers(stop).length, 1);
+
+  const retry = await rig([1, 1, 0]);
+  retry.answer(1);
+  assert.equal(await runStep(await retry.again(), 'tests'), 'done');
+  assert.equal(retry.runs(), 3);
+  assert.equal(fullFixers(retry).length, 1, 'Try again tests first');
+
+  // mended by hand while nobody answered: turbo goes on by itself
+  const mended = await rig([1, 1, 0]);
+  mended.write('src/fix.js', 'export const fixed = 2;\n');
+  mended.commit('fix: by hand');
+  assert.equal(await runStep(await mended.again(), 'tests'), 'done');
+  assert.deepEqual(readQuestions(mended.root, '5'), []);
+});
+
+test('uat: a sign-off card that waited across a restart is answered before turbo-uat runs again (v0.13.2)', async (t) => {
+  const r = await closeRig(t, {
+    setup: (x) => {
+      x.write(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
+      x.write(`${REL}/05-UAT.md`, uatFile([[1, 'The owner signs the release', '[pending]']]));
+      x.commit('docs: v and uat');
+    },
+    turbo: { 'uat plan': json({ items: [{ test: 1 }] }), 'uat owner-request': json({ needsOwner: true, sign: [1] }) },
+  });
+  const from = (o) => { throw new Error(o); };
+  r.ctx.deps.sleep = async () => from('the run ended here');
+  await assert.rejects(runStep(r.ctx, 'uat'), /the run ended here/);
+  assert.equal(r.ctx.state.steps.uat.sign, 'ask-1');
+  r.ctx.release();
+  answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+  const { sleep, ...deps } = r.ctx.deps;
+  const ctx = await openBuild(r.root, '5', { resume: true, deps });
+  t.after(() => ctx.release());
+  assert.equal(await runStep(ctx, 'uat'), 'stopped');
+  assert.equal(r.f.calls().filter((c) => c.argv.includes('turbo-uat')).length, 1);
+});
+
 // v0.11.7 (live run 2026-12-04: at close five timing tests of one file went red on a tree a full run had passed seven
 // minutes before, while other jobs loaded the machine; the file passed alone, the fixer rightly changed nothing and a
 // card went out): the full run's red tests get the merge path's run alone before the fixer. The full run is faked red
@@ -1093,15 +1153,16 @@ test('taking the main branch in at the tests step: a conflict gets its resolver,
   assert.match(q.question, /the main branch changed the same places/);
   a.ctx.release();
   const order = [];
-  // the relaunch meets the conflict again, as the close step does: one more resolver, then the card that waits
+  // the relaunch meets the conflict again, as the close step does: the card that waits, no resolver before it (v0.13.2)
   every(t, () => {
-    if (resolvers().length < 2) return false;
+    if (!order.length) return false;
     answerQuestion({ root: a.p.slot, phase: '5', id: q.id, option: 1, by: 'pane', laneRunning: true });
     return (answered = true);
   });
   const deps = { ...a.ctx.deps, checkpoint: () => {}, integrate: (...x) => { order.push('integrate'); return stuck(...x); }, turbo: async (args, o) => { if (args[0] === 'test-changed') order.push('tests'); return a.turbo.fn(args, o); } };
   const out = await runBuild({ root: a.p.slot, phase: '5', resume: true, deps });
   assert.equal(out.outcome, 'closed', a.log());
+  assert.equal(resolvers().length, 1);
   assert.ok(answered && order.indexOf('tests') === order.filter((x, i) => x === 'integrate' && i < order.indexOf('tests')).length && order[0] === 'integrate', order.join(' '));
   assert.equal(readQuestions(a.p.slot, '5').filter((x) => x.state === 'open').length, 0, 'one card, answered');
   assert.deepEqual([readLaneStatus(a.p.root, '5').status, readLaneStatus(a.p.root, '5').base], ['ready', tip]);
@@ -1460,6 +1521,21 @@ test('close in a slot: a report the verifier run again leaves with no status sti
 
 // v0.13.2: the first verification passed, so there was no UAT; another phase was merged, and the verifier run again at the
 // close asked for a check by hand. The close failed the lane, and so did every resume: no step could make that check.
+test('close in a slot: a conflict card that waited across a restart is answered before another resolver runs (v0.13.2)', async (t) => {
+  const h = { more: 2 };
+  const a = await slotRig(t, { integrate: (root, phase) => (h.more-- > 0 ? { state: 'conflicts', conflicts: ['src/a.js'] } : integrateMain(root, phase, { git: h.git })), deps: { checkpoint: (n) => { if (n === 'owner:ask-1') throw new Error('crash'); } } });
+  h.git = a.git;
+  await assert.rejects(runStep(a.ctx, 'close'), /crash/);
+  assert.equal(a.r.f.calls().length, 1);
+  a.ctx.release();
+  h.more = 1;
+  answerQuestion({ root: a.p.slot, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+  const ctx = await openBuild(a.p.slot, '5', { resume: true, deps: { ...a.ctx.deps, checkpoint: () => {} } });
+  t.after(() => ctx.release());
+  assert.equal(await runStep(ctx, 'close'), 'stopped');
+  assert.equal(a.r.f.calls().length, 1, 'no resolver before Stop here');
+});
+
 test('close in a slot: a verification run again that asks for a check by hand goes back to the uat step, which makes it; the lane never fails (v0.13.2)', async (t) => {
   const h = { stale: 1 };
   const uatRel = `${REL}/05-UAT.md`;

@@ -1001,8 +1001,29 @@ test('a card that can show nothing of the plan names the file and the task where
   // a question in the owner's words over steps that are not
   const mixed = VERIFY_PLAN.replace(/<what-built>[^]*?<\/what-built>/, '<what-built>Страница экспорта</what-built>');
   assert.deepEqual([card(mixed).question, card(mixed).context], ['Проверка: Страница экспорта', where(mixed)]);
-  // where no file is known the card is as it was
+  // where no file is known the card says no more, and offers no Done (below)
   assert.equal(card(ACTION_PLAN, { file: null }).context, '');
+});
+
+// v0.13.2 (a second read before the release): steps in the <action> alone are the executor's, so the card held the task's name
+// and Done, in the owner's own language as well
+test('a card with nothing but the task\'s name on it never offers Done alone: it names the file, and without a file there is no Done, in any language', () => {
+  const file = '.planning/phases/32-x/32-09-PLAN.md';
+  const plan = (name, action, more = '') => `<task type="checkpoint:human-action" gate="blocking">\n<name>${name}</name>\n<action>${action}</action>\n${more}<resume-signal>done</resume-signal>\n</task>`;
+  const card = (xml, lang, more = {}) => buildQuestion(cpOf(xml), { phase: '32', plan: '32-09', lang, planIds: ['32-09'], stopped: true, file, ...more });
+  const steps = 'Open the console of the mail host. Add the record. Then restart the relay.';
+  for (const [lang, done, xml] of [['ru', 'Сделано', plan('Настроить почту', steps)], ['en', 'Done', plan('Set up the mail', steps)], ['ru', 'Сделано', plan('Set up the mail', steps)], ['en', 'Done', plan('Set up the mail', steps, '<verification>The test mail arrives.</verification>\n')]]) {
+    const q = card(xml, lang);
+    assert.ok(q.context.includes(file), `${lang}: ${q.context}`);
+    assert.equal(q.options[0].label, done);
+    const none = card(xml, lang, { file: null });
+    if (!none.context) assert.deepEqual([none.options.map((o) => o.park === true), none.allowOther], [[true], true], lang);
+  }
+  // a check and a decision of which only the name is told
+  assert.ok(card(VERIFY_PLAN.replace(/<how-to-verify>[^]*?<\/how-to-verify>/, '').replace(/<name>[^]*?<\/name>/, '').replace(/(<task[^>]*>)/, '$1<name>Проверить выгрузку</name>'), 'ru').context.includes(file));
+  // the name says it all: nothing is added
+  const whole = card(plan('Complete the email verification', 'Complete the email verification.'), 'en');
+  assert.deepEqual([whole.question, whole.context, whole.options[0].label], ['Action: Complete the email verification', '', 'Done']);
 });
 
 // live run 2026-11-11: in a lane slot the card said «git pull» and named the runbook, which existed only on the lane's

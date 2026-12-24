@@ -68,7 +68,7 @@ test('review: a clean review ends the step', async (t) => {
   assert.equal(await runStep(r.ctx, 'review'), 'done');
   const calls = byAgent(r, 'gsd-code-reviewer');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].argv[calls[0].argv.indexOf('--effort') + 1], 'high');
+  assert.equal(calls[0].argv[calls[0].argv.indexOf('--effort') + 1], 'xhigh');
   for (const s of ['depth: standard', `phase_dir: ${REL}`, `review_path: ${REVIEW}`, `diff_base: ${base}`, 'files:\n  - src/a.js']) assert.ok(calls[0].stdin.includes(s), s);
   assert.equal(calls[0].stdin.includes('.planning/notes.md'), false);
   assert.equal(r.git('log', '-1', '--format=%s'), 'docs(phase-5): code review');
@@ -346,7 +346,7 @@ test('verify: passed ends; gaps start a gap round through the slicer, at most ga
   const [v] = byAgent(r, 'gsd-verifier');
   assert.ok(v.stdin.startsWith('Verify phase 5 goal achievement.'));
   for (const s of [`Phase directory: ${REL}`, 'Phase goal: Ship the demo', 'Phase requirement IDs: DEMO-01, DEMO-02', 'Create VERIFICATION.md.']) assert.ok(v.stdin.includes(s), s);
-  assert.equal(v.argv[v.argv.indexOf('--effort') + 1], 'medium');
+  assert.equal(v.argv[v.argv.indexOf('--effort') + 1], 'xhigh');
   assert.equal(r.git('log', '-1', '--format=%s'), 'docs(phase-5): verification');
 
   r.a.set({ verifications: [verification('gaps_found'), verification('gaps_found')], plans: { [`${REL}/05-03-PLAN.md`]: gap } });
@@ -459,7 +459,7 @@ test('security: by the phase\'s signal; the auditor\'s verdict becomes SECURITY.
   const a = await gatesRig(t, { script: { audits: [SECURED] }, setup: auth });
   assert.equal(await runStep(a.ctx, 'security'), 'done');
   const [audit] = byAgent(a, 'gsd-security-auditor');
-  assert.equal(audit.argv[audit.argv.indexOf('--effort') + 1], 'high');
+  assert.equal(audit.argv[audit.argv.indexOf('--effort') + 1], 'xhigh');
   assert.ok(audit.stdin.includes('<config>asvs_level: 1, block_on: high</config>'));
   assert.ok(audit.stdin.includes('register_authored_at_plan_time: false — Retroactive-STRIDE'));
   const report = fs.readFileSync(path.join(a.phaseDir, '05-SECURITY.md'), 'utf8');

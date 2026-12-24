@@ -773,3 +773,22 @@ test('a git lock held at the complete commit: the next check redoes the end of t
   assert.equal((readMain(p, '.planning/ROADMAP.md').match(/Phase 3 complete/g) || []).length, 1);
   assert.equal(p.inMain('status', '--porcelain', '--untracked-files=no'), '');
 });
+
+// v0.13.2 (the hunt of 2026-12-24)
+test('GSD\'s state.json in git, rewritten in main by a GSD step nobody committed, holds up no merge; a change of it that is staged does', async () => {
+  const STATE = '.planning/state.json';
+  const p = laneProject({ files: { [STATE]: '{"v":1}\n', 'src/план.js': '1\n' } });
+  finishPhase(p);
+  reportReady(p);
+  p.writeMain(STATE, '{"v":2}\n');
+  p.inMain('add', STATE);
+  const m = mergeCtx(p);
+  assert.equal((await mergeReady(m.ctx, laneOf(p))).reason, `the main checkout has uncommitted changes: ${STATE}`);
+  p.inMain('reset', '-q');
+  p.writeMain('src/план.js', '2\n');
+  assert.equal((await mergeReady(m.ctx, laneOf(p))).reason, 'the main checkout has uncommitted changes: src/план.js', 'the owner\'s file, by its name');
+  p.inMain('checkout', '--', 'src/план.js');
+  const r = await mergeReady(m.ctx, laneOf(p));
+  assert.equal(r.outcome, 'merged', r.reason);
+  assert.equal(p.inMain('status', '--porcelain', '--untracked-files=no'), '');
+});

@@ -11,6 +11,7 @@ import { readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { clearCutGit, loadBuildState, setSlice } from '../lib/build-queue.mjs';
 import { runDir, slotRecordFile } from '../lib/paths.mjs';
+import { runnerFile } from '../lib/build-lane.mjs';
 import { lintSlices } from '../lib/slice-lint.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
 
@@ -200,6 +201,46 @@ test('a finished slice whose merge a held lock blocked is merged after Try again
   assert.match(out.cards[0].context, /not built again/);
   assert.ok(out.cards[0].details.some((l) => /index\.lock/.test(l)), JSON.stringify(out.cards[0].details));
   assert.deepEqual([slices(r)['05-01'].state, slices(r)['05-01'].tests, builders(r)], ['merged', 'green', 0]);
+});
+
+test('two finished slices whose merges the checkout blocks: each has its three tries and its card, also after a Try again that came too early, and the build beats meanwhile', { timeout: 180000 }, async (t) => {
+  const r = await rig({ plans: { ...ONE, '05-02': plan('05-02', 'b') } });
+  built(r, '05-01', sliceFiles('a'));
+  built(r, '05-02', sliceFiles('b'));
+  const was = fs.readFileSync(path.join(r.root, 'package.json'), 'utf8');
+  r.write('package.json', '{"name":"mine"}\n');
+  // the beat on record as each merge is refused. Refused for ever, the loop let no timer run, the test's own limit neither:
+  // the clock it reads ends it then
+  const refused = [];
+  let cards = 0;
+  const deps = {
+    ...r.deps,
+    beatMs: 20,
+    log: (l) => {
+      r.lines.push(l);
+      const id = /merge of (\S+) blocked \(checkout\)/.exec(l)?.[1];
+      if (id) refused.push({ id, cards, beat: JSON.parse(fs.readFileSync(runnerFile(r.root, '5'), 'utf8')).beat });
+    },
+    now: () => {
+      if (refused.length > 24) throw new Error(`${refused.length} refused merges and ${cards} card(s)`);
+      return new Date();
+    },
+  };
+  // the first two Try again come while the change is still there
+  const out = await resume(t, { ...r, deps }, { onCard: (q) => {
+    if (cards === 2) r.write('package.json', was);
+    cards += 1;
+    pick(r, q, 'Try again');
+  } });
+  assert.equal(out.outcome, 'done', r.lines.join('\n'));
+  assert.deepEqual(Object.values(slices(r)).map((s) => [s.state, s.tests]), [['merged', 'green'], ['merged', 'green']]);
+  assert.deepEqual([builders(r), out.cards.length >= 3 && out.cards.length <= 4], [0, true], r.lines.join('\n'));
+  assert.equal(refused.filter((x) => !x.cards).length, 6, 'three tries each before the first card is answered');
+  for (const id of ['05-01', '05-02']) {
+    const beats = refused.filter((x) => x.id === id).map((x) => x.beat);
+    assert.ok(beats.length >= 3, r.lines.join('\n'));
+    assert.equal(new Set(beats).size, beats.length, `the build beats between two tries of ${id}`);
+  }
 });
 
 const QUESTION = 'Need you.\n## OWNER QUESTION\nQuestion: Which greeting should the bot use?\nContext: Two styles fit.\nOptions:\n1. Formal: Hello, Ann (recommended)\n2. Casual: Hi, Ann';

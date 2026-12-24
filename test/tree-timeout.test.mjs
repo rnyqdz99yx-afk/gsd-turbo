@@ -6,8 +6,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpDir } from './helpers/tmp.mjs';
 import { resolveBash } from '../lib/which.mjs';
-import { endLinked } from '../lib/win-job.mjs';
-import { treeTimedOut } from '../lib/build-queue.mjs';
+import { NO_JOB, endLinked } from '../lib/win-job.mjs';
+import { runMergeTests, treeTimedOut } from '../lib/build-queue.mjs';
+import { gitIn } from './helpers/slots.mjs';
 
 const TREE = path.resolve('lib/tree-timeout.mjs');
 
@@ -195,11 +196,14 @@ function madeUp({ ms = 0 } = {}) {
     '',
   ].join('\n'));
   put('run.mjs', [
-    "import { spawn } from 'node:child_process';",
+    "import { execFileSync, spawn } from 'node:child_process';",
     `import { joinRun } from ${JSON.stringify(new URL('../lib/win-job.mjs', import.meta.url).href)};`,
+    // (the real one has asked git before: Node has a job of its own for what it starts from then on)
+    "execFileSync('git', ['--version'], { windowsHide: true });",
     "spawn(process.execPath, ['runner.cjs', 'leaf', 'service'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();",
-    'if (!(await joinRun())) process.exit(9);',
-    `spawn(${JSON.stringify(bash)}, ['-c', 'npm test'], { stdio: 'inherit', windowsHide: true }).on('close', (code) => { process.exitCode = code; });`,
+    'const start = await joinRun();',
+    'if (!start) process.exit(9);',
+    `process.exitCode = (await start(${JSON.stringify(bash)}, ['-c', 'npm test'], { env: process.env })).code;`,
     '',
   ].join('\n'));
   return dir;
@@ -222,7 +226,7 @@ const until = async (what, ms = 45000) => {
 function wrapped(t, dir, { limit = 90000, preload = '', args = ['run.mjs'] } = {}) {
   const pre = path.join(dir, 'pre.cjs');
   fs.writeFileSync(pre, `const cp = require('node:child_process');\n${preload}\nrequire('node:module').syncBuiltinESMExports();\n`);
-  const w = spawn(process.execPath, ['--require', pre, TREE, String(limit), '--whole-tree', process.execPath, ...args], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const w = spawn(process.execPath, ['--require', pre, TREE, String(limit), `--whole-tree=${path.join(dir, 'no-job')}`, process.execPath, ...args], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let out = '';
   for (const s of [w.stdout, w.stderr]) s.on('data', (d) => { out += d; });
   t.after(() => {
@@ -259,6 +263,40 @@ test('#64 a run that ends by itself leaves what its tests started and left, with
   k.w.kill();
   assert.ok(await until(() => k.alive().length === 1, 15000), k.alive().join(', '));
   assert.deepEqual(k.alive(), ['service']);
+});
+
+test('#64 the real way, from the build to npm: a green run leaves the daemon its tests started', { skip: noJob, timeout: 120000 }, async (t) => {
+  const root = tmpDir('tree-real');
+  const put = (name, text) => {
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+    fs.writeFileSync(path.join(root, name), text);
+  };
+  put('package.json', JSON.stringify({ name: 'made-up', scripts: { test: 'node tests.cjs' } }));
+  put('tests.cjs', "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true, stdio: 'ignore', windowsHide: true });\nc.unref();\nconsole.log('daemon ' + c.pid + ' ' + process.env.TURBO_TREE_JOIN);\n");
+  put('.planning/turbo/config.json', JSON.stringify({ test: { full: 'npm test' } }));
+  gitIn(root, 'init', '-q');
+  gitIn(root, 'add', '-A');
+  gitIn(root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'x');
+  const r = await runMergeTests(root, tmpDir('tree-real-run'), '5');
+  const text = fs.readFileSync(r.log, 'utf8');
+  const [, pid, join] = /^daemon (\d+) (\S+)/m.exec(text) ?? [];
+  assert.deepEqual([r.green, join], [true, 'undefined'], text);
+  t.after(() => alive(Number(pid)) && process.kill(Number(pid), 'SIGKILL'));
+  await delay(1000);
+  assert.equal(alive(Number(pid)), true, text);
+  assert.equal(fs.existsSync(NO_JOB), false, 'it had its job');
+});
+
+test('#64 a PowerShell that never answers costs its time once: the note it leaves keeps the next run from asking', { skip: noJob, timeout: 120000 }, async (t) => {
+  const dir = madeUp();
+  fs.writeFileSync(path.join(dir, 'joins.mjs'), `import { joinRun } from ${JSON.stringify(new URL('../lib/win-job.mjs', import.meta.url).href)};\nconst start = await joinRun();\nconsole.log(start ? 'asked' : 'not asked');\n`);
+  const mute = "const { spawn } = cp; cp.spawn = (cmd, a, o) => (cmd === 'powershell.exe' ? (console.log('powershell'), spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], o)) : spawn(cmd, a, o));";
+  const first = wrapped(t, dir, { preload: mute, args: ['joins.mjs'] });
+  assert.equal(await first.over, 0);
+  assert.equal(first.out(), 'powershell\nasked\n');
+  const next = wrapped(t, dir, { preload: mute, args: ['joins.mjs'] });
+  assert.equal(await next.over, 0);
+  assert.equal(next.out(), 'not asked\n');
 });
 
 test('#64 a run whose processes went with their holder is red, though Windows gives them exit code 0', { skip: noJob, timeout: 120000 }, async (t) => {

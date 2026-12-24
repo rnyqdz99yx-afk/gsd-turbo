@@ -110,6 +110,8 @@ test('a fixture read by a name put together leads to the tests that hold the nam
   }
   const source = { 'src/state.js': '', 'test/state.test.js': `${T}import '../src/state.js'`, 'src/plan.js': 'export const at = (dir, name) => `${dir}${name}.js`;', 'test/plan.test.js': `${T}import { at } from '../src/plan.js'; at('/x/', 'state');` };
   assert.deepEqual(chosen(source, 'src/state.js'), ['test/state.test.js'], 'a source that puts a name of code together');
+  // from the folder the tests run in
+  assert.deepEqual(chosen({ ...files, 'test/x.test.js': `${T}const read = (n) => readFileSync(\`./test/fixtures/\${n}.json\`);${uses}` }, 'test/fixtures/rules.json'), ['test/direct.test.js', 'test/x.test.js']);
   // the held name is the part that is put in; such a guess never stands for a test of the file's own
   const part = { ...files, 'test/x.test.js': `${T}const read = (n) => readFileSync(new URL(\`\${n}.input.json\`, base())); read('rules');` };
   assert.deepEqual(chosen(part, 'test/fixtures/cases/rules.input.json'), ['test/direct.test.js', 'test/x.test.js']);
@@ -242,6 +244,10 @@ test('an index behind a path no file of the project ends in: an alias turbo cann
     const all = { ...files, 'test/x.test.ts': say };
     assert.deepEqual(vitestOf(all, 'src/lib/server/db.ts'), [...own, 'test/x.test.ts'], say);
     assert.equal(vitestOf({ 'src/page/index.ts': '', 'test/x.test.ts': say }, 'src/page/index.ts'), 'full: no related test for src/page/index.ts', say);
+  }
+  // './' of a program that is started is the folder the tests run in, not the test's own
+  for (const say of ["spawnSync('node', ['./dist/index.js']);", "spawnSync('node', ['./dist/server/index.js']);", "const m = await import(path.resolve('./dist/index.js'));", "execSync('node ./dist/index.js --help');"]) {
+    assert.deepEqual(vitestOf({ ...files, 'test/x.test.ts': say }, 'src/lib/server/db.ts'), [...own, 'test/x.test.ts'], say);
   }
   // an installed package's is none of the project's
   const pad = { ...files, 'test/x.test.ts': "const P = path.join(root(), 'app', 'node_modules', 'pad', 'index.js'); say('left-pad/index.js');" };

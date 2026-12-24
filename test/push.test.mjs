@@ -2234,6 +2234,26 @@ test('v0.13.2: once the phase that holds the card is pushed by hand, the others 
   assert.deepEqual([Boolean(b.rec4().card), b.rec4().sameAs, b.rec5().card, b.notes.filter((n) => n.key === 'pushRefused').map((n) => n.vars.phase)], [true, undefined, undefined, ['3', '4']]);
 });
 
+test('a push the owner asks for again (their resume) after «I will push it myself» and that finds the same is asked about again, not refused without a word (v0.13.2)', async () => {
+  const { r, ctx, rec } = await refusedWithCard();
+  answerQuestion({ root: r.root, phase: '3', id: rec.card, option: handOpt(openCards(r)[0]), by: 'telegram', now: later(1), commit: NO_COMMIT });
+  await pushTick(ctx, later(2));
+  // the next wave asks nothing: the owner has said that they see to it
+  r.commit('src/ok.mjs', 'export const ok = 1;\n');
+  ask(r, ctx.config.push);
+  await pushTick(ctx, later(3));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, openCards(r).length], ['refused', 0]);
+  const again = () => requestPush({ root: r.root, phase: '3', settings: ctx.config.push, git: r.git, now: later(4), again: true });
+  again();
+  await pushTick(ctx, later(5));
+  const card = readJson(recordFile(r.root, '3')).card;
+  assert.deepEqual([openCards(r).map((q) => q.id), card === rec.card], [[card], false]);
+  // a card that still waits is not asked twice
+  again();
+  await pushTick(ctx, later(6));
+  assert.deepEqual(openCards(r).map((q) => q.id), [card]);
+});
+
 test('#43: the card\'s allow is never taken by turbo, a standing rule or the assistant, and an answer about another refusal allows nothing', async () => {
   const { r, ctx, rec } = await refusedWithCard();
   const id = rec.card;

@@ -607,6 +607,18 @@ test('v0.13.2: a secret in a UTF-16 file is refused, in either byte order, with 
   assert.deepEqual([...fps.values()].filter((w) => w.file === 'a-le-mark.txt').map((w) => [w.kind, w.line]).sort(), [['credential assignment', 2], ['github token', 1], ['private key', 3]]);
 });
 
+// J4-8 of the hunt of 2026-12-24
+test('v0.13.2: a value a test makes up is no finding in a test file or a folder of tests; the same line in the program is, and so is a real-looking value in a test', () => {
+  const r = pushRepo();
+  const made = `{ ${['token', "'tok-modelA'"].join(': ')} }`;
+  for (const file of ['backend/test/hub.test.js', 'tests/conftest.py', 'src/__tests__/a.ts', 'src/hub.spec.ts', 'test/fixtures/models.json']) r.commit(file, `x = ${file.endsWith('json') ? made.replace(/'/g, '"') : made}\n`);
+  assert.deepEqual(scanRange(r.git, 'origin/main', r.sh('rev-parse', 'HEAD')), []);
+  r.commit('src/hub.js', `x = ${made}\n`);
+  r.commit('src/latest/hub.js', `x = ${made}\n`);
+  r.commit('backend/test/real.test.js', `x = { ${['token', `'${createHash('sha256').update('real in a test').digest('hex')}'`].join(': ')} }\n`);
+  assert.deepEqual(scanRange(r.git, 'origin/main', r.sh('rev-parse', 'HEAD')).map((f) => f.file), ['backend/test/real.test.js', 'src/hub.js', 'src/latest/hub.js']);
+});
+
 test('#44: a root commit in the range is scanned whole with log.showRoot off, and a project in a subfolder reads every path with diff.relative on', () => {
   const r = pushRepo();
   const tip = r.sh('rev-parse', 'HEAD');

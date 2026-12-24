@@ -368,6 +368,60 @@ test('v0.13.2: the literal of a camelCase key counts by its shape in code, data 
   assert.equal(plainCredential(kv('db_password', "'gray-500'", ': ')), true);
 });
 
+// J4-8 of the hunt of 2026-12-24: the push of eight of nine phases in a row was refused, most of them for a value a test
+// makes up. In a test file a quoted literal of plain words is none when one of them says so.
+test('v0.13.2: in a test file a literal whose words say it is made up is no credential; any other literal is, and so is each of them elsewhere', () => {
+  const made = [
+    kv('token', "'tok-modelA'", ': '), kv('token', "'wrong-token'", ': '), kv('secret', "'SYNTH-SECRET'", ': '), kv('password', "'synthetic-pass'", ': '),
+    kv('password', "'invented-password'", ': '), kv('secret', "'MARKER'", ': '), kv('const secret', "'Invented goal one';"), kv('apiKey', "'test-captcha-key-0000'", ': '),
+    kv('const TOKEN', "'bad-token';"), kv('api_key', '`fake_key_1`', ': '),
+    `hub.push({ id: '96', ${kv('token', "'tok-modelF'", ': ')}, name: 'Model-F1' });`,
+    `const ${kv('token', "opts.token || 'tok-b1';")}`,
+  ];
+  for (const line of made) {
+    assert.equal(codeCredential(line, { test: true }), false, line);
+    assert.equal(codeCredential(line), true, `in the program: ${line}`);
+  }
+  assert.equal(plainCredential(kv('"token"', '"tok-modelA"', ': '), { test: true }), false);
+  assert.equal(plainCredential(kv('"token"', '"tok-modelA"', ': ')), true);
+  const real = [
+    kv('password', `'S3cret-${'x9'.repeat(2)}'`, ': '), kv('token', `'${HEX.slice(0, 32)}'`, ': '), kv('token', `'test-${WORD.slice(0, 24)}'`, ': '),
+    // a passphrase, also with a word of the list in it; a password chosen for a test account; one word and a number
+    kv('password', "'blue-house-garden'", ': '), kv('password', "'wrong-horse-battery-staple'", ': '), kv('password', "'test-account-pass'", ': '), kv('password', "'test1234'", ': '),
+    kv('secret', "'my-test-secret'", ': '), kv('token', "'three-plain-words'", ': '), kv('token', "'user-auth-token-456'", ': '), kv('token', "'tok-xKqPzRtWmN'", ': '), kv('token', "'tok-qwzxkvjpqrtwmnv'", ': '),
+    // a made-up value never hides what is joined to it, or a later key
+    kv('token', `'wrong-token' + '${'m4'.repeat(4)}'`, ': '), `{ ${kv('token', "'wrong-token'", ': ')}, ${kv('password', `'${'k9'.repeat(5)}'`, ': ')} }`,
+    // bare: judged as in any code file
+    kv('token', WORD.slice(0, 24)),
+  ];
+  for (const line of real) assert.equal(codeCredential(line, { test: true }), true, line);
+});
+
+test('v0.13.2: the name of an encoding or a cipher in an expression is no credential', () => {
+  for (const name of ['base64url', 'utf16le', 'aes-256-gcm', 'SHA-256']) {
+    assert.equal(codeCredential(`const ${kv('secret', `make(32).toString('${name}');`)}`), false, name);
+  }
+  assert.equal(codeCredential(`const ${kv('secret', "create('base64url9x');")}`), true);
+});
+
+test('v0.13.2: in prose a call of quoted code and a file name are no credential; a word in brackets, a value in a call and hyphened words are', () => {
+  const none = [
+    kv('`secret', 'lib.fn(32)`'), kv('Token', "`randomBytes(32).toString('base64url')`"), kv('`m.token', "crypto.randomBytes(24).toString('hex')`, then renamed"),
+    kv('`const password', "document.getElementById('login-password').value`"),
+    kv('secret', 'backend/test/admin-login.test.js', ': '), kv('the token', '`frontend/admin-page.html:898-907`', ': '), kv('pass', '`run-stats.cjs`'),
+    kv('password', '46-UAT.md', ': '),
+  ];
+  for (const line of none) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(proseCredential(line), false, line);
+  }
+  const found = [
+    kv('password', 'Summer(2024)'), kv('password', 'hunter(2024)'), kv('password', 'summer.house(2024)', ': '), kv('secret', `lib.fn(${WORD.slice(0, 24)})`), kv('secret', `lib.fn(32, "${'m4'.repeat(4)}")`),
+    kv('secret', 'lib.fn(x9k2m4)'), kv('token', `${WORD.slice(0, 24)}.md`, ': '), kv('password', 'x9k2/m4q7.txt', ': '), kv('token', 'rotate-monthly', ': '), kv('SECRET', 'backend/a.js', '='),
+  ];
+  for (const line of found) assert.equal(proseCredential(line), true, line);
+});
+
 test('#44: code files by their extension, any case; env, ini, yaml, properties, shell, json, markdown and extensionless files are not', () => {
   for (const file of ['src/a.mjs', 'A.JS', 'b.ts', 'c.tsx', 'd.py', 'e.go', 'f.rb', 'g.java', 'h.cs', 'i.php', 'j.rs', 'k.kt']) assert.equal(isCodeFile(file), true, file);
   for (const file of ['.env', 'app/.env.local', 'cfg/app.ini', 'k8s/app.yaml', 'x.yml', 'db.properties', 'run.sh', 'a.json', 'README.md', 'Dockerfile', '.dbrc', '.js', 'notes.txt', '']) {

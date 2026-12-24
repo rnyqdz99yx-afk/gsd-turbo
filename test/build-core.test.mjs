@@ -455,6 +455,11 @@ test('the red card: the same red, another red or a part of it; an environment si
   // v0.13.1: «the same result» only for the same tests
   assert.match(ctx({ now: ['a'], retested: { same: true, both: 1 } }), /One more run gave the same result\./);
   assert.match(ctx({ now: ['a'], retested: { same: false, both: 0 } }), /One more run of the same code failed in other tests; red in both runs: 0\./);
+  // the independent read of 0.13.1: «red in both runs: 0» of a second run that named no test (ended at its time limit)
+  const ended = ctx({ now: [], variant: 'timeout', timedOut: { min: 30 }, retested: { same: false, both: null } });
+  assert.match(ended, /One more run of the same code ended another way than the one before it\./);
+  assert.doesNotMatch(ended, /red in both runs/);
+  assert.match(ctx({ now: [], whole: true, retested: { same: false, both: null } }, 'ru'), /Повторный прогон того же кода закончился иначе, чем предыдущий\./);
   assert.match(ctx({ now: ['a'], retested: { same: false, both: 2 } }, 'ru'), /упал на других тестах; красных в обоих прогонах: 2\./);
   assert.equal(ctx({ now: ['f.js > a', 'a'], before: ['f.js > a', 'a'] }), 'Red tests now: 1. They are the same tests as before the fix: it did not help.');
   assert.equal(ctx({ now: ['f.js > b', 'b'], before: ['f.js > a', 'a', 'g.js > c', 'c'] }), 'Red tests now: 1. They are other tests: the ones that failed before the fix (2) are green now.');

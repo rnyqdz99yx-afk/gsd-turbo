@@ -220,6 +220,16 @@ test('a retest after a fixer that changed nothing, ended by the time limit: one 
   assert.match(r.lines.join('\n'), /: the fixer changed nothing, yet the red is not the one before \(1 red test\(s\) before, a run red as a whole now\): the same code gave two results, so one run more before the owner is asked$/m);
 });
 
+// The independent read of 0.13.1: the card then said «failed in other tests; red in both runs: 0» of a run that named none
+test('a retest ended by the time limit, then one run more that finishes red: the card says that the two ended differently', LIMIT, async (t) => {
+  const { r, ctx, runs } = await slowSlice(t, { runs: ['red', 'hang', 'red'], fixes: [{ files: {}, result: 'nothing to change' }] });
+  const seen = answerAll(t, r.root, 2);
+  assert.equal(await runStep(ctx, 'build'), 'stopped', r.lines.join('\n'));
+  assert.deepEqual([fixers(r).length, runs(), seen.length], [1, 3, 1]);
+  assert.match(seen[0].context, /One more run of the same code ended another way than the one before it\./);
+  assert.doesNotMatch(seen[0].context, /red in both runs/);
+});
+
 // The read of round 2, F4: that run more is the rule for a red that moved. A red before the fixer that was itself red as
 // a whole and named no test (a crash) is the same red as a run the time limit ended, which names none either: the time
 // limit's card at once, no run more (docs/reference.md says so)

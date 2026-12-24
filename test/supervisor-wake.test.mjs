@@ -701,6 +701,28 @@ test('liveness: a command in flight within its timeout is never stall-woken (a w
   assert.equal(h.resumed.length, 2);
 });
 
+// 0.13.1: a call from before the last stop of the session counts no more, and a wait for the usage limit stops nothing: a
+// helper's command goes on, and its end may bring the session back before the reset.
+test('liveness: a helper\'s long command that was in flight when a wait for the usage limit began still keeps the lane busy once the session goes on by itself', async () => {
+  const h = harness();
+  let s = await tick(fresh(), h.ctx);
+  h.advance(1);
+  const start = h.now().getTime();
+  const stop = { limit: '5-hour', resets: 'soon', atMs: start };
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop.atMs > sinceMs ? stop : null);
+  h.agents[0].state = 'blocked';
+  h.activity = { lastMs: start, active: 0, calls: inFlight(start, 3600000) };
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.ok(s.lane.limit.until);
+  h.agents[0].state = 'working';
+  for (let i = 0; i < 8; i++) {
+    h.advance(5);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([h.resumed.length, h.notes], [0, []], 'a wake would end the command');
+});
+
 test('liveness: a lane whose turn ended while a nested helper runs a long command waits for it: neither blocked nor woken', async () => {
   const h = harness();
   let s = await tick(fresh(), h.ctx);

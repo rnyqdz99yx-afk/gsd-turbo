@@ -179,6 +179,101 @@ test('#53 --merge: a package script with no package.json ever committed has noth
   assert.notEqual(gone.code, 0, gone.text);
 });
 
+// the independent read of 0.13.1: `npm --prefix backend test` reads backend/package.json, and turbo looked for one in the
+// root, found none, and counted the merge green with no test run
+test('#53 --merge: only a plain package script is skipped with no package.json; one pointed at another directory, or with shell syntax, runs', async () => {
+  const repo = tmpGitRepo();
+  const git = gitIn(repo);
+  const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), s); };
+  const commit = (m) => { git('add', '-A'); git('commit', '-q', '-m', m); };
+  const main = git('rev-parse', '--abbrev-ref', 'HEAD');
+  // the manifest is the backend's, and its test is red
+  w('backend/package.json', JSON.stringify({ name: 'b', scripts: { test: 'node -e "process.exit(1)"' } }));
+  commit('c1');
+  git('checkout', '-q', '-b', 'slice');
+  w('backend/a.js', 'module.exports = 1;\n');
+  commit('slice');
+  git('checkout', '-q', main);
+  git('merge', '-q', '--no-ff', '-m', 'slice', 'slice');
+  const sha = git('rev-parse', 'HEAD');
+  const run = async (full) => {
+    w('.planning/turbo/config.json', JSON.stringify({ test: { full } }));
+    const logs = [];
+    const code = await runTestChanged({ root: repo, env: {}, stdio: 'ignore', log: (l) => logs.push(l), merge: sha });
+    return { code, text: logs.join('\n') };
+  };
+  for (const full of ['npm --prefix backend test', 'npm test --prefix backend', 'cd backend && npm test', 'pnpm -C backend test', 'yarn --cwd backend test', 'bun test', 'npm test && echo done']) {
+    const r = await run(full);
+    assert.notEqual(r.code, 0, `${full}: ${r.text}`);
+    assert.doesNotMatch(r.text, /nothing to run/, full);
+  }
+  for (const full of ['npm test', ' npm run test:unit ', 'pnpm test', 'yarn run test']) {
+    const r = await run(full);
+    assert.equal(r.code, 0, `${full}: ${r.text}`);
+    assert.ok(r.text.includes(`skip: no package.json yet: \`${full.trim()}\` has nothing to run`), r.text);
+  }
+});
+
+// H6-3 of the hunt of 2026-12-24: the marker was written from a record the skipped directory did not have: the green merge
+// ended as a crash, and no later one could get past it
+test('#53 --merge with a list in test.full: one directory green, another with no package.json yet: green, and the marker holds the first alone', async () => {
+  const repo = tmpGitRepo();
+  const git = gitIn(repo);
+  const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), s); };
+  w('.planning/turbo/config.json', JSON.stringify({ test: { full: [{ dir: 'backend', command: 'npm test' }, { dir: 'web', command: 'npm test' }] } }));
+  w('backend/package.json', JSON.stringify({ name: 'b', scripts: { test: 'node -e 0' } }));
+  w('web/readme.md', 'later\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'c1');
+  const logs = [];
+  const run = (merge) => runTestChanged({ root: repo, env: {}, stdio: 'ignore', log: (l) => logs.push(l), merge });
+  const sha = mergeIn(repo, () => w('backend/a.js', 'module.exports = 1;\n'));
+  assert.equal(await run(sha), 0, logs.join('\n'));
+  assert.match(logs.join('\n'), /web: skip: no web\/package\.json yet: `npm test` has nothing to run/);
+  assert.deepEqual(readMarker(repo), { entries: { backend: { fullSha: git('rev-parse', 'HEAD'), targetedSince: 0, command: 'npm test' } } });
+  // the next one, with that marker
+  assert.equal(await run(mergeIn(repo, () => w('web/index.html', '<p>\n'))), 0, logs.join('\n'));
+});
+
+// H6-4 of the hunt of 2026-12-24: a new app from a template with no test script, or `npm init -y`: every merge was red as a
+// whole, and that red held the slice which adds the script
+test('--merge: a package.json with no such script yet, or npm\'s stub, has nothing to run; a script taken away, a bin, or a full run, is red', async () => {
+  const STUB = 'echo "Error: no test specified" && exit 1';
+  const rig = (scripts, full = 'npm test') => {
+    const repo = tmpGitRepo();
+    const git = gitIn(repo);
+    const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), s); };
+    const pkg = (x) => w('package.json', JSON.stringify({ name: 't', scripts: x }));
+    w('.planning/turbo/config.json', JSON.stringify({ test: { full } }));
+    if (scripts) pkg(scripts);
+    git('add', '-A'); git('commit', '-q', '-m', 'c1');
+    const run = async (change, env = {}) => {
+      const logs = [];
+      const merge = change ? mergeIn(repo, () => change({ w, pkg })) : null;
+      const code = await runTestChanged({ root: repo, env, stdio: 'ignore', log: (l) => logs.push(l), merge });
+      return { code, text: logs.join('\n') };
+    };
+    return run;
+  };
+  const code = ({ w }) => w('src/a.js', 'module.exports = 1;\n');
+  const nothing = async (run, change, script = 'test') => {
+    const r = await run(change);
+    assert.equal(r.code, 0, r.text);
+    assert.ok(r.text.includes(`skip: package.json has no ${script} script yet: `), r.text);
+  };
+  const vite = rig({ dev: 'vite' });
+  await nothing(vite, code);
+  assert.notEqual((await vite(null, { TURBO_FULL: '1' })).code, 0, 'the full run says that the script is missing');
+  // the slice that adds it is tested by it; taking it away again is red
+  assert.equal((await vite(({ pkg }) => pkg({ test: 'node -e 0' }))).code, 0);
+  const gone = await vite(({ pkg }) => pkg({ dev: 'vite' }));
+  assert.notEqual(gone.code, 0, gone.text);
+  await nothing(rig({ test: STUB }), code);
+  await nothing(rig(null), ({ pkg }) => pkg({ test: STUB }));
+  await nothing(rig({ dev: 'vite' }, 'npm run test:unit'), code, 'test:unit');
+  // a word that need not be a script: npm's own command, and what yarn finds among the installed programs
+  for (const full of ['npm ci', 'yarn jest', 'yarn run jest']) assert.doesNotMatch((await rig({ dev: 'vite' }, full)(code)).text, /has nothing to run/, full);
+});
+
 test('--merge refuses what is no merge on this branch', async () => {
   const { repo, git, w } = greenRepo();
   const r = runner(repo);

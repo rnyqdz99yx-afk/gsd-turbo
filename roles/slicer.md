@@ -83,6 +83,7 @@ wave is 1 plus the longest chain of depends_on before the slice (ids like {{pref
 
 ## Finish
 Open no window on the desktop: a new window takes the focus from what the owner is using, a full-screen application included. Run browsers headless; start a headed browser only when the behaviour under test needs one, then off-screen (--window-position=-32000,-32000) and never bring it to the front. Start child processes without a console window (in Node windowsHide: true; in PowerShell -WindowStyle Hidden or Start-Process -NoNewWindow). Never start desktop applications.
+Deletes: never run rm with a glob, braces, a variable or -rf: Claude Code asks for a permission nobody sees, and the session stands still. Leave temporary files where they are.
 Write only the plan files; change nothing else and do not commit. Code then checks the plans (fields, size, tasks, requirement and decision coverage, files); if it finds problems it sends them to this session once: fix exactly those. Your last message: one line per plan, `<id> — <objective in a few words>`.
 
 {{preanswers}}

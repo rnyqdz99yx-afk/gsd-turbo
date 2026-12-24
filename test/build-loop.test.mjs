@@ -480,6 +480,43 @@ test('#48: a first red its slice\'s own plan declares until a later slice is put
   assert.deepEqual([r.ctx.state.red, r.ctx.state.pendingRed ?? null], [null, null]);
 });
 
+// v0.13.1 (a project of turbo's user): a guard compares the code with a report; the slice that renews the report edits no test file
+const GUARD = "const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('guard', () => assert.equal(require('../src/a.js')(), Number(fs.readFileSync('data/report.txt', 'utf8'))));\n";
+const guardRig = (t, { listed, report = '2\n', fixes = [] }) => loopRig(t, {
+  plans: {
+    '05-01': compactPlan({ id: '05-01', files: ['src/a.js'], extra: listed ? [`expected_red: ["${listed}"]`] : [] }),
+    '05-02': compactPlan({ id: '05-02', files: ['data/report.txt'], wave: 2, deps: ['05-01'] }),
+  },
+  before: (x) => {
+    for (const [f, text] of Object.entries({ ...src('a', 1), 'test/a.test.js': GUARD, 'data/report.txt': '1\n' })) x.write(f, text);
+    x.commit('feat: a, its report and the guard');
+  },
+  slices: { '05-01': { files: src('a', 2) }, '05-02': { files: { 'data/report.txt': report } } },
+  script: { fixes },
+});
+
+test('expected_red: a red whose tests the plan lists waits for the slice that closes it, though that one edits no test', async (t) => {
+  const r = await guardRig(t, { listed: '05-02: test/a.test.js' });
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([asked, fixerActs(r)], [[], 0]);
+  assert.match(logOf(r), /tests red after 05-01 \(.*guard.*\): the plan of 05-01 lists it as expected until 05-02; put off/);
+  assert.deepEqual([r.ctx.state.red, r.ctx.state.pendingRed ?? null], [null, null]);
+});
+
+test('expected_red: still red once its closing slice is merged is a red as any other; a test it does not list keeps its fixer', async (t) => {
+  const still = await guardRig(t, { listed: '05-02: test/a.test.js', report: '3\n', fixes: [{ files: src('a', 3), message: 'fix(05): a', result: 'fixed' }] });
+  const a = stopOnCard(t, still);
+  assert.equal(await runStep(still.ctx, 'build'), 'done', still.lines.join('\n'));
+  assert.deepEqual([a, fixerActs(still)], [[], 1]);
+  assert.ok(logOf(still).indexOf('fixing the red tests') > logOf(still).indexOf('merged 05-02'), 'not before the closing slice');
+  const other = await guardRig(t, { listed: '05-02: test/b.test.js', fixes: [{ files: src('a', 1), message: 'fix(05): a', result: 'fixed' }] });
+  stopOnCard(t, other);
+  await runStep(other.ctx, 'build');
+  assert.ok(logOf(other).indexOf('fixing the red tests after 05-01') > 0, other.lines.join('\n'));
+  assert.doesNotMatch(logOf(other), /lists it as expected/);
+});
+
 test('#48: a plan whose Decision (slicer) line names no slice ahead (a date is none) keeps the first red\'s fixer', async (t) => {
   const r = await declaredRig(t, '- Decision (slicer): a returns 2 — the owner ruling of 2026-05-02.');
   const asked = stopOnCard(t, r);

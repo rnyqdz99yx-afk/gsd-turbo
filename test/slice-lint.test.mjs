@@ -23,7 +23,7 @@ const lint = (root, gsdOpts = {}, opts = {}) => {
 test('the limits and the kinds of problem', () => {
   assert.equal(SLICE_MAX_BYTES, 8192);
   assert.equal(SLICE_MAX_TASKS, 5);
-  assert.deepEqual([...LINT_KINDS], ['phase', 'empty', 'size', 'structure', 'tasks', 'files', 'depends', 'coverage', 'decisions', 'cycle', 'gsd']);
+  assert.deepEqual([...LINT_KINDS], ['phase', 'empty', 'size', 'structure', 'tasks', 'files', 'depends', 'expected_red', 'coverage', 'decisions', 'cycle', 'gsd']);
 });
 
 test('two clean slices pass, and the gsd-tools arguments are relative paths without --raw', () => {
@@ -231,6 +231,17 @@ test('depends_on that names no slice, and cycles', () => {
   assert.deepEqual(lint(phase({ p1: { deps: ['05-01'] } })).r.problems, [{ plan: '05-01', kind: 'depends', detail: 'depends_on names the slice itself' }]);
   const r = lint(phase({ p1: { deps: ['05-02'] } })).r;
   assert.deepEqual(r, { ok: false, problems: [{ plan: null, kind: 'cycle', detail: 'depends_on cycle among: 05-01, 05-02' }], edges: [] });
+});
+
+test('expected_red names a slice built on this one and one exact test file', () => {
+  const of = (entry, p2 = { deps: ['05-01'] }) => lint(phase({ p1: { extra: [`expected_red: ["${entry}"]`] }, p2 })).r.problems.map((p) => [p.plan, p.kind, p.detail]);
+  assert.deepEqual(of('05-02: test/a.test.js'), []);
+  const bad = (why) => [['05-01', 'expected_red', why]];
+  assert.deepEqual(of('test/a.test.js'), bad('expected_red test/a.test.js: write each entry as "<slice id>: <test file>"'));
+  assert.deepEqual(of('05-09: test/a.test.js'), bad('expected_red 05-09: test/a.test.js: 05-09 is no slice of phase 5'));
+  assert.deepEqual(of('05-01: test/a.test.js'), bad('expected_red 05-01: test/a.test.js: names the slice itself'));
+  assert.deepEqual(of('05-02: test/a.test.js', { deps: [] }), bad('expected_red 05-02: test/a.test.js: 05-02 does not depend on this slice, so it may be merged before it'));
+  assert.deepEqual(of('05-02: test/*.test.js'), bad('expected_red 05-02: test/*.test.js: a glob or a directory, not an exact path'));
 });
 
 test('shared files become edges, not problems', () => {

@@ -163,12 +163,12 @@ test('builder prompt carries the rules the spec fixes', () => {
 });
 
 // 2026-12-04: 512 bytes more for the no-window rule
-// v0.11.19: 9024 for en and 10048 with Russian instructions (the owner's product-decision rule)
-test('slicer prompt: the phase, the plan files to write, within 9024 bytes (en; 10048 with Russian instructions)', () => {
+// v0.11.19: 9024 for en and 10048 with Russian instructions (the owner's product-decision rule); v0.13.1: 256 more (expected_red)
+test('slicer prompt: the phase, the plan files to write, within 9280 bytes (en; 10304 with Russian instructions)', () => {
   const p = rolePrompt('slicer', slicerCtx());
-  assert.ok(Buffer.byteLength(p) <= 10048, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 10304, `${Buffer.byteLength(p)} bytes`);
   const en = rolePrompt('slicer', slicerCtx({ lang: 'en' }));
-  assert.ok(Buffer.byteLength(en) <= 9024, `${Buffer.byteLength(en)} bytes`);
+  assert.ok(Buffer.byteLength(en) <= 9280, `${Buffer.byteLength(en)} bytes`);
   for (const s of [
     'Goal: Owner questions from',
     `1. ${INFO6.successCriteria[0]}`,
@@ -247,8 +247,8 @@ test('slicer prompt: signals in L1\'s words are not repeated, and stay short', (
 // v0.6.1: the decide rule and the language line grew the slicer prompt; Russian instructions take two bytes a letter
 // v0.8.1: 9472 for en (two rules more: the pinned files, the owner's live steps)
 // 2026-12-04: 9984 for en and 10752 for ru (the no-window rule)
-// v0.11.19: 10368 for en and 11392 for ru (the owner's product-decision rule)
-test('slicer prompt: the worst case stays within 10368 bytes (en) and 11392 (ru)', () => {
+// v0.11.19: 10368 for en and 11392 for ru (the owner's product-decision rule); v0.13.1: 256 more (expected_red)
+test('slicer prompt: the worst case stays within 10624 bytes (en) and 11648 (ru)', () => {
   const ctx = slicerCtx({
     info: { ...INFO6, needsResearchItems: TOPICS },
     researchPath: undefined,
@@ -261,7 +261,7 @@ test('slicer prompt: the worst case stays within 10368 bytes (en) and 11392 (ru)
   const p = rolePrompt('slicer', { ...ctx, info: { ...ctx.info, needsResearchItems: [] }, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const q = rolePrompt('slicer', { ...ctx, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const e = rolePrompt('slicer', { ...ctx, lang: 'en', findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
-  for (const [x, cap] of [[p, 11392], [q, 11392], [e, 10368]]) {
+  for (const [x, cap] of [[p, 11648], [q, 11648], [e, 10624]]) {
     assert.ok(x.includes('## Gap round') && x.includes('Security: ') && x.includes('## Owner answers given ahead') && x.includes('"(accepts)"'));
     assert.ok(Buffer.byteLength(x) <= cap, `${Buffer.byteLength(x)} bytes`);
   }

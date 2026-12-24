@@ -321,6 +321,13 @@ test('two packages with the same alias, one of them set where turbo cannot read 
 test('a part of an import only the run knows, behind an alias turbo cannot read or the name of a package', () => {
   const files = { 'src/lib/words/en.ts': '', 'src/lib/words/en.test.ts': "import './en';", 'src/a.test.ts': 'const w = await import(`$lib/words/${lang}.ts`);', 'src/b.test.ts': 'const w = await import(`$lib/tunes/${lang}.ts`);' };
   assert.deepEqual(vitestOf(files, 'src/lib/words/en.ts'), ['src/a.test.ts', 'src/lib/words/en.test.ts']);
+  // nothing fixed behind the alias: a guess of a test, which never stands for a test of the file's own, and none of a source
+  const bare = { 'src/orphan.ts': '', 'src/state.ts': '', 'src/state.test.ts': "import './state';", 'src/icons.ts': 'export const icon = (set) => import(`@icons/${set}`);', 'src/icons.test.ts': "import './icons'; test('state', () => {}); test('orphan', () => {});" };
+  assert.equal(vitestOf(bare, 'src/orphan.ts'), 'full: no related test for src/orphan.ts');
+  assert.deepEqual(vitestOf(bare, 'src/state.ts'), ['src/state.test.ts']);
+  const own = { ...bare, 'src/icons.ts': '', 'src/icons.test.ts': 'for (const n of [\'state\', \'orphan\']) await import(`@icons/${n}`);' };
+  assert.deepEqual(vitestOf(own, 'src/state.ts'), ['src/icons.test.ts', 'src/state.test.ts']);
+  assert.equal(vitestOf(own, 'src/orphan.ts'), 'full: no related test for src/orphan.ts');
   const parts = { 'core/src/en.ts': '', 'web/a.test.ts': 'await import(`@me/core/${lang}.js`);' };
   const g = reachOf({ files: Object.keys(parts), packages: [{ dir: '' }, { dir: 'core', name: '@me/core' }], readFile: (f) => parts[f], isTest: isTestFile });
   assert.ok(g.closure('core/src/en.ts').has('web/a.test.ts'));

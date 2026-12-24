@@ -1,12 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPLETE_SUBJECT, NEXT_ACTION, completeByHand, fakeGsd, fixOnMain, gapLane, laneProject, mergeCtx } from './helpers/lane-merge.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { COMPLETE_SUBJECT, NEXT_ACTION, completeByHand, fakeGsd, finishPhase, fixOnMain, gapLane, laneProject, mergeCtx, reportReady } from './helpers/lane-merge.mjs';
 import { lanesHarness, P } from './helpers/lanes.mjs';
 import * as merge from '../lib/merge.mjs';
 import { mergeState } from '../lib/merge.mjs';
 import { tick } from '../lib/supervisor.mjs';
 import { requestResume } from '../lib/attend.mjs';
-import { writeLaneStatus } from '../lib/run-status.mjs';
+import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
+import { unreadInbox } from '../lib/inbox.mjs';
+import { writeJsonAtomic } from '../lib/fsx.mjs';
 
 // Issue #12 (seen live twice), through the supervisor: the real merge (lib/merge.mjs), real git and the
 // fake gsd-tools; the lane is a build lane whose process ended after it reported ready. Live, the owner's resume
@@ -143,4 +147,79 @@ test('v0.11.5: mergeSettled: released, merged with its complete commit, or held 
   assert.equal(merge.mergeSettled({ state: 'reintegrate' }, finished(true)), false);
   assert.equal(merge.mergeSettled(null, finished(true)), false);
   assert.deepEqual(asked, [true], 'GSD is asked only for a held merge');
+});
+
+// v0.13.2 (the hunt of 2026-12-24), #12's loop on the other side of the merge: git refused the merge itself (a file of
+// the user, not in git, lay where the phase adds one). The user put it away and resumed; the ready record was gone with
+// the resume, the relaunched build found its close done and ended at once, three times: noProgress, the run halted, and
+// the finished phase never reached main.
+async function toFailedMerge(p, h, s) {
+  finishPhase(p);
+  reportReady(p);
+  p.writeMain('src/feature.js', 'a file of the user, not in git\n');
+  h.advance(1);
+  let st = await tick(s, h.ctx);
+  assert.deepEqual([mergeState(p.root, '3').state, mergeState(p.root, '3').afterMerge], ['needs-owner', false]);
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  const told = h.notes.filter((x) => x.key === 'laneNeedsOwner');
+  assert.equal(told.length, 1, 'told once');
+  return { st, reason: told[0].vars.reason };
+}
+const putAway = (p) => fs.renameSync(path.join(p.root, 'src', 'feature.js'), path.join(p.root, 'mine.js'));
+
+test('a merge that failed before it reached main: the resume merges the same ready record again; nothing is relaunched, nothing halts', async () => {
+  const p = laneProject();
+  const m = mergeCtx(p);
+  const { h, b, s } = supervised(p, m);
+  let { st, reason } = await toFailedMerge(p, h, s);
+  assert.match(reason, /src\/feature\.js/, 'the card names the file in the way');
+  // a resume while the file still lies there: told again, no relaunch
+  requestResume(p.root, '3');
+  for (let i = 0; i < 6; i++) { h.advance(1); st = await tick(st, h.ctx); }
+  assert.equal(launches(b), 0);
+  assert.deepEqual([st.halted, st.lanes['3'].halted], [false, undefined]);
+  assert.equal(h.notes.filter((x) => x.key === 'laneNeedsOwner').length, 2, 'once per resume');
+  assert.equal(readLaneStatus(p.root, '3').status, 'ready', 'the lane reads as finished and waiting');
+  putAway(p);
+  requestResume(p.root, '3');
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  assert.equal(mergeState(p.root, '3').state, 'merged');
+  assert.equal(p.inMain('show', 'HEAD:src/feature.js'), 'export const feature = 1;');
+  h.phases[0].complete = true;
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  assert.deepEqual(st.lanes, {});
+  assert.equal(launches(b), 0, 'the finished close is never relaunched');
+});
+
+test('a merge that failed before it reached main while main moved on: the resume sends the lane to integrate again, once', async () => {
+  const p = laneProject();
+  const { h, b, s } = supervised(p, mergeCtx(p));
+  let { st } = await toFailedMerge(p, h, s);
+  putAway(p);
+  p.writeMain('src/other.js', 'export const other = 1;\n');
+  p.commitMain('feat: elsewhere');
+  requestResume(p.root, '3');
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  assert.equal(mergeState(p.root, '3').state, 'reintegrate');
+  assert.equal(launches(b), 1, 'the build is started to read its inbox');
+  assert.deepEqual(unreadInbox(p.root, '3').map((x) => x.kind), ['reintegrate']);
+  assert.equal(st.lanes['3'].forceRelaunch ?? false, false);
+});
+
+test('a resume of a merge a stop cut short before it reached main redoes it from its record', async () => {
+  const p = laneProject();
+  const { h, b, s } = supervised(p, mergeCtx(p));
+  finishPhase(p);
+  reportReady(p);
+  const rec = readLaneStatus(p.root, '3');
+  writeJsonAtomic(merge.mergeFile(p.root, '3'), { v: 1, phase: '3', state: 'merging', readyAt: rec.at, laneHead: rec.head, base: rec.base, slot: 1, branch: 'turbo/p3', mergeSha: null, rounds: 0, afterMerge: false });
+  requestResume(p.root, '3');
+  h.advance(1);
+  await tick(s, h.ctx);
+  assert.equal(mergeState(p.root, '3').state, 'merged');
+  assert.equal(launches(b), 0);
 });

@@ -646,3 +646,43 @@ test('review: a removal that failed leaves a mark and is logged (POSIX); the nex
   assert.equal(fs.existsSync(path.join(q.root, '.planning', 'state.json')), false);
   assert.equal(fs.existsSync(path.join(q.root, '.planning', 'turbo', 'run', 'gsd-state-left')), false, 'the mark goes with it');
 });
+
+// v0.13.2 (the hunt of 2026-12-24): the leading session commits in the main folder often, and an editor's git status
+// writes the index: a lock held for a moment read as «Unable to write index», a stop for the owner and a session more
+test('a git lock held in the main checkout: the merge waits for the next check, never for the owner; one that stays is told once, with its file', async () => {
+  const p = laneProject();
+  finishPhase(p);
+  reportReady(p);
+  const lock = path.join(p.root, '.git', 'index.lock');
+  fs.writeFileSync(lock, '');
+  const at = (min) => ({ now: new Date(Date.parse('2026-10-13T13:00:00.000Z') + min * 60000).toISOString() });
+  let m = mergeCtx(p, at(0));
+  let r = await mergeReady(m.ctx, laneOf(p));
+  assert.equal(r.outcome, 'wait', r.reason);
+  assert.match(r.reason, /index\.lock/);
+  assert.notEqual(mergeState(p.root, '3').state, 'needs-owner');
+  assert.deepEqual(m.notes, [], 'a lock of a moment is nobody\'s business');
+  m = mergeCtx(p, at(1));
+  await mergeReady(m.ctx, laneOf(p));
+  assert.deepEqual(m.notes, []);
+  for (const min of [4, 5]) {
+    m = mergeCtx(p, at(min));
+    r = await mergeReady(m.ctx, laneOf(p));
+    assert.deepEqual(m.notes.map(([k]) => k), min === 4 ? ['mergeWaiting'] : [], `at ${min} min`);
+  }
+  assert.equal(p.inMain('rev-list', '--merges', '--count', 'HEAD'), '0');
+  fs.rmSync(lock);
+  assert.equal((await mergeReady(mergeCtx(p, at(6)).ctx, laneOf(p))).outcome, 'merged');
+});
+
+test('a merge git refuses names what is in the way: the untracked files, at most five, or the files in conflict', async () => {
+  const p = laneProject();
+  const code = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => [`src/new-${n}.js`, `export const ${n} = 1;\n`]));
+  finishPhase(p, { code });
+  reportReady(p);
+  for (const f of Object.keys(code)) p.writeMain(f, 'mine\n');
+  const r = await mergeReady(mergeCtx(p).ctx, laneOf(p));
+  assert.equal(r.outcome, 'needs-owner');
+  assert.match(r.reason, /^merging phase 3 into main failed: .*src\/new-a\.js, src\/new-b\.js, src\/new-c\.js, src\/new-d\.js, src\/new-e\.js and 1 more.*; nothing was merged$/);
+  assert.equal(p.inMain('status', '--porcelain', '--untracked-files=no'), '');
+});

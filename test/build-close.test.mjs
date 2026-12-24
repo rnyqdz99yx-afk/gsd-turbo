@@ -972,6 +972,24 @@ test('close in a slot: integrate, full tests, verification, then ready', async (
   }
 });
 
+// v0.13.2 (the hunt of 2026-12-24): the merge into main failed before anything was merged, and the resume took the ready
+// record with it: a build whose close is done ended at once without a new one, three times, and the run halted
+test('close in a slot: a resumed build whose merge failed before it reached main closes again and reports ready', async (t) => {
+  const failed = 'merging phase 5 into main failed: git merge failed; nothing was merged';
+  for (const [record, ready] of [[{ state: 'needs-owner', afterMerge: false, reason: failed }, true], [{ state: 'needs-owner', afterMerge: true, reason: 'phase.complete failed after the merge of phase 5: x; the merge stays' }, false], [{ state: 'merged' }, false]]) {
+    const m = await slotRig(t);
+    for (const s of BUILD_STEPS) setStep(m.ctx.state, s, { state: 'done' });
+    m.ctx.state.step = 'close';
+    m.ctx.save();
+    m.ctx.release();
+    writeJsonAtomic(mergeFile(m.p.root, '5'), { phase: '5', ...record });
+    writeLaneStatus(m.p.slot, '5', 'running');
+    const out = await runBuild({ root: m.p.slot, phase: '5', resume: true, deps: { ...m.ctx.deps } });
+    assert.equal(out.outcome, 'closed');
+    assert.equal(readLaneStatus(m.p.root, '5').status, ready ? 'ready' : 'running', record.reason);
+  }
+});
+
 // --- a full run red only in tests red at the phase base, and a main branch that moved since -------------------------
 
 // A lane slot of phase 5 at its tests step, its base red in A_DB alone; runs: the full runs in turn (a function runs

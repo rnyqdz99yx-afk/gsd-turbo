@@ -9,7 +9,7 @@ import { answerQuestion, undoAutoAnswer } from '../lib/answers.mjs';
 import { writeLaneStatus } from '../lib/run-status.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { autoAnswers, readAway } from '../lib/away-state.mjs';
-import { backSummary, formatBack, gatherAhead, setAway } from '../lib/away.mjs';
+import { clock, backSummary, formatBack, gatherAhead, setAway } from '../lib/away.mjs';
 
 const T0 = new Date('2026-01-01T22:00:00.000Z');
 const later = (min) => new Date(T0.getTime() + min * 60000);
@@ -120,10 +120,12 @@ test('bin: turbo-run away --set, status lists the mode and the auto answers, bac
   const run = (...a) => spawnSync(process.execPath, [cli, ...a], { cwd: root, encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(root, 'no-claude') } });
   let r = run('away', '--set');
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^away since .+; turbo takes the safe questions itself after 60 min; when you are back: turbo-run back/);
+  // the owner's clock, as back prints it: «away since 2026-12-24T07:00:00.000Z» was three hours off for them
+  assert.match(r.stdout, /^away since \d{4}-\d\d-\d\d \d\d:\d\d; turbo takes the safe questions itself after 60 min; when you are back: turbo-run back/);
+  assert.ok(r.stdout.startsWith(`away since ${clock(readAway(root).since)};`), r.stdout);
   assert.match(r.stderr, /gsd-core not found/);
   r = run('status');
-  assert.match(r.stdout, /^away: since .+; when you are back: turbo-run back$/m);
+  assert.match(r.stdout, /^away: since \d{4}-\d\d-\d\d \d\d:\d\d; when you are back: turbo-run back$/m);
   assert.match(r.stdout, /^auto-answered: phase 32 — Select the authentication provider → Clerk \(undo: turbo-run answer 32 32-09-t2 --undo\)$/m);
   r = run('back', '--json');
   assert.equal(r.status, 0, r.stderr);

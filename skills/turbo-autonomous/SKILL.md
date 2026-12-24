@@ -167,7 +167,8 @@ The owner's questions are the checkpoints of the phases' plans and the questions
 2. Order: the questions with `stopped: true` first (a lane stands still until they are answered), then the others as listed.
 3. Ask them with `AskUserQuestion`, up to 4 questions per call, as many calls as needed. For each question:
    - `header`: its `header`; a question without one (a phase's own) gets `Phase <its phase>`;
-   - `question`: its `question`, a new line, then its `context` (up to 600 characters);
+   - `question`: its `question`, a new line, then its whole `context` (the steps of an action can be long: never shorten them, the user does the work by this list);
+   - a question with `sign` is a sign-off card: Accept records every row in its `context` as checked by the user. Before the click write the whole `context` in the chat, however long, each row on a line of its own, nothing shortened or left out, also the line that says how many rows are not on this card; the `question` of the click is then the card's `question` alone;
    - a question with `details` (a build that stopped: the failing tests, the part of the work, the log): they are technical lines for you, not for the user. Read them, and the log they name when you need it, before you ask; add one plain sentence of your own after the context saying what they mean and which option fits; never paste them to the user as they are;
    - options: its `options` in their order, at most 4 (the option the plan recommends is already first): `label` is the option's `label` with ` (Recommended)` added when its `recommended` is true, `description` is the option's `description`;
    - a question with fewer than 2 options also gets the option `Not now`, which records nothing (`AskUserQuestion` needs at least 2);
@@ -182,7 +183,7 @@ The owner's questions are the checkpoints of the phases' plans and the questions
 5. Read each command's line:
    - exit 0, `answered …`: recorded;
    - exit 0, `parked phase …`: the park option: nothing recorded, the phase is parked and its question stays open (the phases after it start without it);
-   - exit 3, `already answered: …`: another channel answered first; tell the user which answer stands;
+   - exit 3, `already answered: …`: another channel answered first; tell the user which answer stands. When it is the user's own answer and they have changed their mind, a second line says so while nothing has acted on it: on their word run `answer <phase> <id> --undo` and ask the question again; `refused:` there means that the phase has already taken the answer: say that plainly, and pass on what they want now with `note <phase>`;
    - exit 4, `changed: …`: the question changed meanwhile (re-planned, or reopened at a stop): run point 1 again and ask that question anew;
    - exit 1, `refused: …`: show the line; when it says the answer looks like a secret, ask that question again and say the answer must not contain secrets.
 6. Report briefly what was recorded. A lane that stopped for these answers goes on by itself at the supervisor's next check (`poll_seconds`, 20 by default). While no lane runs, `turbo-run answer` commits `.planning/turbo/answers/` itself; while one runs, the lane commits it.

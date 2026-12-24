@@ -182,7 +182,7 @@ test('a copy is stopped and removed and the wake tried once more; a second copy 
   assert.deepEqual(h.removed, ['c0ffee01', 'c0ffee02', '1a2b3c4d']);
   assert.equal(h.launched.length, 2);
   assert.equal(s.lane.sessionId, '2a2b3c4d');
-  assert.equal(h.launched[1].prompt, "Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume. Before its step loop, deliver the owner's answers to 02-01-t2: run node x questions 2 --deliver and follow the skill's section Owner questions, Delivery. This is a new session: SendMessage cannot reach those agents, so take the continuation path for each.");
+  assert.equal(h.launched[1].prompt, "Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume. Before its step loop, deliver the answers to 02-01-t2: run node x questions 2 --deliver and follow the skill's section Owner questions, Delivery. This is a new session: SendMessage cannot reach those agents, so take the continuation path for each.");
   assert.deepEqual(h.agents.map((a) => a.id), ['2a2b3c4d'], 'no copy left');
 });
 
@@ -209,7 +209,7 @@ test('any relaunch of the lane (here after paused-context) carries the owner\'s 
   writeLaneStatus(h.root, '2', 'paused-context', { reason: 'before uat', at: h.now().toISOString() });
   s = await tick(s, h.ctx);
   assert.equal(h.launched.length, 2);
-  assert.match(h.launched[1].prompt, /deliver the owner's answers to 02-01-t2: run node x questions 2 --deliver/);
+  assert.match(h.launched[1].prompt, /deliver the answers to 02-01-t2: run node x questions 2 --deliver/);
   assert.equal(h.resumed.length, 0);
 });
 
@@ -1028,7 +1028,7 @@ test('a lane question answered in the owner\'s own words, a label with quotes an
   assert.match(h.resumed[0].prompt, /Then: Resume phase 2\. First run node x gates restore 2 /);
   assert.ok(!h.resumed[0].prompt.includes('keep the notes'), 'never the owner\'s words in the argv');
   assert.equal(h.launched.length, 2);
-  assert.match(h.launched[1].prompt, /^Resume phase 2\. .*--only 2\. The state on disk .* Before anything else, take the owner's answer to the question you asked: ask-1\. Run node x questions 2 --deliver, do what the chosen option says, then run node x questions 2 --delivered ask-1 --path lane\.$/);
+  assert.match(h.launched[1].prompt, /^Resume phase 2\. .*--only 2\. The state on disk .* Before anything else, take the answer to the question you asked: ask-1\. Run node x questions 2 --deliver, do what the chosen option says, then run node x questions 2 --delivered ask-1 --path lane\.$/);
   const q = { ...LANE_ASK, options: [{ label: 'Say "go" 100%', description: 'x' }, LANE_ASK.options[1]], recommended: 1 };
   const h2 = harness();
   let s2 = await tick(fresh(), h2.ctx);

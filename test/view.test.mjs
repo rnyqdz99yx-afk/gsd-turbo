@@ -12,6 +12,7 @@ import { writeLaneStatus } from '../lib/run-status.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { writeOwnerStop } from '../lib/autostart.mjs';
 import { maskSecrets } from '../lib/secrets.mjs';
+import * as pane from '../mod/hooks/view-model.mjs';
 import { buildView, formatView, openQuestions, plansOf, pushOf, recentCommits, stallMs } from '../lib/view.mjs';
 import { DEFAULTS, viewRefreshSeconds } from '../lib/config.mjs';
 
@@ -346,13 +347,13 @@ function flatWords(o, prefix = '') {
   });
 }
 
-// #17: a sign-off card lists every row its Accept signs, each whole: its context is not cut at the 600 of other cards
-test('formatView shows a sign-off card\'s whole context; other cards stay cut at 600', () => {
+// #17: a sign-off card lists every row its Accept signs, each whole; the steps of an action are the owner's whole list too
+test('formatView shows a card\'s whole context, a sign-off card\'s and any other\'s', () => {
   const context = `To sign: 2. [only you can do it] ${'word '.repeat(150)}end of row two; 3. [a live check] the last row`;
   const q = { id: 'ask-1', phase: '32', question: 'Phase 32: please check these items yourself and accept them.', context, options: [{ label: 'Accept' }, { label: 'Not now' }] };
   const text = (x) => formatView(textView({ questions: [x] }));
   assert.ok(text({ ...q, sign: [2, 3] }).includes(`    ${context}\n`));
-  assert.ok(!text(q).includes('the last row'));
+  assert.ok(text(q).includes(`    ${context}\n`));
 });
 
 test('turbo-run view and status --watch speak the pane\'s words: every phrase equal (functions called alike), and for a view without questions the same lines (review m3)', async () => {
@@ -397,6 +398,9 @@ test('turbo-run view and status --watch speak the pane\'s words: every phrase eq
     textView({ questions: [] }, { agents: [], build: { step: 'build', round: 0, red: true, hold: null, merged: 1, total: 4, slices: [{ id: '32-02', state: 'running', question: null, action: { tool: 'Edit', detail: 'src/b.js' }, elapsedMs: 360000, lastAt: at('10:59') }, { id: '32-03', state: 'owner', question: 'ask-1', action: null, elapsedMs: null, lastAt: null }], session: null } }),
     textView({ questions: [], supervisor: null }, { push: { outcome: 'pushed', sha: 'a1b2c3d', ci: 'red' }, ci: { fixes: 1, rounds: 2 } }),
     textView({ questions: [], commits: [{ sha: 'a', at: at('10:59'), subject: 'feat(32): x' }, { sha: 'b', at: at('10:58'), subject: 'docs(phase-32): y' }, { sha: 'c', at: at('10:57'), subject: 'feat: z' }] }),
+    // v0.13.2: a failed build, and one stopped on its card
+    textView({ questions: [] }, { status: 'failed', reason: 'verification gaps_found after UAT: UAT rows still open: 3 (pending).', agents: [], build: { step: 'uat', round: 0, red: false, hold: null, merged: 4, total: 4, slices: [], session: null, over: 'failed' } }),
+    textView({ questions: [] }, { status: 'failed', reason: 'phase 32 build stopped at step uat: the owner checks these items later', agents: [], build: { step: 'uat', round: 0, red: false, hold: null, merged: 4, total: 4, slices: [], session: null, over: 'failed' } }),
     // liveness: a long command in flight (the lane and its helper), and a silent lane with what turbo did about it
     textView({ questions: [] }, { lastAt: at('10:54'), busy: { since: at('10:54') }, agents: [{ type: 'gsd-executor', plan: '32-05', task: null, state: 'running', busy: { since: at('10:54') }, action: { tool: 'Bash', detail: 'node -e x' }, lastAt: at('10:54'), elapsedMs: 18 * 60000 }] }),
     textView({ questions: [] }, { quiet: true, lastAt: at('10:40'), wake: { count: 1, how: 'restarted', told: false }, agents: [] }),
@@ -714,6 +718,27 @@ test('lanes in slots (Stage 4): each lane reads its plans and helpers from its o
   const quick = buildView({ root, sup, running: true, env, now: NOW, commits: COMMITS, agents: false });
   assert.deepEqual([quick.lanes[0].agents, quick.lanes[0].transcript, quick.lanes[0].plans], [[], null, { done: 1, total: 2 }], 'agents: false reads no transcript');
   assert.equal(buildView({ root, sup: { ...sup, finished: true }, env, now: NOW, commits: COMMITS, agents: false }).next, null);
+});
+
+// review of 2026-12-24: «silent for 3h — turbo is waking the session» over «waits for the usage limit to reset»: turbo wakes
+// nothing during that wait; and a weekly limit three days away read «about 05:00» every morning anew
+test('a lane that waits for the usage limit is not silent, nor are the helpers the limit cut off; a reset on another day names the day', () => {
+  const { root, home, env, slots, sup } = slotsProject();
+  const sdir = projectDirFor(home, slots[0]);
+  setMtime(writeSession(sdir, SESSION, [entry.user('run phase 32', at('09:48')), entry.launched('toolu_1', 'a2000000000000001', at('10:20'))]), new Date(at('10:58')));
+  setMtime(writeAgent(sdir, SESSION, 'a2000000000000001', agentEntries('a2000000000000001', '10:20', '10:58', 41000)), new Date(at('10:58')));
+  const later = new Date(NOW.getTime() + 3 * 3600000);
+  const reset = new Date(NOW.getTime() + 3 * 86400000);
+  const lane = sup.lanes['32'];
+  const view = (over) => buildView({ root, sup: { ...sup, lanes: { 32: { ...lane, ...over } } }, running: true, env, now: later, commits: COMMITS });
+  const silent = view({});
+  assert.deepEqual([silent.lanes[0].quiet, silent.lanes[0].agents.map((a) => a.state)], [true, ['quiet']], 'three hours without a word');
+  assert.match(formatView(silent).split('\n')[0], /silent/i);
+  const waits = view({ limit: { id: lane.sessionId, waits: 1, resets: 'x', until: reset.toISOString(), at: NOW.toISOString() } });
+  assert.equal(waits.lanes[0].quiet, false);
+  for (const line of [formatView(waits).split('\n')[0], pane.paneLines(pane.render(waits))[0]]) assert.doesNotMatch(line, /silent|waking/i);
+  const pad = (n) => String(n).padStart(2, '0');
+  assert.equal(waits.lanes[0].limitAt, `${reset.getFullYear()}-${pad(reset.getMonth() + 1)}-${pad(reset.getDate())} ${pad(reset.getHours())}:${pad(reset.getMinutes())}`);
 });
 
 // #8: status showed a prep lane the weekly limit stopped as running, with no limit note

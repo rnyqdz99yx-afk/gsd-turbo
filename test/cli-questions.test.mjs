@@ -7,9 +7,11 @@ import { pathToFileURL } from 'node:url';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { ACTION_PLAN, DECISION_PLAN, VERIFY_PLAN, writePhase } from './helpers/plans.mjs';
 import { laneRuns, runPhaseCommand } from '../lib/cli-phase.mjs';
-import { askOwner, readAnswers, readQuestions, stopQuestion } from '../lib/questions.mjs';
+import { askOwner, readAnswers, readQuestions, stopQuestion, writeQuestions } from '../lib/questions.mjs';
 import { slotRecordFile } from '../lib/paths.mjs';
 import { fakeSlot } from './helpers/slots.mjs';
+import { handPreAnswers, withdrawAnswer } from '../lib/answers.mjs';
+import { releaseStops } from '../lib/attend.mjs';
 import { haltQuestion } from '../lib/build.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
@@ -42,6 +44,31 @@ test('turbo-run questions N builds and lists the questions with unclassified one
   assert.equal(r.code, 1);
   assert.match(r.text, /^ERR turbo-run questions: unknown class urgent/);
   assert.equal((await run(root, ['questions', '../x'])).code, 2);
+});
+
+// review of 2026-12-24: a milestone that counts from 1 again: the new phase's stop took the old phase's answer at once
+test('phase-step --reset (a reused phase number): the old phase\'s questions and answers never stand for the new one\'s', async () => {
+  const root = project(tmpGitRepo('cliq-reset'));
+  await run(root, ['questions', '32']);
+  await run(root, ['questions', '32', '--stop', '32-10-t3', '--agent', AG]);
+  assert.equal((await run(root, ['answer', '32', '32-10-t3', '--option', '1', '--by', 'session'])).code, 0);
+  const r = await run(root, ['phase-step', '32', '--reset']);
+  assert.equal(r.text, 'phase 32: progress reset; 1 answer(s) to the questions of an earlier phase 32 no longer count');
+  // the new milestone's phase 32 has a checkpoint of its own under the same id
+  fs.writeFileSync(path.join(root, '.planning', 'phases', '32-auth', '32-10-PLAN.md'), VERIFY_PLAN.replace('Dashboard layout - dev server running at http://localhost:3000', 'The shop opens for everyone'));
+  assert.match((await run(root, ['questions', '32'])).text, /^phase 32: 3 question\(s\) · 3 open · 0 answered/);
+  assert.match((await run(root, ['questions', '32', '--stop', '32-10-t3', '--agent', AG])).text, /^stopped: 32-10-t3 waits for the owner/);
+  assert.deepEqual(readAnswers(root, '32').map((a) => [a.label, a.supersededBy]), [['Approved', 'reset']], 'kept, but no longer standing');
+  assert.equal(execFileSync('git', ['status', '--porcelain', '--', '.planning/turbo/answers'], { cwd: root, encoding: 'utf8' }).trim(), '', 'committed: nothing blocks a merge');
+  assert.equal((await run(root, ['phase-step', '33', '--reset'])).text, 'phase 33: progress reset');
+  // a project whose git cannot commit now: the reset is done all the same, and says what is left
+  const bare = project();
+  await run(bare, ['questions', '32']);
+  await run(bare, ['answer', '32', '32-10-t3', '--option', '1', '--by', 'session']);
+  fs.writeFileSync(path.join(bare, '.git'), 'gitdir: nowhere\n');
+  const w = await run(bare, ['phase-step', '32', '--reset']);
+  assert.equal(w.code, 0, w.text);
+  assert.match(w.lines.at(-1), /^phase 32: progress reset; 1 answer\(s\)/);
 });
 
 test('turbo-run answer: recorded (0), already answered (3), refused (1), usage (2); a lane and its agents never answer (Review Focus 3)', async () => {
@@ -372,12 +399,136 @@ test('laneRuns: only v0.3\'s lane commits in this checkout; slots lanes never do
   assert.equal(laneRuns(root, { supervisorAlive: () => true }), false);
 });
 
+// v0.13.2: «Publish» answered while the phase was planned could never be unsaid, and every executor of the plan got it
+test('the owner takes back their own answer given ahead: the card opens again with a new rev, the record keeps the answer, who withdrew it and when; no executor gets it', async () => {
+  const root = project();
+  await run(root, ['questions', '32']);
+  assert.equal((await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'telegram', '--rev', '1'])).code, 0);
+  let r = await run(root, ['answer', '32', '32-09-t2', '--option', '2', '--by', 'session']);
+  assert.equal(r.code, 3);
+  assert.match(r.lines[1], /turbo-run answer 32 32-09-t2 --undo takes it back/);
+  assert.equal((await run(root, ['answer', '32', '32-09-t2', '--option', '2', '--by', 'pane'])).lines.length, 1, 'the pane reads one line');
+  const now = new Date('2026-01-02T08:00:00.000Z');
+  r = await run(root, ['answer', '32', '32-09-t2', '--undo'], { now: () => now });
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.text, /^reopened 32-09-t2: your answer “Clerk” is taken back and counts no more; the question is open again and waits for you, turbo will not answer it by itself/);
+  const [rec] = readAnswers(root, '32');
+  assert.deepEqual([rec.label, rec.by, rec.undone, rec.undoneBy, rec.superseded], ['Clerk', 'telegram', now.toISOString(), 'session', now.toISOString()]);
+  const q = readQuestions(root, '32').find((x) => x.id === '32-09-t2');
+  assert.deepEqual([q.state, q.answer, q.rev, q.askedAt], ['open', null, 2, now.toISOString()]);
+  assert.equal((await run(root, ['questions', '32', '--preanswers', '32-09'])).text, '');
+  assert.equal((await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'telegram', '--rev', '1'])).code, 4, 'a button of its first showing');
+  // only a person answers it from then on, also after a refresh
+  await run(root, ['questions', '32']);
+  r = await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'agent']);
+  assert.equal(r.code, 1);
+  assert.match(r.text, /^refused: question 32-09-t2: the owner took back their own answer to it, so it waits for the owner/);
+  assert.equal((await run(root, ['answer', '32', '32-09-t2', '--option', '2', '--by', 'pane', '--rev', '2'])).code, 0);
+  assert.match((await run(root, ['questions', '32', '--preanswers', '32-09'])).text, /the owner's answer is: supabase/);
+});
+
+test('an answer the phase has taken is not taken back: handed to an executor, at a stop, delivered, after its plan is done, or recorded by an older turbo', async () => {
+  const start = async () => {
+    const root = project();
+    await run(root, ['questions', '32']);
+    await run(root, ['answer', '32', '32-10-t3', '--option', '1', '--by', 'session']);
+    return root;
+  };
+  const refused = async (root, re, lang = 'en') => {
+    writeJsonAtomic(path.join(root, '.planning', 'turbo', 'config.json'), { lang });
+    const before = JSON.stringify([readAnswers(root, '32'), readQuestions(root, '32')]);
+    const r = await run(root, ['answer', '32', '32-10-t3', '--undo']);
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.text, re);
+    assert.equal(JSON.stringify([readAnswers(root, '32'), readQuestions(root, '32')]), before, 'nothing changed');
+  };
+  const LATE = /^refused: too late: the phase has already taken your answer “Accept if the checks pass” and may be acting on it, so nothing was taken back\. .*turbo-run note 32/;
+  const handed = await start();
+  assert.match((await run(handed, ['questions', '32', '--preanswers', '32-10'])).text, /approved/);
+  await refused(handed, LATE);
+  await refused(handed, /^refused: поздно: фаза уже взяла ваш ответ «Accept if the checks pass» и могла начать по нему действовать, поэтому ничего не отменено\. /, 'ru');
+  await run(handed, ['questions', '32']);
+  await refused(handed, LATE);
+  const stop = await start();
+  assert.match((await run(stop, ['questions', '32', '--stop', '32-10-t3', '--agent', AG])).text, /^answered: /);
+  await refused(stop, LATE);
+  await run(stop, ['questions', '32', '--delivered', '32-10-t3', '--path', 'same-agent']);
+  await refused(stop, LATE);
+  // attend releases the stop: the answer is a pre-answer again, but the phase stood there with it
+  const freed = await start();
+  await run(freed, ['questions', '32', '--stop', '32-10-t3', '--agent', AG]);
+  releaseStops(freed, '32');
+  assert.equal(readQuestions(freed, '32').find((q) => q.id === '32-10-t3').stopped, false);
+  await refused(freed, LATE);
+  const done = await start();
+  fs.writeFileSync(path.join(done, '.planning', 'phases', '32-auth', '32-10-SUMMARY.md'), '# done\n');
+  await run(done, ['questions', '32']);
+  await refused(done, LATE);
+  const older = await start();
+  writeQuestions(older, '32', readQuestions(older, '32').map(({ taken, ...q }) => q));
+  await refused(older, /^refused: turbo cannot tell whether the phase has already taken your answer/);
+  const later = await start();
+  await run(later, ['answer', '32', '32-11-t2', '--option', '1', '--by', 'session']);
+  const r = await run(later, ['answer', '32', '32-11-t2', '--undo']);
+  assert.match(r.text, /^refused: there is nothing to take back: you asked to decide when the phase reaches this step/);
+});
+
+test('taking back and handing over at the same moment: one of them wins, never an answer withdrawn on paper and carried out', async () => {
+  const lib = (name) => JSON.stringify(pathToFileURL(path.resolve('lib', name)).href);
+  const child = (code) => new Promise((resolve) => {
+    const c = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    c.stdout.on('data', (d) => { out += d; });
+    c.on('close', () => resolve(out));
+  });
+  const seen = new Set();
+  for (let i = 0; i < 6; i++) {
+    const root = project();
+    await run(root, ['questions', '32']);
+    await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'session']);
+    // both wait for one moment; from the third round on one starts a little earlier
+    const at = Date.now() + 900;
+    const wait = (ms) => `while (Date.now() < ${at + ms}) {}`;
+    const [hand, undo] = await Promise.all([
+      child(`const { handPreAnswers } = await import(${lib('answers.mjs')}); ${wait(i % 3 === 2 ? 6 : 0)} process.stdout.write(handPreAnswers(${JSON.stringify(root)}, '32', '32-09') ? 'handed' : 'nothing');`),
+      child(`const { withdrawAnswer } = await import(${lib('answers.mjs')}); ${wait(i % 3 === 1 ? 6 : 0)} try { withdrawAnswer({ root: ${JSON.stringify(root)}, phase: '32', id: '32-09-t2', laneRunning: true }); process.stdout.write('back'); } catch (err) { process.stdout.write(/too late/.test(err.message) ? 'late' : err.stack); }`),
+    ]);
+    seen.add(`${hand} ${undo}`);
+    assert.ok(['handed late', 'nothing back'].includes(`${hand} ${undo}`), `${hand} / ${undo}`);
+    assert.equal(Boolean(readAnswers(root, '32')[0].undone), undo === 'back');
+  }
+  // the two orders, whatever the machine made of the races above
+  const root = project();
+  await run(root, ['questions', '32']);
+  await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'session']);
+  withdrawAnswer({ root, phase: '32', id: '32-09-t2', laneRunning: true });
+  assert.equal(handPreAnswers(root, '32', '32-09'), '');
+  await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'session']);
+  assert.match(handPreAnswers(root, '32', '32-09'), /clerk/);
+  assert.throws(() => withdrawAnswer({ root, phase: '32', id: '32-09-t2', laneRunning: true }), /too late/);
+});
+
+test('taking an answer back is never a lane\'s, a prep\'s or a build session\'s, nor the assistant\'s own idea', async () => {
+  const root = project();
+  await run(root, ['questions', '32']);
+  await run(root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'session']);
+  const undo = (deps, ...more) => run(root, ['answer', '32', '32-09-t2', '--undo', ...more], deps);
+  for (const env of [{ TURBO_LANE: '1' }, { TURBO_BUILD_LANE: '1' }]) assert.match((await undo({ env })).text, /^refused: a lane never answers/);
+  // a prep's session that cleared its mark
+  writeJsonAtomic(path.join(root, '.planning', 'turbo', 'run', 'supervisor.json'), { lanes: { 'prep-33': { key: 'prep-33', job: 'prep', phase: '33', slot: 1, slotPath: tmpDir('slot'), sessionId: '1a2b3c4d' } } });
+  assert.match((await undo({ env: { CLAUDE_CONFIG_DIR: tmpDir('home'), CLAUDE_CODE_SESSION_ID: '1a2b3c4d-0000-4000-8000-000000000000' } })).text, /^refused: this is the session of the lane of /);
+  assert.match((await undo({}, '--by', 'agent')).text, /^refused: question 32-09-t2: taking back the owner's own answer is the owner's/);
+  assert.equal(readQuestions(root, '32').find((q) => q.id === '32-09-t2').state, 'answered');
+  assert.equal((await undo({}, '--by', 'pane')).code, 0);
+  assert.equal(readAnswers(root, '32')[0].undoneBy, 'pane');
+});
+
 test('v0.4.0: turbo-run answer N <id> --undo takes back an automatic answer (reopened, or noted when delivered); refused for another answer and inside a lane; ask --auto-ok marks a lane question', async () => {
   const root = project();
   await run(root, ['questions', '32']);
   const { answerQuestion } = await import('../lib/answers.mjs');
   answerQuestion({ root, phase: '32', id: '32-09-t2', option: 1, by: 'auto', laneRunning: true });
-  answerQuestion({ root, phase: '32', id: '32-10-t3', option: 1, by: 'session', laneRunning: true });
+  answerQuestion({ root, phase: '32', id: '32-10-t3', option: 1, by: 'agent', laneRunning: true });
   withLane(root);
   let r = await run(root, ['answer', '32', '32-09-t2', '--undo'], { env: { TURBO_LANE: '1' } });
   assert.equal(r.code, 1);

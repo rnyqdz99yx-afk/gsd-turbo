@@ -11,7 +11,7 @@ import { answerQuestion } from '../lib/answers.mjs';
 import {
   CLASSES, answersRel, buildQuestion, classifyQuestions, deliveryState, dynamicQuestion, liveAnswer, lockFile, markDelivered,
   questionId, questionsFile, readAnswers, readQuestions, refreshQuestions, stopQuestion, withPhaseLock, writeAnswers, writeQuestions,
-  askOwner, dropLaneQuestions, jargonIn, laneQuestion, doneAnswer, sittingQuestion,
+  askOwner, dropLaneQuestions, jargonIn, laneQuestion, doneAnswer, sittingQuestion, RowsTooLong,
 } from '../lib/questions.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 
@@ -109,7 +109,7 @@ test('refreshQuestions: one question per checkpoint of every plan without a SUMM
   assert.deepEqual(refreshQuestions(tmpDir('none'), '7'), []);
 });
 
-test('a refresh keeps the class, the agent and the stop; state and answer come from the answers file; rev counts option changes', () => {
+test('a refresh keeps the class, the agent and the stop; state and answer come from the answers file; rev counts what changed on the card', () => {
   const { root, dir } = project();
   refreshQuestions(root, '32');
   classifyQuestions(root, '32', '32-09-t2=consent:deploy');
@@ -122,7 +122,8 @@ test('a refresh keeps the class, the agent and the stop; state and answer come f
   assert.deepEqual(v.answer, { option: 1, label: 'Accept if the checks pass', answer: 'approved', by: 'session', at: '2026-01-01T00:00:00.000Z', conditional: true });
   fs.writeFileSync(path.join(dir, '32-09-PLAN.md'), DECISION_PLAN.replace('<name>Clerk</name>', '<name>Clerk (hosted)</name>'));
   list = refreshQuestions(root, '32');
-  assert.deepEqual([list[0].rev, list[0].class, list[0].options[0].label], [2, 'consent', 'Clerk (hosted)']);
+  // the class was given to the text the plan had then: the rewritten checkpoint is classified anew
+  assert.deepEqual([list[0].rev, list[0].class, list[0].classified, list[0].options[0].label], [2, 'decision', false, 'Clerk (hosted)']);
   fs.writeFileSync(path.join(dir, '32-10-SUMMARY.md'), '# done\n');
   assert.deepEqual(refreshQuestions(root, '32').map((q) => q.id), ['32-09-t2', '32-11-t2']);
   assert.equal(readAnswers(root, '32').length, 1, 'answers stay');
@@ -304,6 +305,35 @@ test('an answer given ahead holds for the checkpoint it answered: a plan that ch
   assert.equal(refreshQuestions(root, '32').find((q) => q.id === '32-09-t2').rev, rev + 1, 'once');
 });
 
+// review of 2026-12-24: every verification asked ahead has the same two options, so a rewritten one kept its rev, its
+// clock and the class of the check it was: the button under the old text accepted the new one
+test('a checkpoint the plan rewrote while its question is open is a new question: a new rev, a fresh clock, classified anew; the same card again keeps its rev', () => {
+  const { root, dir } = project();
+  const T1 = new Date('2026-01-02T08:00:00Z');
+  const T2 = new Date('2026-01-02T09:00:00Z');
+  const verify = (list) => list.find((q) => q.id === '32-10-t3');
+  refreshQuestions(root, '32', { now: T1 });
+  classifyQuestions(root, '32', '32-09-t2=consent:deploy,32-10-t3=verify');
+  const file = path.join(dir, '32-10-PLAN.md');
+  fs.writeFileSync(file, VERIFY_PLAN.replace('Dashboard layout - dev server running at http://localhost:3000', 'All old sessions are ended for every user'));
+  let list = refreshQuestions(root, '32', { now: T2 });
+  let v = verify(list);
+  assert.deepEqual([v.question, v.state, v.rev, v.askedAt, v.classified, v.class], ['Verify: All old sessions are ended for every user', 'open', 2, T2.toISOString(), false, 'decision']);
+  const d = list.find((q) => q.id === '32-09-t2');
+  assert.deepEqual([d.rev, d.class, d.topic, d.classified, d.askedAt], [1, 'consent', 'deploy', true, T1.toISOString()], 'the checkpoint that stayed');
+  assert.throws(() => owner(root, '32-10-t3', { option: 1, rev: 1 }), /changed since it was shown/);
+  // a change of the executor's own lines alone: the card is the one the owner has read, but the lane judges it again
+  classifyQuestions(root, '32', '32-10-t3=verify');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('describe layout issues', 'describe the issues'));
+  v = verify(refreshQuestions(root, '32'));
+  assert.deepEqual([v.rev, v.askedAt, v.classified], [2, T2.toISOString(), false]);
+  // at a stop the lane stands there: the stop and its agent stay, the text the owner has not seen is a new rev
+  stopQuestion(root, '32', '32-10-t3', { agentId: AG, now: T2 });
+  fs.writeFileSync(file, VERIFY_PLAN.replace('Dashboard layout - dev server running at http://localhost:3000', 'The start page opens'));
+  v = verify(refreshQuestions(root, '32'));
+  assert.deepEqual([v.rev, v.stopped, v.agentId, v.question], [4, true, AG, 'Verify: The start page opens']);
+});
+
 test('markDelivered records the path on the question and as a note of the step in progress', () => {
   const { root } = project();
   refreshQuestions(root, '32');
@@ -440,14 +470,40 @@ test('a sign-off card shows each row whole with its class in the card language, 
     'UAT row 4: class A from the row text (turbo did not check it); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
   ]);
   assert.match(card('en', ['C', null, null]).context, /^To sign: 2\. \[a live check on a running system\] Probe/);
-  // a row too long for the card is cut at a word, with an ellipsis; a row nothing classes is one turbo did not check
+  // a long row stands whole too: a cut one would be signed unread; a row nothing classes is one turbo did not check
   const long = laneQuestion({ phase: '5', id: 'ask-1', question: 'Phase 5: please check these items yourself and accept them.', sign: [2], signText: [`${'word '.repeat(150)}end`], lang: 'en' });
-  assert.match(long.context, /^To sign: 2\. \[turbo did not check it\] word word .*word…$/);
+  assert.equal(long.context, `To sign: 2. [turbo did not check it] ${'word '.repeat(150)}end`);
   assert.match(long.details[0], /^UAT row 2: no class \(turbo did not check it\); /);
 });
 
 // #31: a fix-or-accept row back for its re-test after a gap round is a check of the fix (class A, uat-classify rowClass,
 // as the plan and the recorder have it), never an owner item, whatever class was recorded on it
+// review of 2026-12-24: eight checks left to the owner, a card that ended inside the fifth, and an Accept for all eight
+test('a sign-off card signs only the rows it shows whole; it says how many more there are and where to read them', () => {
+  const file = '.planning/turbo/run/p5-owner.md';
+  const text = (n, len = 380) => `Check ${n}: ${'look at the page and compare it with the note '.repeat(60)}`.slice(0, len - 5).trim() + ` end${n}`;
+  const card = (sign, lang = 'en', more = {}) => laneQuestion({ phase: '5', id: 'ask-1', question: lang === 'ru' ? 'Фаза 5: проверьте эти пункты сами и примите их.' : 'Phase 5: please check these items yourself and accept them.', sign, signText: sign.map((n) => text(n)), lang, signDefer: true, signFix: true, ...more });
+  for (const lang of ['en', 'ru']) {
+    const q = card([1, 2, 3, 4, 5, 6, 7, 8], lang);
+    assert.ok(q.sign.length >= 3 && q.sign.length < 8, `${lang}: ${q.sign}`);
+    assert.deepEqual(q.signText, q.sign.map((n) => text(n)));
+    for (const n of q.sign) assert.ok(q.context.includes(text(n)), `${lang}: row ${n}`);
+    for (const n of q.signLeft) assert.ok(!q.context.includes(`Check ${n}:`), `${lang}: row ${n}`);
+    assert.deepEqual([...q.sign, ...q.signLeft], [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.ok(q.context.length <= 2000, String(q.context.length));
+    assert.ok(q.context.endsWith(lang === 'ru' ? `ещё ${q.signLeft.length}. «Принимаю» их не подписывает, они придут следующей карточкой. Все пункты целиком: ${file}.` : `${q.signLeft.length} more. Accept does not sign them; they come on a card of their own next. All of them in full: ${file}.`), q.context.slice(-250));
+    assert.ok(q.details.some((l) => l.endsWith(`: ${q.signLeft.join(', ')}`)));
+  }
+  assert.ok(!card([1, 2]).context.includes(file), 'all of them shown: nothing to add');
+  // a row longer than any card is left to the next one, and never holds the others back; alone it is asked by no card
+  const mixed = card([1, 2, 3], 'en', { signText: [text(1, 2100), text(2), text(3)] });
+  assert.deepEqual([mixed.sign, mixed.signLeft], [[2, 3], [1]]);
+  assert.throws(() => card([1], 'en', { signText: [text(1, 2100)] }), RowsTooLong);
+  // the session's own context gives way before a row does
+  const said = card([1], 'en', { context: 'The checks ran. '.repeat(30).trim(), signText: [text(1, 1700)] });
+  assert.ok(said.context.includes(text(1, 1700)) && !said.context.includes('The checks ran'));
+});
+
 test('a sign-off card names a fix-or-accept row back for its re-test as a check turbo did not run, not an owner item (#31)', () => {
   const text = 'Owner decision on the open review warnings: fix them or accept them explicitly. no open review warning is left';
   const card = (signRetest) => laneQuestion({ phase: '5', id: 'ask-1', question: 'Phase 5: please check these items yourself and accept them.', sign: [1], signText: [text], signClass: ['D'], signRetest, lang: 'en' });
@@ -871,6 +927,61 @@ test('owner action card: a step naming a file the owner opens stays; the plan\'s
   // a jargon id in the step still goes; the question never holds a path
   const noisy = buildQuestion(cpOf(CEREMONY_PLAN.replace('2. Откройте файл', '2. По плану 34-05 откройте файл')), { phase: '34', plan: '34-05', lang: 'ru', stopped: true, planIds: ['34-05'] });
   assert.doesNotMatch(noisy.context, /34-05/);
+});
+
+// review of 2026-12-24: the go of a key ceremony was 106 characters long, so it was skipped and «Done» carried the next
+// answer: the owner had done the step, and the executor was told to move it to another day
+test('the plan\'s listed answers of any length: Done carries the first one whole, a long other one is cut on its label only', () => {
+  const go = 'Готово — ключи созданы на втором компьютере, обе копии лежат в сейфе, контрольная фраза записана на бумаге';
+  const wrong = 'Что-то пошло не так: ключи не создались или бумажная копия не прочиталась — нужна помощь, ничего не трогаю до ответа';
+  const plan = CEREMONY_PLAN.replace('«Готово — ключи созданы, флешка и бумага убраны»', `«${go}»`).replace('«Что-то пошло не так — нужна помощь»', `«${wrong}»`);
+  const { options } = buildQuestion(cpOf(plan), { phase: '34', plan: '34-05', lang: 'ru', stopped: true });
+  assert.deepEqual(options.slice(0, 2).map((o) => [o.label, o.signal]), [['Сделано', go], ['Перенести церемонию на другой день', 'Перенести церемонию на другой день']]);
+  assert.equal(options[0].description, go);
+  assert.equal(options[2].signal, wrong, 'the phase gets the answer as the plan wrote it');
+  assert.ok(options[2].label.endsWith('…') && [...options[2].label].length <= 80, options[2].label);
+  assert.ok(options[2].description.startsWith(`${wrong}. `), options[2].description);
+});
+
+// review of 2026-12-24: «… показывать цены всем посетителям сайта, кроме тех гостей, кто не вошёл» read «… всем посетителям
+// сайта, кроме тех гостей», with no mark that something was gone
+test('a long question or option is never cut without a mark, and what was cut is on the card', () => {
+  const label = 'Оставить всё как есть и показывать цены всем посетителям сайта, кроме тех гостей, кто не вошёл';
+  const question = `${'Проверка показала, что старые записи о покупках занимают почти всё место на диске. '.repeat(3)}Убрать их можно только вместе с историей покупателей, вернуть её потом нельзя. Убираем?`;
+  const q = laneQuestion({ phase: '1', id: 'ask-1', lang: 'ru', recommended: 1, question, context: 'Место закончится через неделю.', options: [{ label, description: 'Ничего не меняется.' }, { label: 'Нет', description: 'Нет' }] });
+  assert.ok(q.options[0].label.endsWith('…') && [...q.options[0].label].length <= 80, q.options[0].label);
+  assert.equal(q.options[0].description, `${label}. Ничего не меняется.`);
+  assert.equal(q.options[0].signal, label);
+  assert.ok(q.question.endsWith('…') && [...q.question].length <= 300);
+  assert.match(q.context, /^….*вернуть её потом нельзя\. Убираем\? Место закончится через неделю\.$/, 'the context goes on where the question was cut');
+  const whole = `${q.question.slice(0, -1)} ${q.context.slice(1)}`;
+  assert.ok(whole.startsWith(question), whole);
+  const plan = DECISION_PLAN.replace('<name>Clerk</name>', '<name>Clerk for everyone who signs in, except the guests who came by an invitation link and never set a password</name>');
+  const o = buildQuestion(cpOf(plan), { phase: '32', plan: '32-09' }).options[0];
+  assert.match(o.label, /^Clerk for everyone.*…$/);
+  assert.match(o.description, /^Clerk for everyone .* never set a password\. \+ Pre-built UI & good docs − Paid after 10k users$/);
+  assert.equal(o.signal, 'clerk');
+});
+
+// review of 2026-12-24 (a live card before it went from «1.» to «3.»): the owner has only the card, so a step that is
+// missing without a word is a step not done
+test('no numbered step of the owner\'s list disappears: a command or a menu path alone stays, an id is cut out of the step, a list too long says where all of it is', () => {
+  const list = (items) => CEREMONY_PLAN.replace(/<instructions>[\s\S]*<\/instructions>/, () => `<instructions>\n    Итог: нужен один вечер.\n\n${items.map((s, i) => `    ${i + 1}. ${s}`).join('\n')}\n  </instructions>`);
+  const build = (items, more = {}) => buildQuestion(cpOf(list(items)), { phase: '34', plan: '34-05', lang: 'ru', stopped: true, planIds: ['34-05'], file: '.planning/phases/34-x/34-05-PLAN.md', ...more });
+  const kept = build(['Откройте терминал.', '`git pull --ff-only`', 'Settings → Security → Two-factor.', 'Включите второй фактор.']);
+  assert.match(kept.context, /^1\. Откройте терминал\. 2\. `git pull --ff-only` 3\. Settings → Security → Two-factor\. 4\. Включите второй фактор\.$/);
+  const ids = build(['Откройте письма WR-12 и ответьте на них.', 'Сверьте `git show a1b2c3d4` со страницей https://example.com/34-05/a1b2c3d4 и строкой 34-05.', 'Закройте почту.']);
+  assert.match(ids.context, /^1\. Откройте письма … и ответьте на них\. 2\. Сверьте `git show a1b2c3d4` со страницей https:\/\/example\.com\/34-05\/a1b2c3d4 и строкой …\. 3\. Закройте почту\. /);
+  assert.ok(ids.context.endsWith('Здесь список показан не полностью; весь он в файле .planning/phases/34-x/34-05-PLAN.md, задача 1.'), ids.context);
+  const twelve = Array.from({ length: 12 }, (_, i) => `Шаг ${i + 1}: откройте страницу ${i + 1}, сравните сумму с записью и отметьте её на бумаге.`);
+  const full = build(twelve);
+  for (let n = 1; n <= 12; n++) assert.ok(full.context.includes(`${n}. Шаг ${n}:`), `step ${n}`);
+  assert.ok(!full.context.includes('PLAN.md'), 'whole: nothing to add');
+  const long = build([...twelve, ...twelve, ...twelve]);
+  assert.ok([...long.context].length <= 2000);
+  assert.match(long.context, /… Здесь список показан не полностью; весь он в файле \.planning\/phases\/34-x\/34-05-PLAN\.md, задача 1\.$/);
+  // a list written in English for the executor is no text of a Russian owner, as before
+  assert.equal(build(['Open the page.', 'Compare the total.']).context, '');
 });
 
 // live run 2026-11-11: in a lane slot the card said «git pull» and named the runbook, which existed only on the lane's

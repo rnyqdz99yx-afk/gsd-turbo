@@ -77,6 +77,8 @@ test('turbo-autonomous skill answers the open questions (S1): AskUserQuestion in
     '`already answered: …`', '`changed: …`', '`refused: …`', '`stopped: true` first', '`.planning/turbo/answers/`',
   ];
   for (const n of needles) assert.ok(s.includes(n), n);
+  // review of 2026-12-24: the chat showed the first 600 characters of a sign-off card and its Accept signed every row
+  assert.match(s, /a question with `sign` is a sign-off card: .*Before the click write the whole `context` in the chat, however long, each row on a line of its own/);
   const start = s.slice(s.indexOf('## Otherwise'), s.indexOf('## Answer the open questions'));
   assert.ok(start.includes('**Answer the open questions**'), 'the start flow asks the open questions');
   const running = start.slice(start.indexOf('supervisor: running'));

@@ -6,7 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { tmpGitRepo } from './helpers/tmp.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { parseUat } from '../lib/uat.mjs';
-import { askOwner, readQuestions } from '../lib/questions.mjs';
+import { itemText } from '../lib/uat-classify.mjs';
+import { askOwner, readQuestions, writeQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { appendInbox } from '../lib/inbox.mjs';
 import { UAT } from './fixtures/uat-sample.mjs';
@@ -421,6 +422,23 @@ test('F1: ask --sign asks for the rows that wait for a signature; uat sign signs
   assert.match(line, /no question ask-5 in phase 3/);
   assert.equal(await p.run('sign', '3'), 2);
   assert.equal(await p.run('sign', '3', '--answer', 'x'), 2);
+});
+
+// review of 2026-12-24: the card of an older turbo named every row it was asked for, also those its context cut off
+test('uat sign signs no row the card did not show whole, also on a card an older turbo wrote', async () => {
+  const p = project();
+  assert.equal(await p.run('owner-request', '3', '--json'), 0);
+  const uatFile = path.join(p.root, '.planning', 'phases', '03-demo', '03-UAT.md');
+  const { tests } = parseUat(fs.readFileSync(uatFile, 'utf8'));
+  const text = (n) => itemText(tests.find((x) => x.number === n));
+  const { question } = askOwner(p.root, '3', { question: 'Please check these items yourself and accept them.', sign: [1, 2], signText: [text(1), text(2)] }, {});
+  const { signLeft, ...old } = question;
+  writeQuestions(p.root, '3', [{ ...old, context: `To sign: 1. ${text(1)}; 2. ${text(2).slice(0, 9)}…` }]);
+  answerQuestion({ root: p.root, phase: '3', id: 'ask-1', option: 1, by: 'session', laneRunning: true });
+  p.lines.length = 0;
+  assert.equal(await p.run('sign', '3', '--answer', 'ask-1'), 0);
+  assert.deepEqual(p.lines, ['not signed: 2 (the card did not show it whole; the phase asks again)', 'signed 1 row(s) in .planning/phases/03-demo/03-UAT.md: 1 (owner answer ask-1)']);
+  assert.deepEqual(parseUat(fs.readFileSync(uatFile, 'utf8')).tests.slice(0, 2).map((x) => x.result), ['pass', 'pending']);
 });
 
 // review 1 (F1): a uat step that runs again after the owner signed has nothing left to record: an empty record

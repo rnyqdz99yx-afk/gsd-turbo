@@ -249,6 +249,18 @@ test('v0.4.0: the dependency card may be taken automatically (autoOk: its decisi
   assert.match(fs.readFileSync(path.join(root, '.planning', 'turbo', 'DECISIONS.md'), 'utf8'), /Decided by: gsd-turbo automatically, the owner did not answer in time \(answer ask-1\)/);
 });
 
+// review of 2026-12-24: the assistant's answer went into the project's committed record as the owner's decision
+test('the dependency card the assistant answered: the record, the proposal and the commit say so, never the owner', () => {
+  const root = project();
+  applyAnalysis(root, { ...GOOD, relax: [{ phase: '4', drop: ['3'], kind: 'prose', reason: 'wording only' }] }, { phases: PH, config: { autonomy: 'standard', lang: 'en' }, now: NOW });
+  answerQuestion({ root, phase: 'annotate', id: 'ask-1', option: 1, by: 'agent', commit: () => ({ committed: false, reason: 'test' }) });
+  let message = '';
+  applyAnswer(root, 'all', { phases: PH, config: {}, now: NOW, commit: (paths, m) => { message = m; return { committed: true }; } });
+  assert.match(fs.readFileSync(path.join(root, '.planning', 'turbo', 'DECISIONS.md'), 'utf8'), /Decided by: the owner's assistant, not the owner \(answer ask-1\)/);
+  assert.equal(readLanesRaw(root).proposal.by, 'agent');
+  assert.match(message, /\(assistant\)$/);
+});
+
 // --- Stage 5: /turbo-adopt applies with the owner's choice, without a commit ------------------------------------------
 
 const TWO = { ...GOOD, relax: [{ phase: '4', drop: ['3'], kind: 'prose', reason: 'wording only' }, { phase: '4', drop: ['2'], kind: 'imaginary', reason: 'the docs need no API' }] };

@@ -2247,6 +2247,56 @@ test('the sign-off card offers Defer: the rows become open follow-ups with a tru
   assert.match(fs.readFileSync(path.join(logsDir(s.root), 'supervisor.log'), 'utf8'), /ask-1: UAT rows 2 deferred by the owner, not signed/);
 });
 
+// review of 2026-12-24: eight checks left to the owner went onto one card, which ended inside the fifth; Accept signed all
+test('eight rows to sign take more than one card, and each Accept signs only the rows its card showed; a row no card can show stops the step with the file that has it', async (t) => {
+  const name = (n, len = 360) => `check ${n} ${'on the page the owner compares the total with their own note '.repeat(60)}`.slice(0, len).trim();
+  const rows = [1, 2, 3, 4, 5, 6, 7, 8];
+  const setup = (x) => {
+    x.write(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
+    x.write(`${REL}/05-UAT.md`, uatFile(rows.map((n) => [n, name(n), 'pass'])));
+    x.commit('docs: v and uat');
+  };
+  // turbo uat sign is a stub: the owner request lists what the cards before it left
+  let left = rows;
+  const s = await closeRig(t, {
+    setup,
+    turbo: {
+      'uat plan': json({ items: [] }),
+      'uat owner-request': () => json({ needsOwner: left.length > 0, sign: left }),
+      'uat sign': (args) => {
+        const q = readQuestions(s.root, '5').find((x) => x.id === args[4]);
+        left = left.filter((n) => !q.sign.includes(n));
+        return { code: 0, out: '' };
+      },
+    },
+  });
+  const seen = [];
+  every(t, () => {
+    const q = readQuestions(s.root, '5').find((x) => x.state === 'open');
+    if (!q) return false;
+    seen.push(q);
+    answerQuestion({ root: s.root, phase: '5', id: q.id, option: 1, by: 'pane', laneRunning: true });
+    return false;
+  });
+  assert.equal(await runStep(s.ctx, 'uat'), 'done');
+  assert.ok(seen.length >= 2, `cards: ${seen.length}`);
+  assert.deepEqual(seen.flatMap((q) => q.sign), rows, 'each row on one card');
+  for (const q of seen) for (const n of q.sign) assert.ok(q.context.includes(name(n)), `row ${n} is whole on ${q.id}`);
+  assert.deepEqual(s.turbo.args().filter((a) => a[1] === 'sign').map((a) => a[4]), seen.map((q) => q.id));
+
+  const long = await closeRig(t, {
+    setup: (x) => {
+      x.write(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
+      x.write(`${REL}/05-UAT.md`, uatFile([[1, name(1, 2500), 'pass']]));
+      x.commit('docs: v and uat');
+    },
+    turbo: { 'uat plan': json({ items: [] }), 'uat owner-request': json({ needsOwner: true, sign: [1], reason: '1 item(s) need your sign-off; see .planning/turbo/run/p5-owner.md' }) },
+  });
+  assert.equal(await runStep(long.ctx, 'uat'), 'stopped');
+  assert.equal(readLaneStatus(long.root, '5').reason, 'phase 5 build stopped at step uat: 1 item(s) need your sign-off; see .planning/turbo/run/p5-owner.md');
+  assert.deepEqual(readQuestions(long.root, '5'), []);
+});
+
 // #30 (live run: the verifier's owner item «decide on the open warnings of the re-review: fix them or accept them»; the
 // card had no Fix, and the controller had to edit the UAT file by hand)
 test('the sign-off card offers Fix: the assistant\'s Fix records the rows as issues and the step goes into a gap round; nothing is signed', async (t) => {

@@ -2,7 +2,7 @@
 // .planning/turbo/, reads `turbo-run view --json` on a clock, draws the pane and the band above the prompt, shows
 // toasts, and sends pane answers to `turbo-run answer … --by pane --rev <n>`. Module state is lost on a reload; the
 // next read rebuilds it.
-import { BACKGROUND_MS, NO_FIELD, PANE_ID, PANE_TITLE, afterAnswer, ancestorDirs, answerArgv, briefArgv, answerToast, bandLine, bandStyle, diffViews, firstLine, isWindowsPath, joinPath, keepDraft, nodeCandidates, notSentToast, openField, parseView, refreshMs, render, shouldAutoOpen, turboDir, turboRunPath, viewArgv, withBrief, wordsFor } from './view-model.mjs';
+import { BACKGROUND_MS, NO_FIELD, PANE_ID, PANE_TITLE, afterAnswer, ancestorDirs, answerArgv, briefArgv, answerToast, bandLine, bandStyle, cardKey, diffViews, firstLine, isWindowsPath, joinPath, keepDraft, nodeCandidates, notSentToast, openField, parseView, refreshMs, render, shouldAutoOpen, turboDir, turboRunPath, viewArgv, withBrief, wordsFor } from './view-model.mjs';
 
 const VIEW_TIMEOUT_MS = 10000;
 const ANSWER_TIMEOUT_MS = 30000;
@@ -39,7 +39,7 @@ let askedOnce = false; // the owner's prompt opened it once in this module's lif
 const ASK_WAIT_MS = 1500;
 // The "Other…" field (view-model.mjs): every read redraws the pane, so what is typed is kept here and drawn back.
 let field = NO_FIELD;
-const sending = new Set(); // questions with an answer on its way
+const sending = new Set(); // questions with an answer on its way (view-model.mjs cardKey: two phases may each have an ask-1)
 
 // The first directory up from the session's that has .planning/ (the project turbo-run finds), if it has turbo/.
 async function locate($) {
@@ -246,13 +246,14 @@ async function now($) {
 // changed since it was shown, refused); the toast says it in words from that code and what was sent (view-model.mjs
 // answerToast), never the arbiter's line with its ids. The pane reads the run again at once.
 async function send($, q, choice, sent) {
-  if (sending.has(q.id)) return;
-  sending.add(q.id);
+  const card = cardKey(q);
+  if (sending.has(card)) return;
+  sending.add(card);
   try {
     if (!root) throw new Error('no .planning/turbo/ in this directory or above it');
     await runner($);
   } catch (err) {
-    sending.delete(q.id);
+    sending.delete(card);
     $.ui.toast(notSentToast(view, firstLine(err?.message ?? err)), { timeoutMs: TOAST_MS });
     return;
   }
@@ -260,11 +261,11 @@ async function send($, q, choice, sent) {
     const r = await $.process.run(answerArgv({ node, turboRun: bin, root, question: q, ...choice }), { cwd: turboDir(bin) || root, timeoutMs: ANSWER_TIMEOUT_MS });
     const nowMs = r.exitCode === 0 ? await now($) : NaN;
     $.ui.toast(answerToast(view, { code: r.exitCode, stdout: r.stdout, stderr: r.stderr, sent, nowMs }), { timeoutMs: TOAST_MS });
-    field = afterAnswer(field, q.id, r.exitCode);
+    field = afterAnswer(field, q, r.exitCode);
   } catch (err) {
     $.ui.toast(notSentToast(view, firstLine(err?.message ?? err)), { timeoutMs: TOAST_MS });
   } finally {
-    sending.delete(q.id);
+    sending.delete(card);
   }
   await refresh($, true);
 }
@@ -272,7 +273,7 @@ async function send($, q, choice, sent) {
 // A press in the pane (view-model.mjs render): an option answers at once, Other… opens the field.
 function press($, act) {
   if (act.other) {
-    field = openField(field, act.question.id);
+    field = openField(field, act.question);
     $.ui.invalidate('ui.render');
     return;
   }
@@ -288,13 +289,13 @@ function draw($, E, node) {
     return E.Input({
       ...node.props,
       onInput: (value) => {
-        field = { ...field, draft: value, draftFor: q.id };
+        field = { ...field, draft: value, draftFor: cardKey(q) };
       },
       onSubmit: (value) => {
         const text = value.trim();
         if (text) {
           // kept if the answer is refused or the question changed meanwhile
-          field = { ...field, draft: value, draftFor: q.id };
+          field = { ...field, draft: value, draftFor: cardKey(q) };
           void send($, q, { text }, text);
           return;
         }

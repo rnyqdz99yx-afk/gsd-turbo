@@ -158,7 +158,8 @@ function fakeProject({
   agents = [],
 } = {}) {
   const root = tmpDir('cli');
-  const bin = path.join(root, 'fake-bin');
+  // outside the project: turbo takes no claude from inside it
+  const bin = path.join(tmpDir('cli-bin'), 'fake-bin');
   const core = path.join(root, '.claude', 'gsd-core');
   fs.mkdirSync(bin, { recursive: true });
   fs.mkdirSync(path.join(core, 'bin'), { recursive: true });
@@ -184,6 +185,7 @@ function fakeProject({
   const env = { ...process.env, TURBO_LANE: '', TURBO_ATTEND_SETTLE_MS: '0', [PATH_KEY]: `${bin}${path.delimiter}${process.env[PATH_KEY]}`, CLAUDE_CONFIG_DIR: path.join(root, 'claude-home') };
   return {
     root,
+    bin,
     env,
     setClaude,
     gsdCalls: () => readLines(path.join(core, 'bin', 'gsd-argv.jsonl')),
@@ -853,7 +855,7 @@ test('start passes doctor\'s full mode to the daemon: the lane runs the turbo-ph
   assert.match(r.stdout, /started supervisor pid \d+ \(mode full\)/);
   const bg = await waitFor(() => p.claudeCalls().find((a) => a[0] === '--bg'), 15000);
   assert.ok(bg, logOf(p.root));
-  assert.deepEqual(readLines(path.join(p.root, 'fake-bin', 'claude-env.jsonl')), [{ sid: null, job: null }]);
+  assert.deepEqual(readLines(path.join(p.bin, 'claude-env.jsonl')), [{ sid: null, job: null }]);
   assert.equal(bg.at(-1), 'Run the turbo-phase skill with arguments: 4');
   assert.match(bg[bg.indexOf('--append-system-prompt') + 1], /lane-status 4 done .*close step/);
   // the settings JSON crosses a real process boundary intact (on win32 too: the shim resolves to node, no cmd.exe)
@@ -1219,7 +1221,7 @@ test('doctor --json --full-test runs the phase-base run at HEAD for real: red as
   fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), test: { full: `node -e "console.log('cwd: ' + process.cwd()); console.error('demo: the database is not set'); process.exit(3)"` } }));
   // what turbo-run init writes, and the fakes kept out of git
   fs.writeFileSync(path.join(p.root, '.planning', 'turbo', '.gitignore'), 'run/\nlogs/\nlocks/\n');
-  fs.writeFileSync(path.join(p.root, '.gitignore'), 'fake-bin/\n.claude/\nclaude-home/\n');
+  fs.writeFileSync(path.join(p.root, '.gitignore'), '.claude/\nclaude-home/\n');
   git('init', '-q');
   for (const [k, v] of [['user.email', 'test@example.invalid'], ['user.name', 'test'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) git('config', k, v);
   git('add', '-A');
@@ -1949,7 +1951,7 @@ function parkedStartProject(t) {
     if (pid) try { process.kill(pid); } catch { /* gone */ }
   });
   const git = (...a) => execFileSync('git', a, { cwd: p.root, env: ISOLATED, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  fs.writeFileSync(path.join(p.root, '.gitignore'), 'fake-bin/\nclaude-home/\nempty-home/\n.claude/\n');
+  fs.writeFileSync(path.join(p.root, '.gitignore'), 'claude-home/\nempty-home/\n.claude/\n');
   fs.writeFileSync(path.join(p.root, '.planning', 'turbo', '.gitignore'), 'run/\nlogs/\nlocks/\n');
   fs.writeFileSync(path.join(p.root, '.planning', 'ROADMAP.md'), '# Roadmap\n');
   git('init', '-q', '-b', 'main');

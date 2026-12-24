@@ -36,6 +36,7 @@ import { gatesLeftovers } from '../lib/gates.mjs';
 import { measureContext } from '../lib/context.mjs';
 import { buildView, clean, formatView, openQuestions, runLineFor, withRunLine } from '../lib/view.mjs';
 import { quietOnClosedPipe, useColor, watch } from '../lib/watch.mjs';
+import { noCwdLookup, programInTheWay } from '../lib/which.mjs';
 import { createLaneProbe } from '../lib/wake.mjs';
 import { ANSWERS_IGNORE_REL, answersRel, deliveryState, readQuestions } from '../lib/questions.mjs';
 import { commitAnswerPaths } from '../lib/answers.mjs';
@@ -595,7 +596,7 @@ function fingerprint(root) {
 async function makeCtx(root, mode = 'safe') {
   const config = runtimeConfig(loadConfig(root));
   const core = gsdCoreDir(root);
-  const claude = createClaude({ bin: resolveBin(), root });
+  const claude = createClaude({ bin: resolveBin('claude', { root }), root });
   ensureDir(logsDir(root));
   const logFile = path.join(logsDir(root), 'supervisor.log');
   const slots = lanesSettings(config.lanes).mode === 'slots' && mode === 'full';
@@ -1459,6 +1460,12 @@ async function main() {
   }
   if (Object.hasOwn(FLAGS, cmd ?? '') && !SELF_REFUSING.has(cmd)) refuseStrays(cmd, args);
   const found = projectArg(cmd, args);
+  // before the first program is started, git included (stateRoot may ask it)
+  const inTheWay = programInTheWay([found, process.cwd()]);
+  if (inTheWay) {
+    if (cmd === 'brief' && args.includes('--session-start')) return 0; // a session start never fails for turbo
+    die(`nothing was done: ${inTheWay} lies in the project, and Node ${process.versions.node} on Windows would run it in place of the program of that name on this computer; Node 22 and newer do not: update Node, or, when the file is not yours, do not use turbo in this folder`);
+  }
   const root = found && OWNER_COMMANDS.has(cmd) ? stateRoot(found) : found;
   const pos = positional(cmd, args);
   // the watchdog's lane side: a lane looks at its inbox (every step and wave), ask and lane-status (it stops for the owner)
@@ -2067,6 +2074,8 @@ process.on('uncaughtException', crashed);
 // #24: a reader that stops early (status | head, grep -m, a pager quit) closes the pipe; every command then ends
 // quietly with exit 0, as most CLIs do, never with an EPIPE stack
 quietOnClosedPipe(process.stdout);
-// before anything is started: no child but the ones that send has the bot token (lib/telegram-env.mjs)
+// before anything is started: Windows finds no program of turbo's in the working directory (lib/which.mjs), and no child but
+// the ones that send has the bot token (lib/telegram-env.mjs)
+noCwdLookup();
 takeTelegramVars();
 main().then((code) => { process.exitCode = code ?? 0; }, crashed);

@@ -678,3 +678,30 @@ test('a slot an earlier run took for a phase whose number was merged before (no 
   await tick({ ...freshLanes(), lanes: resumableLanes(freshLanes(), null, m.ctx) }, m.ctx);
   assert.deepEqual([m.launched.length, m.notes[0]?.key], [0, 'phaseDone']);
 });
+
+// The same reader: turbo-run stop, start --only 2 (phase 1 half done, its slot kept, its lane no longer recorded), and once
+// that run had finished a plain start: the slots were not looked through after a finished run, so phase 1 began anew in
+// another slot, from the main branch, with its steps recorded as done.
+test('a start after a finished run of other phases takes up the half-done phase in the slot that holds it', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2')], lanes: annotated({ 1: A('a/**'), 2: A('b/**') }) });
+  h.phases = [h.phases[0]];
+  let s = await tick(freshLanes(), h.ctx);
+  h.phases = [P('1'), P('2')];
+  h.agents = []; // turbo-run stop
+  const only = { from: '2', to: '2' };
+  s = { ...freshLanes(), range: only, lanes: resumableLanes(s, only, h.ctx) };
+  assert.deepEqual(s.lanes, {});
+  s = await tick(s, h.ctx);
+  assert.deepEqual([Object.keys(s.lanes), s.lanes['2'].slot], [['2'], 2]);
+  h.phases[1].complete = true;
+  writeLaneStatus(h.root, '2', 'done', { at: h.at() });
+  h.agents = [];
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.finished, s.lanes], [true, {}], h.logs.join('\n'));
+  // turbo-run start: the whole milestone
+  const lanes = resumableLanes(s, null, h.ctx);
+  assert.deepEqual([lanes['1']?.slot, lanes['1']?.launch], [1, 'resume'], h.logs.join('\n'));
+  s = await tick({ ...freshLanes(), lanes }, h.ctx);
+  assert.deepEqual([h.launched.at(-1).cwd, h.launched.at(-1).prompt.startsWith('Resume phase 1.')], [h.slots[0].path, true]);
+  assert.deepEqual(h.prepared.map((p) => [p[0], p[2]]), [[1, '1'], [2, '2']], 'no other slot is prepared for it');
+});

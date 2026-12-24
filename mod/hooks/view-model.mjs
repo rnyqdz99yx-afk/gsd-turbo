@@ -47,6 +47,9 @@ export const WORDS = {
     buildStep: { begin: 'starting the build', discuss: 'discussing the phase', research: 'researching', slice: 'cutting the work into slices', build: 'building slices', review: 'reviewing the code', verify: 'checking the phase goals', security: 'checking security', uat: 'checking it works', tests: 'running all tests', close: 'closing the phase' },
     // #01122: the same steps as nouns, for the phase's steps and what comes next (buildStep is what the build does now)
     buildNoun: { begin: 'start', discuss: 'discussion', research: 'research', slice: 'work plan', build: 'building slices', review: 'code review', verify: 'goal check', security: 'security check', uat: 'acceptance', tests: 'all tests', close: 'merge and close' },
+    // v0.13.2: what a build failed in, before its reason, which is turbo's own and technical (whyOf)
+    buildFailed: { begin: 'the build could not start', discuss: 'the discussion of the phase did not come out', research: 'the research did not come out', slice: 'no work plan came out', build: 'a part of the work could not be built', review: 'the code review did not come through', verify: 'the check against the goals did not pass', security: 'the security check did not pass', uat: 'the check of the finished work did not pass', tests: 'the tests did not pass', close: 'the merge and the close of the phase did not work' },
+    buildStopped: 'stopped at the step',
     sliceState: { waiting: 'waits', dispatched: 'starting', running: 'building', merged: 'merged', owner: 'waits for you', failed: 'failed', blocked: 'blocked', 'done-before': 'done before' },
     agent: { 'gsd-executor': 'Executor', 'gsd-verifier': 'Verifier', 'gsd-code-reviewer': 'Reviewer', 'gsd-code-fixer': 'Fixer', 'gsd-planner': 'Planner', 'gsd-plan-checker': 'Plan checker', 'gsd-phase-researcher': 'Researcher', 'gsd-security-auditor': 'Security auditor', 'gsd-nyquist-auditor': 'Test auditor', 'gsd-integration-checker': 'Integration checker', 'gsd-debugger': 'Debugger', 'turbo-uat': 'Acceptance tester', 'general-purpose': 'Helper', Explore: 'Scout' },
   },
@@ -54,6 +57,8 @@ export const WORDS = {
     step: { freshness: 'проверка актуальности', discuss: 'обсуждение', prologue: 'подготовка к планированию', plan: 'планирование', 'gates-off': 'подготовка к выполнению', execute: 'выполняются планы', restore: 'восстановление настроек', fanout: 'проверки качества', fix: 'исправления', 'final-gate': 'финальная проверка', uat: 'приёмка', close: 'завершение', integrate: 'слияние с основной веткой', ci: 'проверка CI' },
     buildStep: { begin: 'запускаю сборку', discuss: 'обсуждаю фазу', research: 'исследую', slice: 'режу работу на куски', build: 'собираю куски', review: 'ревью кода', verify: 'сверяю с целями фазы', security: 'проверяю безопасность', uat: 'проверяю, что работает', tests: 'гоняю все тесты', close: 'закрываю фазу' },
     buildNoun: { begin: 'начало', discuss: 'обсуждение', research: 'разведка', slice: 'план работ', build: 'сборка кусков', review: 'ревью кода', verify: 'сверка с целями', security: 'проверка защиты', uat: 'приёмка', tests: 'все тесты', close: 'слияние и закрытие' },
+    buildFailed: { begin: 'сборка не смогла начаться', discuss: 'обсуждение фазы не получилось', research: 'разведка не получилась', slice: 'план работ не получился', build: 'часть работы не удалось собрать', review: 'ревью кода не прошло до конца', verify: 'сверка с целями не прошла', security: 'проверка защиты не прошла', uat: 'проверка готовой работы не прошла', tests: 'тесты не прошли', close: 'слить и закрыть фазу не получилось' },
+    buildStopped: 'остановлена на шаге',
     sliceState: { waiting: 'ждёт', dispatched: 'запускается', running: 'собирается', merged: 'слит', owner: 'ждёт вас', failed: 'не получился', blocked: 'заблокирован', 'done-before': 'был готов' },
     // all masculine, so «… молчит» and «… закончил» agree with each
     agent: { 'gsd-executor': 'Исполнитель', 'gsd-verifier': 'Проверяющий', 'gsd-code-reviewer': 'Ревьюер', 'gsd-code-fixer': 'Исправляющий', 'gsd-planner': 'Планировщик', 'gsd-plan-checker': 'Контролёр плана', 'gsd-phase-researcher': 'Исследователь', 'gsd-security-auditor': 'Аудитор безопасности', 'gsd-nyquist-auditor': 'Аудитор тестов', 'gsd-integration-checker': 'Контролёр связей', 'gsd-debugger': 'Отладчик', 'turbo-uat': 'Приёмщик', 'general-purpose': 'Помощник', Explore: 'Разведчик' },
@@ -727,6 +732,17 @@ function laneState(t, view, lane, asked) {
   return kind ? { kind, tone, text: kind === 'needsOwner' ? t.verdict.needsOwner(asked) : t.verdict[kind] } : null;
 }
 
+// Why a lane stopped. v0.13.2: a build's reason is written for whoever repairs it, in English and with GSD's words
+// («verification gaps_found after UAT: UAT rows still open: 3»): what it failed in, in the owner's words, stands before it.
+// A stop somebody chose (a card's Stop here or Not now) is no failure, and a build that was refused has no step of its own.
+function whyOf(t, lane) {
+  const why = laneReason(lane.reason);
+  if (!isBuild(lane) || lane.status !== 'failed' || /^build refused\b/.test(why)) return why;
+  const step = lane.build.step;
+  const say = /\bbuild stopped at step\b/.test(why) ? (t.buildNoun[step] ? `${t.buildStopped} «${t.buildNoun[step]}»` : null) : t.buildFailed[step] ?? null;
+  return [say, why].filter(Boolean).join(' — ');
+}
+
 // How a lane line reads: 'state' (it stopped, finished or pauses: that first), 'held' (it would run, but the supervisor
 // does not: never «идёт»), else 'running'.
 function laneForm(view, lane) {
@@ -962,7 +978,7 @@ function runSection(t, view, v, columns) {
     const agents = list(lane.agents);
     const working = agents.filter((a) => ACTIVE.has(a.state));
     const finished = agents.length - working.length;
-    const why = laneReason(lane.reason);
+    const why = whyOf(t, lane);
     const sign = lastSign(lane);
     // a red CI the verdict does not speak of (an answer waits, the phase stopped) is said under it all the same
     // a red CI the phase fixes itself is said by Now (nowRow); one that needs the owner, here unless the verdict says it.
@@ -1427,7 +1443,7 @@ export function diffViews(prev, next, seen = lanesSeen(prev)) {
     const last = seen[phase] ?? { status: null, red: null };
     if (n.status === 'done' && last.status !== 'done') out.push(t.phaseDone(phase));
     // an attended phase's lane record is its stopped session's: the owner is with the phase in their own session
-    if (STOPPED.has(n.status) && n.status !== last.status && !attendedLane(next, n)) out.push((n.status === 'failed' ? t.laneFailed : t.laneNeedsOwner)(phase, cut(laneReason(n.reason), 80)));
+    if (STOPPED.has(n.status) && n.status !== last.status && !attendedLane(next, n)) out.push((n.status === 'failed' ? t.laneFailed : t.laneNeedsOwner)(phase, cut(whyOf(t, n), 80)));
     const red = redOf(n);
     if (red !== null && red !== last.red) out.push(t.ciRed(phase, sup?.running ? ciFixing(n) : null, shownQuestions(next).length));
     after[phase] = { status: n.status, red, slot: slotOf(n) };

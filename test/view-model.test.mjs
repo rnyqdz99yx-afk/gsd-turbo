@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { CHANNELS } from '../lib/answers.mjs';
-import { BACKGROUND_MS, LEAD_TEXT, NO_FIELD, PANE_ID, STEPS, TEXT, TONES, WORDS, runSummary, afterAnswer, commitSummary, currentAction, phaseSteps, whatNext, ancestorDirs, answerArgv, answerToast, bandLine, bandStyle, clean, clockText, cut, errorWords, notSentToast, turboDir, viewArgv, diffViews, firstLine, isWindowsPath, joinPath, keepDraft, nodeCandidates, openField, paneLines, parseView, refreshMs, render, shouldAutoOpen, spanText, textWidth, toastsFor, turboRunPath, verdict, briefArgv, withBrief } from '../mod/hooks/view-model.mjs';
+import { BACKGROUND_MS, BUILD_STEPS, LEAD_TEXT, NO_FIELD, PANE_ID, STEPS, TEXT, TONES, WORDS, runSummary, afterAnswer, commitSummary, currentAction, phaseSteps, whatNext, ancestorDirs, answerArgv, answerToast, bandLine, bandStyle, clean, clockText, cut, errorWords, notSentToast, turboDir, viewArgv, diffViews, firstLine, isWindowsPath, joinPath, keepDraft, nodeCandidates, openField, paneLines, parseView, refreshMs, render, shouldAutoOpen, spanText, textWidth, toastsFor, turboRunPath, verdict, briefArgv, withBrief } from '../mod/hooks/view-model.mjs';
 
 const AT = '2026-01-01T11:00:00.000Z';
 const agent = (over) => ({ agentId: 'a1', type: 'gsd-executor', description: '', plan: '32-07', task: '2', model: 'opus', worktreeBranch: null, state: 'running', action: { tool: 'Edit', detail: 'lib/x.mjs' }, startedAt: '2026-01-01T10:54:00.000Z', lastAt: '2026-01-01T10:59:50.000Z', elapsedMs: 360000, tokens: 166000, sessionId: 's', transcript: 't', ...over });
@@ -430,6 +430,23 @@ test('two phases that each ask ask-1: every control has its own key, one field o
   // nor does a button pressed under the old text reach the new one: its key is gone with the revision
   const at = (v) => controls(render(v)).filter((c) => c.press?.question.phase === '36').map((c) => c.props.key);
   assert.equal(at(moved).some((k) => at(both).includes(k)), false);
+});
+
+// a live run's owner read «Причина: verification gaps_found after UAT: UAT rows still open: 3» and could tell neither what
+// had happened nor whether they are needed
+test('the reason of a failed build says first, in the owner\'s words, what it failed in; the technical text stays behind it', () => {
+  const failed = (step, reason, over = {}) => calm(over, { status: 'failed', reason, agents: [], build: { step, round: 0, merged: 1, total: 4, skipped: [], over: 'failed' } });
+  const why = (v) => lines(v).find((l) => /^ {2}(?:Reason|Причина): /.test(l));
+  const text = 'verification gaps_found after UAT: UAT rows still open: 3 (pending).';
+  assert.equal(why(failed('uat', text, RU)), `  Причина: проверка готовой работы не прошла — ${text}`);
+  assert.equal(why(failed('uat', text)), `  Reason: the check of the finished work did not pass — ${text}`);
+  for (const lang of ['en', 'ru']) for (const step of BUILD_STEPS) assert.ok(TEXT[lang].buildFailed[step], `${lang} ${step}`);
+  // a stop somebody chose is no failure of the work, and a refused build has no step of its own
+  assert.equal(why(failed('uat', 'phase 32 build stopped at step uat: the owner checks these items later', RU)), '  Причина: остановлена на шаге «приёмка» — phase 32 build stopped at step uat: the owner checks these items later');
+  assert.equal(why(failed('build', 'build refused: doctor reports safe mode')), '  Reason: build refused: doctor reports safe mode');
+  // a lane of the older path writes its reason in its own words
+  assert.equal(why(calm(RU, { status: 'failed', reason: 'приложение занято' })), '  Причина: приложение занято');
+  assert.match(toastsFor(calm(RU, { build: { step: 'uat' } }), failed('uat', text, RU)).join(), /остановилась из-за сбоя: проверка готовой работы не прошла — /);
 });
 
 test('the Other… field is drawn open, with what was typed, for the question it belongs to', () => {

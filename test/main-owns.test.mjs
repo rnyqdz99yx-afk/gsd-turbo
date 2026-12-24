@@ -252,6 +252,11 @@ test('a path of them that git calls invalid is the owner\'s card, never a phase 
   p.inMain('config', 'core.protectNTFS', 'true');
   reportReadyAsOlder(p, p.inSlot('rev-parse', 'HEAD'));
   const { r } = await mergeNow(p);
+  if (process.platform !== 'win32') { // a name like any other there: git takes it, and the main branch's copy stands
+    assert.equal(r.outcome, 'merged', r.reason);
+    assert.doesNotMatch(p.inMain('ls-files', '--', ANSWERS), /p5/);
+    return;
+  }
   assert.equal(r.outcome, 'needs-owner', r.reason);
   assert.match(r.reason, /^merging phase 3 into main failed: .*p5\.json::\$DATA.*; nothing was merged$/);
   assert.equal(p.inMain('rev-list', '--merges', '--count', 'HEAD'), '0');

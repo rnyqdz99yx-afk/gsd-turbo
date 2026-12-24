@@ -24,6 +24,8 @@ test('the stall wake prompt: the unfinished subagents first, then the lane\'s ow
   const safe = stallWakePrompt({ phase: '32', turboRun: 'node x', mode: 'safe', minutes: 20 });
   assert.match(safe, /SendMessage with the current state of the disk and git \(git status --short, git log --oneline -5\)/);
   assert.match(safe, /Then: Resume phase 32\. First run node x gates restore 32 .*--only 32\. The state on disk/);
+  // v0.13.2: the stop ended its commands too, and nothing tells the session so
+  for (const p of [full, safe]) assert.match(p, /partial write\. Every command this session had left running in the background ended with that interruption, .+: start again what you still need\. Then/);
   assert.ok(plain(full) && plain(safe));
   // #40 (v0.13.1): the resume of a phase session the usage limit made wrap up: no silence to name, the same procedure
   for (const mode of ['full', 'safe']) {

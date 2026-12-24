@@ -5,6 +5,7 @@ import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import {
   versionInRange, normalizePhases, runGsdJson, readVersion, normalizePhaseId, isSentinelPhase,
+  steadyPhases,
 } from '../lib/gsd.mjs';
 
 const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/init-manager.json', import.meta.url), 'utf8'));
@@ -118,4 +119,25 @@ test('readVersion reads VERSION file', () => {
   fs.writeFileSync(path.join(core, 'VERSION'), '1.16.0\n');
   assert.equal(readVersion(core), '1.16.0');
   assert.equal(readVersion(path.join(core, 'nope')), null);
+});
+
+test('steadyPhases: a phase list that timed out is the last good one while nothing it is read from changed, a bounded number of times; any other failure stands', () => {
+  let key = 'a';
+  let fail = null;
+  const lines = [];
+  const load = steadyPhases({ load: () => { if (fail) throw new Error(fail); return [key]; }, key: () => key, log: (l) => lines.push(l) });
+  fail = 'gsd-tools init manager timed out after 120 s';
+  assert.throws(load, /timed out/, 'no good list yet');
+  fail = null;
+  assert.deepEqual(load(), ['a']);
+  fail = 'gsd-tools init manager timed out after 120 s';
+  assert.deepEqual([load(), load()], [['a'], ['a']]);
+  assert.equal(lines.length, 1, lines.join('\n'));
+  key = 'b';
+  assert.throws(load, /timed out/, 'the roadmap changed');
+  key = 'a';
+  for (let i = 0; i < 8; i++) load();
+  assert.throws(load, /timed out/, 'ten in a row: GSD does not answer at all');
+  fail = 'gsd-tools init manager failed: no ROADMAP.md';
+  assert.throws(load, /no ROADMAP/);
 });

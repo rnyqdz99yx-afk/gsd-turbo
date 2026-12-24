@@ -173,7 +173,7 @@ test('a throwing launchBg leaves the state unchanged and the next tick launches'
 
   h.ctx.deps.claude.launchBg = broken;
   let s = await tick(fresh(), h.ctx);
-  assert.deepEqual(s, { ...fresh(), failingSince: '2026-01-01T00:00:00.000Z', launchFailures: 1 });
+  assert.deepEqual(s, { ...fresh(), failedTicks: { since: '2026-01-01T00:00:00.000Z', n: 1 }, launchFailures: 1 });
   assert.ok(h.logs.some((l) => /tick error: launch phase 2 failed: claude --bg failed/.test(l)));
   h.ctx.deps.claude.launchBg = working;
   s = await tick(s, h.ctx);
@@ -187,7 +187,7 @@ test('a throwing launchBg leaves the state unchanged and the next tick launches'
   const before = structuredClone(s);
   h.ctx.deps.claude.launchBg = broken;
   s = await tick(s, h.ctx);
-  assert.deepEqual(s, { ...before, failingSince: '2026-01-01T00:00:00.000Z', launchFailures: 1 });
+  assert.deepEqual(s, { ...before, failedTicks: { since: '2026-01-01T00:00:00.000Z', n: 1 }, launchFailures: 1 });
   assert.equal(readLaneStatus(h.root, '2').status, 'paused-context');
   h.ctx.deps.claude.launchBg = working;
   s = await tick(s, h.ctx);
@@ -381,13 +381,39 @@ test('loadPhases or list failing every tick notifies once per spell with the fir
   assert.ok(!('failingSince' in s));
 });
 
+// A live run's log (2026-12-07) had 16 ticks lost to GSD's phase list taking more than two minutes on a loaded machine:
+// each turned the pane's one line red, «the supervisor fails since …», for a machine that was only slow.
+test('one failed tick is no failing supervisor: failingSince is said at the third in a row, or after blocked_minutes_before_notify, from the first one\'s time', async () => {
+  const h = harness({ phases: [P('2')] });
+  let s = await tick(fresh(), h.ctx);
+  const load = h.ctx.deps.loadPhases;
+  const slow = () => { throw new Error('gsd-tools init manager timed out after 120 s'); };
+  h.ctx.deps.loadPhases = slow;
+  const since = [];
+  for (let i = 0; i < 3; i++) {
+    h.advance(1);
+    s = await tick(s, h.ctx);
+    since.push(s.failingSince ?? null);
+  }
+  assert.deepEqual(since, [null, null, '2026-01-01T00:01:00.000Z']);
+  h.ctx.deps.loadPhases = load;
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.failingSince, s.failedTicks], [undefined, undefined]);
+  // seldom checks: the second one comes past the notice's time
+  h.ctx.deps.loadPhases = slow;
+  s = await tick(s, h.ctx);
+  h.advance(DEFAULTS.blocked_minutes_before_notify);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.failingSince, s.failingNotified, h.notes.at(-1).key], ['2026-01-01T00:03:00.000Z', true, 'supervisorFailing']);
+});
+
 test('an agents list that stops parsing fails the tick and never removes the lane session', async () => {
   const h = harness({ phases: [P('2')] });
   let s = await tick(fresh(), h.ctx);
   const before = structuredClone(s);
   h.ctx.deps.claude.list = () => parseAgents(JSON.stringify({ agents: h.agents }));
   for (let i = 0; i < 3; i++) s = await tick(s, h.ctx);
-  assert.deepEqual(s, { ...before, failingSince: '2026-01-01T00:00:00.000Z' });
+  assert.deepEqual(s, { ...before, failedTicks: { since: '2026-01-01T00:00:00.000Z', n: 3 }, failingSince: '2026-01-01T00:00:00.000Z' });
   assert.deepEqual(h.removed, []);
   assert.equal(h.launched.length, 1);
   assert.ok(h.logs.some((l) => /tick error: claude agents output is not a JSON array/.test(l)));

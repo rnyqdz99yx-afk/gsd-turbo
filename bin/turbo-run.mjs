@@ -16,7 +16,7 @@ import { createGit, refusalLine, standingRefusals } from '../lib/push.mjs';
 import { createGh } from '../lib/ci.mjs';
 import { readLaneStatus, writeLaneStatus, isAgentAlive, LANE_STATUSES, ownerNeededPreps } from '../lib/run-status.mjs';
 import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv } from '../lib/claude.mjs';
-import { loadPhases, normalizePhaseId, readVersion, versionClass } from '../lib/gsd.mjs';
+import { loadPhases, normalizePhaseId, readVersion, steadyPhases, versionClass } from '../lib/gsd.mjs';
 import { NOT_READ_AT_START, PAGE_BREAK, SESSION_START_HEAD, briefText, capPage, leadPages, phasesKey, slotsFolderLine, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
 import { closeRefused, heldAfterMerge, mergeSettled, mergeState } from '../lib/merge.mjs';
@@ -600,10 +600,14 @@ async function makeCtx(root, mode = 'safe') {
     root, config, mode: mode === 'full' ? 'full' : 'safe', turboRun: `node ${shQuote(SELF.replace(/\\/g, '/'))}`,
     ...(slots ? { lanes: 'slots' } : {}),
     deps: {
-      loadPhases: () => {
-        if (!core) throw new Error('gsd-core not found');
-        return loadPhases(root, core).phases;
-      },
+      loadPhases: steadyPhases({
+        load: () => {
+          if (!core) throw new Error('gsd-core not found');
+          return loadPhases(root, core).phases;
+        },
+        key: () => phasesKey(root),
+        log,
+      }),
       claude,
       // the supervisor's push and CI work (spec §6, S2); unused while push.mode is off
       git: createGit(root),

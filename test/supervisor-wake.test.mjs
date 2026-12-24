@@ -5,12 +5,14 @@ import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { tick } from '../lib/supervisor.mjs';
 import { DEFAULTS } from '../lib/config.mjs';
-import { writeLaneStatus } from '../lib/run-status.mjs';
+import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { laneSessionName } from '../lib/claude.mjs';
 import { askOwner, markDelivered, readQuestions, stopQuestion, writeQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { attendFile, clearAttend, writeAttend } from '../lib/attend.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
+import { LIMIT_NOTE_RESUME_TEXT } from '../lib/headless.mjs';
+import { stallWakePrompt } from '../lib/wake.mjs';
 
 const WOKE = (id) => `backgrounded · ${id} · lane\nnote: woke session ${id} with its saved options (--name, --permission-mode, --settings, --append-system-prompt, --disallowedTools, --model)\n`;
 const COPY = (id) => `note: session is already running in the background, so this started a copy as ${id}\nbackgrounded · ${id} · lane\n`;
@@ -418,6 +420,154 @@ test('#35: after stop and start a lane does not wait out the old usage-limit tim
   b.h.advance(1);
   s = await tick(s, b.h.ctx);
   assert.deepEqual(b.h.resumed.map((r) => [r.target, r.prompt]), [[LANE_TARGET, LIMIT_RESUME]]);
+});
+
+// #40 (v0.13.1): a phase session the usage limit made wrap up (Claude Code's wrap-up note, no stop of its own) recorded
+// failed and ended its turn: the supervisor read only the stop, told the owner «stopped by a failure» and halted. note:
+// Claude Code's note in the session's transcript; h.replies: the session's own words.
+function notedPhase(h) {
+  const t = { note: null };
+  h.ctx.deps.lanes.limit = () => null;
+  h.ctx.deps.lanes.limitNote = (id, sinceMs) => (t.note && t.note > sinceMs ? { note: 'wrap_up', atMs: t.note } : null);
+  // the note now, the session's last words a minute later, then the record it leaves (status, or none) and its turn's end
+  t.wrapUp = (status, reason = 'usage limit reached; plan 02-03 not run') => {
+    t.note = h.now().getTime();
+    h.advance(1);
+    h.replies.push(h.now().getTime());
+    if (status) writeLaneStatus(h.root, '2', status, { reason, at: h.now().toISOString() });
+    h.agents.at(-1).state = 'blocked';
+    h.activity = { lastMs: h.now().getTime(), active: 0, calls: [] };
+    h.advance(1);
+  };
+  return t;
+}
+const NOTE_RESUME = `${LIMIT_NOTE_RESUME_TEXT} ${stallWakePrompt({ phase: '2', turboRun: 'node x', mode: 'full' })}`;
+
+test('#40: a phase session the usage limit made wrap up, whatever it recorded, waits and goes on in the same session; the owner is never told of a failure, and no reader finds one', async () => {
+  for (const status of ['failed', 'paused-context', null]) {
+    const h = harness();
+    let s = await tick(fresh(), h.ctx);
+    const t = notedPhase(h);
+    h.advance(60);
+    t.wrapUp(status);
+    s = await tick(s, h.ctx);
+    const until = new Date(h.now().getTime() + 15 * 60000).toISOString();
+    assert.deepEqual([s.halted, s.lane.limit?.until, s.lane.limit?.note, s.lane.noteWaits], [false, until, 'wrap_up', 1], `${status}`);
+    assert.ok(h.logs.includes(`phase 2: the account's usage limit made session 1a2b3c4d wrap up (Claude Code's wrap-up note at 2026-01-01T01:00:00.000Z)${status ? `; the ${status} status it recorded is set aside` : ''}; the phase goes on in the same session after ${until}; nothing wakes it until then`), h.logs.join('\n'));
+    assert.equal(readLaneStatus(h.root, '2').status, 'running', 'status, the pane and the brief read this record');
+    // the wait: silent past stall_minutes and blocked past the notice, no wake, no word to the owner, no new session
+    h.advance(14);
+    s = await tick(s, h.ctx);
+    assert.deepEqual([h.resumed.length, h.notes, h.launched.length], [0, [], 1], `${status}`);
+    h.advance(1);
+    s = await tick(s, h.ctx);
+    assert.deepEqual(h.resumed.map((r) => [r.target, r.prompt]), [[LANE_TARGET, NOTE_RESUME]]);
+    assert.equal(s.lane.launchedAt, h.now().toISOString(), 'what it recorded before the resume no longer counts');
+    // it works and ends its turn with a failure of its own: that one counts
+    h.advance(1);
+    s = await tick(s, h.ctx);
+    h.replies.push(h.now().getTime());
+    writeLaneStatus(h.root, '2', 'failed', { reason: 'the tests are red', at: h.now().toISOString() });
+    h.agents[0].state = 'blocked';
+    s = await tick(s, h.ctx);
+    assert.deepEqual([s.halted, h.notes.map((x) => x.key), h.resumed.length], [true, ['laneFailed'], 1], `${status}`);
+  }
+});
+
+// Claude Code's note says that the session's subagents keep going on the allowance, and a phase's turn ends to wait for
+// them: the resume at the end of a wait stops the session, and with it a helper that works.
+test('#40: a phase turn that ended under the note while a helper works begins no wait; once none works, it does', async () => {
+  const h = harness();
+  let s = await tick(fresh(), h.ctx);
+  const t = notedPhase(h);
+  h.advance(1);
+  t.wrapUp(null);
+  const working = [{ active: 1, calls: [] }, { active: 0, calls: [{ id: 'toolu_b', tool: 'Bash', startMs: h.now().getTime(), timeoutMs: 3600000 }] }];
+  for (const live of working) {
+    for (let i = 0; i < 4; i++) {
+      h.advance(5);
+      h.activity = { lastMs: h.now().getTime(), ...live };
+      s = await tick(s, h.ctx);
+    }
+    assert.deepEqual([s.lane.limit?.until, h.resumed.length, h.notes], [undefined, 0, []], JSON.stringify(live));
+  }
+  h.activity = { lastMs: h.now().getTime(), active: 0, calls: [] };
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lane.limit?.note, s.lane.noteWaits], ['wrap_up', 1]);
+  // a session that recorded its end gave up on its helpers: it waits at once
+  const g = harness();
+  s = await tick(fresh(), g.ctx);
+  const u = notedPhase(g);
+  g.advance(1);
+  u.wrapUp('failed');
+  g.activity.active = 1;
+  s = await tick(s, g.ctx);
+  assert.deepEqual([s.halted, s.lane.limit?.note], [false, 'wrap_up']);
+});
+
+test('#40: a phase session that worked for hours past a note: its context pause relaunches it at once; a failed goes by the note once, and counts when recorded again', async () => {
+  const later = async (status) => {
+    const h = harness();
+    let s = await tick(fresh(), h.ctx);
+    const t = notedPhase(h);
+    h.advance(1);
+    t.note = h.now().getTime();
+    h.advance(120);
+    h.replies.push(h.now().getTime());
+    writeLaneStatus(h.root, '2', status, { reason: 'x', at: h.now().toISOString() });
+    h.agents[0].state = 'blocked';
+    h.activity = { lastMs: h.now().getTime(), active: 0, calls: [] };
+    s = await tick(s, h.ctx);
+    return { h, s };
+  };
+  const paused = await later('paused-context');
+  assert.deepEqual([paused.s.lane.limit, paused.h.launched.length, paused.s.lane.sessionId], [undefined, 2, '2a2b3c4d']);
+  let { h, s } = await later('failed');
+  assert.deepEqual([s.halted, s.lane.limit?.note], [false, 'wrap_up']);
+  h.advance(16);
+  s = await tick(s, h.ctx);
+  h.advance(1);
+  h.replies.push(h.now().getTime());
+  writeLaneStatus(h.root, '2', 'failed', { reason: 'x', at: h.now().toISOString() });
+  h.agents[0].state = 'blocked';
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.halted, h.notes.map((x) => x.key), h.resumed.length], [true, ['laneFailed'], 1]);
+});
+
+test('#40: the waits a phase\'s notes begin are bounded in a row: past them the owner is told that the limit did not reset, not of a failure, and the resume gives them back; a note of a later limit begins the count again', async () => {
+  const h = harness();
+  h.ctx.deps.limitMaxWaits = 2;
+  let s = await tick(fresh(), h.ctx);
+  const t = notedPhase(h);
+  const again = async (minutes) => {
+    h.advance(16);
+    s = await tick(s, h.ctx);
+    h.advance(minutes);
+    s = await tick(s, h.ctx);
+    t.wrapUp('failed');
+    s = await tick(s, h.ctx);
+  };
+  h.advance(1);
+  t.wrapUp('failed');
+  s = await tick(s, h.ctx);
+  await again(1);
+  assert.deepEqual([s.lane.noteWaits, s.halted], [2, false], 'the limit still on: a second wait');
+  await again(180);
+  assert.deepEqual([s.lane.noteWaits, s.halted], [1, false], 'three hours of work, then a new limit');
+  await again(1);
+  assert.equal(s.lane.noteWaits, 2);
+  await again(1);
+  assert.deepEqual([s.halted, s.haltedFor, h.notes], [true, undefined, [{ key: 'laneLimit', vars: { phase: '2' } }]]);
+  assert.ok(h.logs.includes("phase 2: Claude Code's wrap-up note came again after 2 waits of the phase (session 1a2b3c4d) for the account's usage limit; the phase stops"), h.logs.join('\n'));
+  // turbo-run resume 2 --start: a new session, its waits its own
+  s = { ...s, halted: false, lane: { ...s.lane, notified: {}, restarts: 0, forceRelaunch: true } };
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lane.sessionId, s.lane.limit, s.lane.noteWaits], ['2a2b3c4d', undefined, undefined]);
+  h.advance(1);
+  t.wrapUp('failed');
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.halted, s.lane.noteWaits, s.lane.limit?.note], [false, 1, 'wrap_up']);
 });
 
 // liveness: the probe's calls are the commands in flight in the lane's whole tree (lib/liveness.mjs)

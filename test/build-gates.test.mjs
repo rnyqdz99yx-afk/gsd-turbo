@@ -259,6 +259,28 @@ test('review: a round for a new critical takes that look\'s warnings along, and 
   assert.deepEqual(readQuestions(r.root, '5'), []);
 });
 
+// v0.13.2: a session asked the owner, got the answer and then ended without a result; the fresh one knew nothing of it and
+// asked the same again
+test('a fresh session in place of one that failed after the owner\'s answer gets the question and the answer, and asks nothing twice (v0.13.2)', async (t) => {
+  const ASK = 'Need you.\n## OWNER QUESTION\nQuestion: Which greeting should the bot use?\nContext: Two styles fit.\nOptions:\n1. Formal — Hello, Ann (recommended)\n2. Casual — Hi, Ann';
+  const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hi, ${n}`;\n' }, message: 'fix(05): CR-01 null', result: 'CR-01 — fixed abc1234' };
+  let stalls = 0;
+  const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [{ ...fix, ask: ASK }] } });
+  const resume = r.ctx.deps.resumeSession;
+  r.ctx.deps.resumeSession = async (id, text, o) => {
+    if (stalls++) return resume(id, text, o);
+    r.a.set({ fixes: [fix] }); // the fresh session goes on with the fix
+    return { sessionId: id, result: '', messages: [], usage: {}, wallMs: 1, stalled: true, exitCode: null, stderrTail: '' };
+  };
+  const seen = answerCard(t, r.root, 'Casual');
+  assert.equal(await runStep(r.ctx, 'review'), 'done', r.lines.join('\n'));
+  const [first, second, ...more] = fixers(r);
+  assert.equal(more.length, 0);
+  assert.equal(first.stdin.includes('## Owner answers so far'), false);
+  assert.match(second.stdin, /## Owner answers so far\n[^\n]*\n- Earlier in this step the session before you asked the owner: "Which greeting should the bot use\?"\. .*Casual/);
+  assert.equal(seen.length, 1);
+});
+
 test('review: an old critical still open goes to the owner, never a second round', async (t) => {
   const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hi, ${n}`;\n' }, message: 'fix(05): CR-01 try', result: 'CR-01 — fixed abc1234' };
   const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), reviewOf(finding('CR-01', 'greet crashes on null'))], fixes: [fix] } });

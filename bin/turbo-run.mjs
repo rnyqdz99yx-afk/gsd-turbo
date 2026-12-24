@@ -63,7 +63,7 @@ import { recoverSupervisor } from '../lib/sup-recover.mjs';
 import { WHATIF_USAGE, runExecWhatif } from '../lib/exec-whatif.mjs';
 import { gitRunner } from '../lib/staleness.mjs';
 import { COST_USAGE, runCostCommand, spawnCostLog } from '../lib/cost.mjs';
-import { apartLines, buildLaneDeps, doctorRunAlive, runnerOf, runningBuilds, settingsApart, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
+import { apartLines, buildLaneDeps, doctorRunAlive, runnerOf, runningBuilds, settingsApart, stopBuild, strangersPid, waitBuildPaused } from '../lib/build-lane.mjs';
 import { loadBuildState } from '../lib/build-queue.mjs';
 import { aheadWords, buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
 import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
@@ -1118,6 +1118,10 @@ function stopLanes(root, before, { prevStop = null } = {}) {
     const held = hold?.reason === 'stop' && Number.isFinite(started) && Date.parse(hold.at) >= started;
     if (!held && !stoppedOnce) {
       out(`phase ${b.phase}: the build stops after its running sessions; run turbo-run stop again to end them now`);
+      continue;
+    }
+    if (strangersPid(b.pid, b.phase)) {
+      warn(`phase ${b.phase}: its record names pid ${b.pid}, which is another program now: not ended`);
       continue;
     }
     try {

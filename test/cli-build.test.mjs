@@ -75,8 +75,8 @@ function noSessionsClaude() {
   return { [key]: `${dir}${path.delimiter}${process.env[key]}` };
 }
 // A node process that stands for a running build: its runner record, and the checkout supervisor's build lane.
-function runningBuild(t, root, { exitMs = null } = {}) {
-  const child = spawn(process.execPath, ['-e', exitMs ? `setTimeout(() => {}, ${exitMs})` : 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+function runningBuild(t, root, { exitMs = null, as = ['turbo-run.mjs', 'build', '5'] } = {}) {
+  const child = spawn(process.execPath, ['-e', exitMs ? `setTimeout(() => {}, ${exitMs})` : 'setInterval(() => {}, 1000)', ...as], { stdio: 'ignore', windowsHide: true });
   t.after(() => { try { process.kill(child.pid, 'SIGKILL'); } catch { /* gone */ } });
   fs.mkdirSync(locksDir(root), { recursive: true });
   const now = new Date().toISOString();
@@ -99,6 +99,20 @@ test('stop asks a running build to pause first and ends it on the second stop', 
   assert.match(second.out, new RegExp(`^phase 5: build pid ${child.pid} ended$`, 'm'), second.err);
   for (let i = 0; i < 50 && pidAlive(child.pid); i++) await sleep(100);
   assert.equal(pidAlive(child.pid), false);
+});
+
+// v0.13.3: a record is no proof of what runs under its pid now
+test('stop never ends a process by a record alone: one under another command line, or a beat from ahead of now', (t) => {
+  const p = buildProject();
+  const child = runningBuild(t, p.root, { as: ['somebody', 'else'] });
+  const env = noSessionsClaude();
+  run(p.root, ['stop'], env);
+  const r = run(p.root, ['stop'], env);
+  assert.match(r.err, new RegExp(`^warn: phase 5: its record names pid ${child.pid}, which is another program now: not ended$`, 'm'), r.out);
+  const file = path.join(locksDir(p.root), 'build-run-p5.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), beat: '2099-01-01T00:00:00.000Z' }));
+  for (let i = 0; i < 2; i++) assert.doesNotMatch(run(p.root, ['stop'], env).out, /build pid/);
+  assert.equal(pidAlive(child.pid), true);
 });
 
 test('attend of a build lane waits for the build to pause', (t) => {

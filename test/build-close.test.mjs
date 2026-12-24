@@ -1690,6 +1690,7 @@ test('close in a slot: a verification run again that asks for a check by hand go
   assert.deepEqual([out.outcome, out.step], ['closed', 'close'], out.why);
   assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
   assert.deepEqual([sessionsOf(a.r.f, 'gsd-verifier'), sessionsOf(a.r.f, 'turbo-uat')], [1, 1]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(runDir(a.p.slot), 'build-p5.json'), 'utf8')).uatAgain, undefined, 'a later round of the merge counts its own');
   const at = a.p.inSlot('log', '-1', '--format=%H', '--grep=persist human verification items as UAT');
   assert.match(a.p.inSlot('show', `${at}:${uatRel}`), /### 1\. the greeting shows\nexpected: it reads hello\nresult: \[pending\]/);
 });

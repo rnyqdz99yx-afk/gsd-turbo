@@ -1649,6 +1649,27 @@ test('a fixer that changes another slice\'s file is refused: its commits set asi
   assert.equal(r.ctx.state.slices['05-02'].state, 'waiting', 'nothing new started while red');
 });
 
+test('v0.13.2: the guard of a slice in a dynamic-route folder keeps the files beside it out; a granted file there holds for the phase', async (t) => {
+  const route = { 'src/app/[id]/a.js': 'module.exports = () => 1;\n', 'test/a.test.js': spec('app/[id]/a', 2) };
+  const r = await loopRig(t, {
+    plans: { '05-01': compactPlan({ id: '05-01', files: Object.keys(route) }) },
+    slices: { '05-01': { files: route } },
+    script: { fixes: [{ files: { 'src/app/[id]/a.js': 'module.exports = () => 2;\n', 'src/app/other.js': 'module.exports = 1;\n' }, message: 'fix(05): the red test', result: 'fixed' }] },
+  });
+  const seen = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q) return false;
+    seen.push(q);
+    answer(r.root, q.id, q.options.findIndex((o) => o.label === 'Go on') + 1);
+    return false;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.equal(seen.length, 1, 'the owner is asked about the file outside');
+  assert.ok(seen[0].details.some((l) => l.includes('src/app/other.js')), seen[0].details.join('\n'));
+  assert.deepEqual(conditionFiles(r.root, 'files: src/app/[id]/b.js, src/app/*.js'), ['src/app/[id]/b.js']);
+});
+
 test('the owner keeps a fix that went outside the slice: its commits come back and the retest decides', async (t) => {
   const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'] }) };
   const r = await loopRig(t, {

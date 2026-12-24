@@ -2544,6 +2544,49 @@ test('close: a run that ends after the verifier ran again on the owner\'s accept
   assert.notEqual(readLaneStatus(s.p.root, '5')?.status, 'ready');
 });
 
+// v0.13.2: the card's sentence for this was written in 0.9.2, after the first of four live runs, and nothing ever set it
+test('tests: a full run red only in a test of the planning files gets no fixer; the card says why, and a red that stays gets one', async (t) => {
+  const guard = "const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('PROJECT.md stays small', () => assert.ok(fs.readFileSync('.planning/PROJECT.md', 'utf8').length < 100));\n";
+  const rig = async (files) => {
+    const r = await buildRig({ project: { config: { build: { flake_rerun: false } } }, script: { fixes: [{ files: {}, result: 'not fixed' }] } });
+    r.write('test/planning-size.test.js', guard);
+    r.write('.planning/PROJECT.md', 'small\n');
+    r.commit('test: the planning files stay small');
+    const ctx = await openBuild(r.root, '5', { deps: r.deps });
+    t.after(() => ctx.release());
+    ctx.state.base = r.git('rev-parse', 'HEAD');
+    for (const [f, text] of Object.entries({ '.planning/PROJECT.md': 'x'.repeat(200), 'src/a.js': 'module.exports = 1;\n', ...files })) r.write(f, text);
+    r.commit('feat: a');
+    ctx.save();
+    return { ...r, ctx };
+  };
+  const fixers = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer')).length;
+  const go = async (r, labels) => {
+    const seen = [];
+    const timer = setInterval(() => {
+      try {
+        const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+        if (!q) return;
+        seen.push({ context: q.context, fixers: fixers(r) });
+        answerQuestion({ root: r.root, phase: '5', id: q.id, option: q.options.findIndex((o) => o.label === labels[seen.length - 1]) + 1, by: 'pane', laneRunning: true });
+      } catch { /* again */ }
+    }, 15);
+    t.after(() => clearInterval(timer));
+    const out = await runStep(r.ctx, 'tests');
+    clearInterval(timer);
+    return { out, seen };
+  };
+  const a = await rig({});
+  const first = await go(a, ['Try again', 'Stop here']);
+  assert.deepEqual([first.out, first.seen.length, first.seen[0].fixers, first.seen[1].fixers], ['stopped', 2, 0, 1], a.lines.join('\n'));
+  assert.match(first.seen[0].context, /No part of this phase owns the failing check: it guards the planning files, which a fixer may not change\./);
+  assert.doesNotMatch(first.seen[1].context, /No part of this phase owns/);
+  // the phase changed what the test names: its fixer, as ever
+  const b = await rig({ 'src/PROJECT.js': 'module.exports = 2;\n' });
+  const second = await go(b, ['Stop here']);
+  assert.deepEqual([second.out, second.seen.length, second.seen[0].fixers], ['stopped', 1, 1], b.lines.join('\n'));
+});
+
 // v0.8.1 (live runs 2026-11-12/13): the lane's own STATE.md writes pushed the file over the project's size test; the
 // full run went red on a file no slice owns and a card followed. The build path never applied the STATE budget.
 test('tests: STATE.md is kept within lean.state_budget_kb before the full run, in a commit of its own', async (t) => {

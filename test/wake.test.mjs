@@ -24,6 +24,8 @@ test('the stall wake prompt: the unfinished subagents first, then the lane\'s ow
   const safe = stallWakePrompt({ phase: '32', turboRun: 'node x', mode: 'safe', minutes: 20 });
   assert.match(safe, /SendMessage with the current state of the disk and git \(git status --short, git log --oneline -5\)/);
   assert.match(safe, /Then: Resume phase 32\. First run node x gates restore 32 .*--only 32\. The state on disk/);
+  // v0.13.2: the stop ended its commands too, and nothing tells the session so
+  for (const p of [full, safe]) assert.match(p, /partial write\. Every command this session had left running in the background ended with that interruption, .+: start again what you still need\. Then/);
   assert.ok(plain(full) && plain(safe));
   // #40 (v0.13.1): the resume of a phase session the usage limit made wrap up: no silence to name, the same procedure
   for (const mode of ['full', 'safe']) {
@@ -130,7 +132,7 @@ test('the probe names the lane session\'s own background command that has not en
   assert.equal(probe.background(JOB, 0), null, 'no transcript');
   const file = writeSession(dir, SID, [call('toolu_a', 'npm run dev', at('09:00')), moved('toolu_a', 'b0000000a', at('09:10')), call('toolu_b', 'npm test', at('10:00')), moved('toolu_b', 'b0000000b', at('10:10'))]);
   assert.deepEqual(probe.background(JOB, Date.parse(at('09:30'))), { command: 'npm test', startMs: Date.parse(at('10:10')) }, 'one from before the last wake went with it');
-  assert.equal(probe.background(JOB, 0).command, 'npm run dev', 'the oldest');
+  assert.equal(probe.background(JOB, 0).command, 'npm test', 'the newest: a server left running hides no test run that began after it');
   assert.equal(probe.background(JOB, Date.parse(at('10:30'))), null);
   fs.appendFileSync(file, jsonl([entry.note('b0000000b', 'completed', at('10:40'))]));
   assert.equal(probe.background(JOB, Date.parse(at('09:30'))), null);

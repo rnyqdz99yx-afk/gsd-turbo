@@ -262,6 +262,23 @@ test('a resume never redoes the failed merge of an earlier phase of the same num
   assert.deepEqual(h.notes, []);
 });
 
+// v0.13.2: the same phase had been completed once (its CI turned red, and the merge of the fix was the one git refused).
+test('the merge record of an earlier phase of the same number never makes the new one look completed: GSD completes it', async () => {
+  const p = laneProject();
+  const calls = [];
+  const { h, s } = supervised(p, mergeCtx(p, { gsd: fakeGsd({ calls }) }));
+  const old = p.inMain('rev-parse', 'HEAD');
+  writeJsonAtomic(merge.mergeFile(p.root, '3'), { v: 1, phase: '3', state: 'needs-owner', readyAt: '2025-12-01T00:00:00.000Z', laneHead: old, base: old, slot: 1, branch: 'turbo/p3', mergeSha: null, rounds: 2, completed: true, afterMerge: false, outcome: 'needs-owner', reason: 'merging phase 3 into main failed: changed files are in the way: a.js; nothing was merged' });
+  finishPhase(p);
+  reportReady(p);
+  h.advance(1);
+  await tick(s, h.ctx);
+  const mr = mergeState(p.root, '3');
+  assert.deepEqual([completes(calls), mr.state, mr.completed, mr.completeSha === p.inMain('rev-parse', 'HEAD')], [1, 'merged', true, true]);
+  assert.ok(p.inMain('log', '--format=%s', '-2').split('\n').includes(COMPLETE_SUBJECT));
+  assert.match(fs.readFileSync(path.join(p.root, '.planning', 'ROADMAP.md'), 'utf8'), /Phase 3 complete/);
+});
+
 // The lane merged with push on (this project has no remote): the push record is written as the push work leaves it.
 async function mergedLane(p, h, s) {
   finishPhase(p);
@@ -316,6 +333,29 @@ test('a resume of a merged phase asks for its push again and relaunches nothing,
   assert.equal(launches(b), 0);
   assert.deepEqual([st.halted, st.lanes['3'].halted], [false, undefined]);
   assert.equal(mergeState(p.root, '3').pushRequestId, again, 'a running CI is waited for, not asked again');
+  assert.equal(readLaneStatus(p.root, '3').status, 'ready');
+});
+
+test('a resume of a stopped push while the main folder is on another branch: the owner is told why, and the phase goes on saying that it waits for them (v0.13.2)', async () => {
+  const p = laneProject();
+  const { h, b, s } = supervised(p, mergeCtx(p, { push: CI }));
+  let { st, push } = await mergedLane(p, h, s);
+  const id = mergeState(p.root, '3').pushRequestId;
+  push('failed', { reason: 'no login' });
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  p.inMain('checkout', '-q', '-b', 'side');
+  requestResume(p.root, '3');
+  for (let i = 0; i < 4; i++) { h.advance(1); st = await tick(st, h.ctx); }
+  assert.deepEqual(h.notes.filter((x) => x.key === 'laneNeedsOwner').map((x) => x.vars.reason), ['the main checkout is on side, not on main: nothing was asked to be pushed; switch it back and resume again']);
+  assert.deepEqual([readLaneStatus(p.root, '3').status, mergeState(p.root, '3').pushRequestId, launches(b)], ['needs-owner', id, 0]);
+  assert.match(readLaneStatus(p.root, '3').reason, /no login/);
+  // back on it, the next resume asks for the push
+  p.inMain('checkout', '-q', 'main');
+  requestResume(p.root, '3');
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  assert.notEqual(mergeState(p.root, '3').pushRequestId, id);
   assert.equal(readLaneStatus(p.root, '3').status, 'ready');
 });
 

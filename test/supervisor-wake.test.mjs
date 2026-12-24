@@ -1075,6 +1075,41 @@ test('no lane starts while any phase is attended; a broken mark holds too (Revie
   assert.equal(h.launched.length, 1);
 });
 
+// v0.13.2: the poll takes half of the supervisor's time, so half of the sleeps begin in it
+test('a sleep of the machine in the middle of the Telegram long poll is noticed as one between two checks; a poll or a check that is only slow is none', async () => {
+  for (const [what, polled, elsewhere, slept] of [['a sleep, and the call fails after it', 480, 0, true], ['a poll that ran into its time limit', 0.5, 0, false], ['a check slow at everything else', 0.4, 14, false]]) {
+    const h = harness();
+    Object.assign(h.ctx.config, { notify: { desktop: false, telegram: true }, answer: { telegram: true } });
+    h.ctx.deps.env = { TURBO_TELEGRAM_TOKEN: `${'123456789'}:${'A'.repeat(35)}`, TURBO_TELEGRAM_CHAT: '4242' };
+    let last = Number(h.now());
+    // a session writes while a check is slow, and nothing while the machine sleeps
+    h.ctx.deps.lanes.activity = () => ({ lastMs: slept ? last : Number(h.now()), active: 0, calls: [] });
+    let long = false;
+    h.ctx.deps.telegram = async (method) => {
+      if (method !== 'getUpdates') return method === 'sendMessage' ? { message_id: 101 } : true;
+      if (!long) return [];
+      long = false;
+      h.advance(polled);
+      throw Object.assign(new Error('telegram getUpdates failed: timed out'), { transient: true });
+    };
+    const loadPhases = h.ctx.deps.loadPhases;
+    h.ctx.deps.loadPhases = () => { if (h.slow) h.advance(h.slow); h.slow = 0; return loadPhases(); };
+    writeQuestions(h.root, '2', [STOP_Q({ stopped: false, agentId: null, rev: 1 })]);
+    let checks = 0;
+    const sleep = async () => {
+      checks += 1;
+      if (checks > 5) throw new Error('enough');
+      h.advance(1 / 3);
+      // the third check is the long one
+      if (checks <= 3) last = Number(h.now());
+      if (checks === 3) { long = true; h.slow = elsewhere; }
+    };
+    await assert.rejects(runDaemon({ ctx: h.ctx, statePath: path.join(h.root, 's.json'), initial: fresh(), intervalMs: 20000, sleep }), /enough/);
+    assert.equal(h.logs.filter((l) => /^the machine slept/.test(l)).length, slept ? 1 : 0, `${what}: ${h.logs.join('\n')}`);
+    assert.deepEqual(h.resumed, [], `${what}: the session at work is left alone`);
+  }
+});
+
 test('the lane stops while the Telegram long poll waits: the wake counts from after the poll, so its old needs-owner record no longer counts (S1b review F1)', async () => {
   const h = harness();
   Object.assign(h.ctx.config, { notify: { desktop: false, telegram: true }, answer: { telegram: true } });

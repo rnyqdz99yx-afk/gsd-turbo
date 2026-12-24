@@ -269,3 +269,36 @@ test('classifyItem: a signature is a person\'s act; a name that holds the word a
   // signing in and a subscription, as before
   for (const s of ['Sign in with the seeded user', 'The user signed in', 'Подписка оформлена', 'She is signed out']) assert.notEqual(rule(s), 'signature', s);
 });
+
+// v0.13.2 (the read before the release): a machine's word anywhere near let a signature go, so turbo-uat could pass «the
+// payment request was signed by the accountant» by itself. In doubt a signature is the owner's: the phrase itself has to
+// say that a machine signs, and a person, a role or a paper in the row makes it theirs in any order and case
+test('classifyItem: a signature somebody gives is the owner\'s, whatever a machine signs beside it; what the phrase gives to a machine stays testable (v0.13.2)', () => {
+  const rule = (s) => classifyItem(s).rule;
+  const people = [
+    'The payment request was signed by the accountant', 'The request is signed by the director', 'Signed by the director: the request', 'By the director the request was signed',
+    'The director signed the request', 'Get the director\'s signature on the request', 'The signed link is opened, then the owner looks at it',
+    // a role or a name no list knows
+    'The request is signed by the plumber', 'The plumber signed the request', 'The request has the signature of the plumber', 'The plumber\'s signature is on the link', 'The request is signed by both parties',
+    'The request needs a signature', 'Put your signature on the request', 'The token is signed by the service clerk', 'A valid signature is on the page', 'The act (signed) is uploaded',
+    // a paper beside a machine's word
+    'The offer is signed and the link is sent back', 'Signed links agreement with the vendor', 'Token purchase contract is signed', 'The hash and the contract are signed', 'The signed request form is returned',
+    'DocuSign signature request is completed', 'The request is countersigned', 'The release is signed-off',
+    'Запрос подписан директором', 'Директором подписан запрос', 'Запрос директором подписан', 'Директор ставит подпись на запросе', 'Запрос подписан слесарем', 'Слесарем запрос подписан', 'Запрос с подписью слесаря',
+    'Запрос подписан Петровым', 'Запрос с подписью Петрова', 'Подпись под запросом', 'Подпись запроса слесарем', 'Подписать запрос в банк', 'Подпишите запрос', 'Ссылка на договор подписана', 'Токен и договор подписаны',
+    'Заявка подписана, ссылка отправлена', 'Подписанный запрос лежит в бухгалтерии', 'Запрос подписывает слесарь', 'Запрос подписывается слесарем', 'Сервер отправляет запрос, его подпишет слесарь', 'Подпись клиента на запросе',
+  ];
+  for (const s of people) for (const text of [s, s.toUpperCase(), s.toLowerCase()]) if (text === s || !s.includes('Петров')) assert.equal(rule(text), 'signature', text);
+  for (const s of [
+    'An invalid signature is answered 401', 'A request without a signature gets 401', 'Webhook signature verification refuses a changed payload', 'The webhook endpoint verifies the signature and answers 401',
+    'The signature of the request is checked', 'The signature of the raw body matches the header', 'The signature header is missing: 401', 'Every request must be signed', 'The commit is signed',
+    'The token is signed by the server', 'The token is signed with the server secret', 'The server signed the token', 'A signed session cookie is set', 'A signed link to the invoice opens the PDF', 'The download links are signed',
+    'The client sends a request with a wrong signature and gets 401', 'A token whose signature is changed is refused',
+    'Запрос без подписи получает 401', 'Запрос с подписью проходит', 'Токен подписан', 'Токен подписан ключом сервера', 'Ссылка подписана и открывает файл', 'Подписанная ссылка на договор открывается', 'Cookie не подписана: ответ 401',
+    'Клиент отправляет запрос с неверной подписью и получает 401', 'JWT-подпись проверяется', 'Недействительная подпись: ответ 401',
+    'Сервер подписывает ссылку', 'Запросы подписываются HMAC', 'Подпись в заголовке не совпадает: 403',
+  ]) for (const text of [s, s.toUpperCase()]) assert.notEqual(rule(text), 'signature', text);
+  // one half of a row never hides whose signature the other half is about
+  assert.deepEqual(splitItem('The page shows the request and the request is signed by the accountant').map((p) => p.class), ['A', 'D']);
+  assert.deepEqual(splitItem('The accountant opens the page and the request is signed').map((p) => p.class), ['D']);
+});

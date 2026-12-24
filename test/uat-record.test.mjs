@@ -516,3 +516,10 @@ test('in a slot, evidence and owner requests are read from the control root, whe
   assert.deepEqual(ownerRequestFiles(control), ['.planning/turbo/run/p3-owner.md']);
   assert.deepEqual(ownerRequestFiles(slot), [path.join(run, 'p3-owner.md')]);
 });
+
+test('a row somebody signs is never recorded as passed by turbo-uat, also where a machine\'s word stands beside the signature (v0.13.2)', () => {
+  const row = (name) => UAT.replace('### 2. Owner signs the release\nexpected: the release is signed', `### 2. ${name}\nexpected: it is there`);
+  const pass = (name) => applyUatResults(row(name), [{ test: 2, result: 'pass', class: 'A', harness: 'http', checks: ['looked'], evidence: EV }], { head: HEAD, phase: '3' });
+  for (const name of ['The payment request was signed by the accountant', 'A valid signature of the owner is on the act', 'Запрос подписан директором']) assert.throws(() => pass(name), /class A is below the deterministic class D/, name);
+  assert.doesNotThrow(() => pass('A request with a wrong signature is answered 401'));
+});

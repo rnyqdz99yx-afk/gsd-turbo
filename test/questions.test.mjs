@@ -11,7 +11,7 @@ import { answerQuestion } from '../lib/answers.mjs';
 import {
   CLASSES, answersRel, buildQuestion, classifyQuestions, deliveryState, dynamicQuestion, liveAnswer, lockFile, markDelivered,
   questionId, questionsFile, readAnswers, readQuestions, refreshQuestions, stopQuestion, withPhaseLock, writeAnswers, writeQuestions,
-  askOwner, dropLaneQuestions, jargonIn, laneQuestion, doneAnswer, sittingQuestion, RowsTooLong,
+  askOwner, dropLaneQuestions, jargonIn, laneQuestion, doneAnswer, sittingQuestion, RowsTooLong, pendingCard,
 } from '../lib/questions.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 
@@ -982,6 +982,27 @@ test('no numbered step of the owner\'s list disappears: a command or a menu path
   assert.match(long.context, /… Здесь список показан не полностью; весь он в файле \.planning\/phases\/34-x\/34-05-PLAN\.md, задача 1\.$/);
   // a list written in English for the executor is no text of a Russian owner, as before
   assert.equal(build(['Open the page.', 'Compare the total.']).context, '');
+});
+
+// v0.13.2: a plan written in English for a Russian owner: the card said «details in the plan» and Done, with nothing else on
+// it, and never which plan
+test('a card that can show nothing of the plan names the file and the task where it stands', () => {
+  const file = '.planning/phases/32-x/32-09-PLAN.md';
+  const card = (plan, more = {}) => buildQuestion(cpOf(plan), { phase: '32', plan: '32-09', lang: 'ru', planIds: ['32-09'], file, ...more });
+  const where = (plan) => `Здесь список показан не полностью; весь он в файле ${file}, задача ${cpOf(plan).task}.`;
+  for (const plan of [ACTION_PLAN, VERIFY_PLAN, DECISION_PLAN]) for (const stopped of [true, false]) {
+    const q = card(plan, { stopped });
+    assert.match(q.question, /ждёт вашего решения: подробности в плане$/);
+    assert.equal(q.context, where(plan));
+    assert.equal(pendingCard(q), true, 'still never answered by turbo itself');
+    // in the owner's language the card holds it all, and nothing is added
+    assert.ok(!card(plan, { stopped, lang: 'en' }).context.includes(file));
+  }
+  // a question in the owner's words over steps that are not
+  const mixed = VERIFY_PLAN.replace(/<what-built>[^]*?<\/what-built>/, '<what-built>Страница экспорта</what-built>');
+  assert.deepEqual([card(mixed).question, card(mixed).context], ['Проверка: Страница экспорта', where(mixed)]);
+  // where no file is known the card is as it was
+  assert.equal(card(ACTION_PLAN, { file: null }).context, '');
 });
 
 // live run 2026-11-11: in a lane slot the card said «git pull» and named the runbook, which existed only on the lane's

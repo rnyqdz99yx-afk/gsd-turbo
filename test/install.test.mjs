@@ -116,11 +116,26 @@ test('CLI runs through a linked path, rejects unknown args, and uninstall --dry-
   assert.ok(!fs.existsSync(home));
   r = run('--uninstal');
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /usage: node install\.mjs \[--uninstall\] \[--dry-run\]/);
+  assert.match(r.stderr, /usage: node install\.mjs \[--older\] \[--dry-run\] \| node install\.mjs --uninstall \[--dry-run\]/);
   assert.ok(!fs.existsSync(home));
   r = run();
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^installed gsd-turbo /);
+  // an old clone run again for a missing pane took the newer turbo away (hunt of 2026-12-24)
+  const mf = path.join(home, 'turbo', 'install-manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(mf, 'utf8'));
+  fs.writeFileSync(mf, JSON.stringify({ ...manifest, version: '99.0.0' }));
+  const there = fs.readdirSync(home, { recursive: true }).length;
+  for (const args of [[], ['--dry-run']]) {
+    r = run(...args);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /^refused: gsd-turbo 99\.0\.0 is installed and this copy is the older \d+\.\d+\.\d+; nothing was changed\. /);
+  }
+  assert.equal(fs.readdirSync(home, { recursive: true }).length, there);
+  assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).version, '99.0.0');
+  r = run('--older');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(mf, 'utf8')).version, manifest.version);
   r = run('--uninstall', '--dry-run');
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^would remove \d+ files/);

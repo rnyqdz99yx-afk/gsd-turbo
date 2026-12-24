@@ -83,7 +83,7 @@ It never writes `gsd-*` paths. `node install.mjs --dry-run` shows only how many 
 - **Knowing about it.** While a newer release is known, `turbo <version> is out (installed: <yours>): /turbo-update installs it` shows in `turbo-run status` (and so in `/turbo-autonomous`), near the top of the [page each new session starts with](#the-resume-page-turbo-run-brief) (your session tells you once and updates only when you ask), and as the last line of the [pane](#live-view). Where [Claude leads the project](#claude-leads-the-project-the-way-full) the line says to ask Claude for it instead of naming the command. It goes away once that version is installed. Turbo learns of a release from a look of its own, at most once a day, started by `status` or by a session's start and never waited for (the pane only reads what it found): a detached `turbo-run update --check` reads the repository's tags (`git ls-remote`) and, once there is a newer one, its release notes (GitHub's public API); nothing about your machine or project is sent. It writes what it found to `~/.claude/turbo/update-check.json`. `TURBO_UPDATE_CHECK=off` turns the look and the line off; a lane never looks.
 - `TURBO_UPDATE_REPO` names another source (a fork's git URL, or a local clone).
 
-By hand, the same thing: stop the supervisors, `git pull && node install.mjs` in a gsd-turbo clone, start again with `/turbo-autonomous`.
+By hand, the same thing: stop the supervisors, `git pull && node install.mjs` in a gsd-turbo clone, start again with `/turbo-autonomous`. Since v0.13.2 the installer refuses a copy older than the installed version (a clone nobody pulled); `node install.mjs --older` goes back on purpose.
 
 ## Uninstall
 

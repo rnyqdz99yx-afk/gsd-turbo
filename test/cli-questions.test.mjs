@@ -7,7 +7,9 @@ import { pathToFileURL } from 'node:url';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { ACTION_PLAN, DECISION_PLAN, VERIFY_PLAN, writePhase } from './helpers/plans.mjs';
 import { laneRuns, runPhaseCommand } from '../lib/cli-phase.mjs';
-import { askOwner, readAnswers } from '../lib/questions.mjs';
+import { askOwner, readAnswers, readQuestions, stopQuestion } from '../lib/questions.mjs';
+import { slotRecordFile } from '../lib/paths.mjs';
+import { fakeSlot } from './helpers/slots.mjs';
 import { haltQuestion } from '../lib/build.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
@@ -404,4 +406,28 @@ test('turbo-run questions N lists each answer with its channel and time, so an a
   assert.match(r.text, /^ {2}32-10-t3 · human-verify · open · /m);
   await run(root, ['answer', '32', '32-10-t3', '--by', 'session', '--text', 'looks right\n  ship it'], { now: () => new Date('2026-01-01T09:00:00Z') });
   assert.match((await run(root, ['questions', '32'])).text, /^ {2}32-10-t3 · human-verify · answered \(looks right ship it, session, 2026-01-01T09:00:00\.000Z\) · /m);
+});
+
+// A reader of the live runs, 2026-12-24: the plans of a phase whose lane works in a slot are in that slot alone, its
+// questions in the control root. The listing command run in the project folder (the owner's assistant after the details of a
+// card) rebuilt the list from no plan at all and wrote it: the card was gone everywhere, and the lane waited for good.
+test('turbo-run questions N in the project folder, its phase in a slot: listed from the slot\'s plans, nothing is lost', async () => {
+  const made = fakeSlot({ record: { job: { kind: 'phase', phase: '32', branch: 'turbo/p32', state: 'active' } } });
+  const c = { root: made.control };
+  const dir = tmpDir('slots');
+  fs.writeFileSync(path.join(c.root, '.planning', 'turbo', 'config.json'), JSON.stringify({ lanes: { dir } }));
+  const k = { slot: path.join(dir, 'lane-1') };
+  fs.renameSync(made.slot, k.slot);
+  writePhase(k.slot, '32-auth', { '32-09-PLAN.md': DECISION_PLAN, '32-10-PLAN.md': VERIFY_PLAN });
+  await run(k.slot, ['questions', '32']);
+  stopQuestion(k.slot, '32', '32-09-t2', { agentId: AG, kind: 'decision', question: 'Which one?' });
+  assert.deepEqual(readQuestions(c.root, '32').map((q) => [q.id, Boolean(q.stopped)]), [['32-09-t2', true], ['32-10-t3', false]]);
+  const r = await run(c.root, ['questions', '32', '--json']);
+  assert.deepEqual(JSON.parse(r.text).map((q) => [q.id, q.state, Boolean(q.stopped)]), [['32-09-t2', 'open', true], ['32-10-t3', 'open', false]]);
+  assert.equal(readQuestions(c.root, '32').length, 2);
+  assert.equal((await run(c.root, ['answer', '32', '32-09-t2', '--option', '1', '--by', 'session'])).code, 0, 'its card is answered as ever');
+  // no slot holds the phase any more (or it never had one), and no plan is here: the list stays as it was
+  writeJsonAtomic(slotRecordFile(k.slot), { ...JSON.parse(fs.readFileSync(slotRecordFile(k.slot), 'utf8')), job: null });
+  await run(c.root, ['questions', '32']);
+  assert.deepEqual(readQuestions(c.root, '32').map((q) => [q.id, q.state]), [['32-09-t2', 'answered'], ['32-10-t3', 'open']]);
 });

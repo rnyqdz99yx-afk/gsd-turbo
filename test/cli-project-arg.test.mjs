@@ -132,7 +132,7 @@ test('turbo-run questions and answer take their values through cli-phase VALUE_F
   // a git repository: with no lane running, turbo-run answer commits the answers file
   const named = tmpGitRepo();
   writePhase(named, '32-auth', { '32-09-PLAN.md': DECISION_PLAN });
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: tmpDir('home'), TURBO_LANE: '' };
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: tmpDir('home'), TURBO_LANE: '', TURBO_BUILD_LANE: '' };
   const cli = (args) => execFileSync(process.execPath, [CLI, ...args], { cwd: here, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   cli(['questions', '--project', named, '32']);
   // the argv the turbo-view pane builds (mod/hooks/view-model.mjs answerArgv): the text last, after every real flag

@@ -566,7 +566,7 @@ test('#30: uat fix records a sign-off card\'s rows as issues on a Fix answer, th
 
 // F1 (controller): a lane can clear TURBO_LANE, so the owner's sign-off also checks the calling session against the
 // lane sessions turbo recorded (supervisor.json): the lane's job id, a transcript named after it, and the session ids its
-// job state names. Empty TURBO_LANE still means "not a lane" for everything else.
+// job state names.
 test('F1: a sign-off card refuses an answer from a recorded lane session even with TURBO_LANE empty; the owner\'s own session answers it', async () => {
   const p = project();
   fs.writeFileSync(path.join(p.root, 'r.json'), JSON.stringify([{ test: 2, result: 'owner', class: 'D' }]));
@@ -639,7 +639,9 @@ test('F1: a card with an option that accepts verification gaps refuses an answer
   // the owner's own session answers it
   const r = await cmd({ CLAUDE_CODE_SESSION_ID: '5e55a0e0-2222-4222-8222-222222222222' }, '3', id, '--option', '1', '--by', 'session');
   assert.equal(r.code, 0, r.text);
-  // a card with no such option is not checked
+  // since v0.13.3 the lane answers no other card either (lib/owner-only.mjs)
   const plain = askOwner(p.root, '3', { question: 'Which greeting should the bot use?', options: [{ label: 'Formal', description: 'Hello, Ann' }, { label: 'Casual', description: 'Hi, Ann' }], recommended: 1 }, { lang: 'en', keepRunning: true }).question.id;
-  assert.equal((await cmd(LANE, '3', plain, '--option', '1', '--by', 'session')).code, 0);
+  const own = await cmd(LANE, '3', plain, '--option', '1', '--by', 'session');
+  assert.equal(own.code, 1);
+  assert.match(own.text, /^refused: this is the session of the lane of phase 3: a question to the owner is the owner's to answer/);
 });

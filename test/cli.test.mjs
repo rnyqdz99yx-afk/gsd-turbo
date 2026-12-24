@@ -22,7 +22,7 @@ const NO_BOT = { TURBO_TELEGRAM_TOKEN: '', TURBO_TELEGRAM_CHAT: '' }; // v0.13.2
 
 const CLI = path.resolve('bin/turbo-run.mjs');
 // NOT_LANE: turbo's own tests may run inside a turbo lane; a CLI call is the owner's unless a test says otherwise
-const NOT_LANE = { ...process.env, TURBO_LANE: '' };
+const NOT_LANE = { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '' };
 const run = (args, cwd, env = NOT_LANE, nodeArgs = []) => execFileSync(process.execPath, [...nodeArgs, CLI, ...args], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 // Async, so this process keeps reaping children the CLI kills (no POSIX zombies).
 const runAsync = (args, cwd, env = NOT_LANE, nodeArgs = []) => new Promise((resolve) => {

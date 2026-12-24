@@ -225,7 +225,7 @@ test('two channels answer the same question at the same moment: one record, the 
   const at = String(Date.now() + 2500);
   const answer = (k, by) => new Promise((resolve) => {
     const args = ['--input-type=module', '-e', AT_BARRIER, bin, warm, at, 'answer', '32', '32-09-t2', '--option', String(k), '--by', by, '--project', root];
-    const c = spawn(process.execPath, args, { cwd: root, env: { ...process.env, TURBO_LANE: '' }, windowsHide: true, timeout: 30000, killSignal: 'SIGKILL' });
+    const c = spawn(process.execPath, args, { cwd: root, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '' }, windowsHide: true, timeout: 30000, killSignal: 'SIGKILL' });
     let out = '';
     c.stdout.on('data', (d) => { out += d; });
     c.stderr.on('data', (d) => { out += d; });

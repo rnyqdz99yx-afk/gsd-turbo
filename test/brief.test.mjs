@@ -158,6 +158,12 @@ test('briefText is one page: the milestone, turbo now, the questions, the newest
   assert.match(bare, /## Milestone\n\n- GSD did not list the phases: gsd-core not found \(run turbo-run doctor\)\n\n## Turbo now\n\n- no status\n\n## Next\n\n- nothing waits\n$/);
 });
 
+test('the unsent failure reports are named once: by the status line the page quotes, or by the page itself without it', () => {
+  const reports = 'turbo failure reports: 2 not sent — check each and offer the owner to send it (turbo-run report list)';
+  const page = (status) => briefText({ project: 'app', at: 'x', turbo: '0.13.1', gsd: 'x', phases: [phase('3')], status, reports });
+  for (const status of [['supervisor: not running', reports], ['supervisor: not running']]) assert.equal(page(status).split('turbo failure reports:').length - 1, 1, page(status));
+});
+
 // Hunt of 2026-12-24: the page of a session start said «nothing waits» with phases open, since it had not read them
 test('a session start that did not read the phases says so in Next and for the notes, never that nothing waits', () => {
   const at = (o = {}) => briefText({ project: 'app', at: '2026-12-24T10:00:00.000Z', turbo: '0.13.1', gsd: 'x', supervisor: { running: false }, phases: [], phasesError: NOT_READ_AT_START, ...o });

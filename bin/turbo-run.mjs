@@ -1748,7 +1748,7 @@ async function main() {
           } catch { /* a damaged build state: status says so */ }
           return { phase, rows: mergeState(root, phase)?.keptRequirements ?? built ?? [] };
         }).filter((k) => k.rows.length),
-        reports: reportsLine(config.lang),
+        reports: reportsLine(config.lang, { root, lead: leads(config) }), // as status prints it
         log,
         // v0.11.14: a parked phase is never started where parking holds: ## Next names it and its undo, never «starts it»
         parked: (() => {

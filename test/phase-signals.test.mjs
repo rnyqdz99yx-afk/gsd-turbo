@@ -86,8 +86,21 @@ test('readPhaseInfo reads wrapped fields whole: the goal, five requirement ids, 
   assert.deepEqual(info.successCriteria, ['A person signs in and is still signed in after the browser was closed', 'A wrong password is refused', 'A session ends']);
 });
 
+test('readPhaseInfo: fields as a list are read; a section without a goal it knows comes as it stands', () => {
+  const root = tmpDir('forms');
+  fs.mkdirSync(path.join(root, '.planning'), { recursive: true });
+  const at = (text) => {
+    fs.writeFileSync(path.join(root, '.planning', 'ROADMAP.md'), text);
+    return readPhaseInfo(root, '3');
+  };
+  const list = at('### Phase 3: Export\n\n- **Goal**: A file to send\n- **Requirements**: EXP-01\n- **Success Criteria**:\n  1. The file opens\n  2. **Speed**: it takes a second\n- **Plans**: TBD\n');
+  assert.deepEqual([list.goal, list.requirements.map((r) => r.id), list.successCriteria, list.section], ['A file to send', ['EXP-01'], ['The file opens', '**Speed**: it takes a second'], '']);
+  const own = at('##### Phase 3: Export\n**Цель**: файл для отправки\n\n| Критерий |\n|---|\n| файл открывается |\n\n##### Phase 4: Next\n**Goal**: x\n');
+  assert.deepEqual([own.goal, own.section], ['', '##### Phase 3: Export\n**Цель**: файл для отправки\n\n| Критерий |\n|---|\n| файл открывается |']);
+});
+
 test('readPhaseInfo of a missing phase or missing files returns empty fields and never throws', () => {
-  const empty = { goal: '', successCriteria: [], requirements: [], contextText: '', discussionLogText: '', needsResearchItems: [], plannedFiles: [], hasResearch: false };
+  const empty = { goal: '', section: '', successCriteria: [], requirements: [], contextText: '', discussionLogText: '', needsResearchItems: [], plannedFiles: [], hasResearch: false };
   const bare = tmpDir('signals-bare');
   assert.deepEqual(readPhaseInfo(bare, 3), { phase: '3', ...empty });
   const root = project({ phases: [{ n: 2, goal: 'Something', reqs: 'X-01' }] });

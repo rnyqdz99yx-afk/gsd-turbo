@@ -38,6 +38,15 @@ test('G3: the markup lines sit right after Depends on (or after the Goal) and GS
   assert.ok(!text.includes('### Phase 0.5: Spike\n**Areas**'), 'a shipped phase is never marked up');
 });
 
+// Hunt of 2026-12-24: «see the <details> below» in a sentence hid every phase after it, from the markup and the slicer
+test('parse: a <details> named in a sentence hides no phase; the fields as a list are read', () => {
+  const text = ROADMAP.replace('## Phase Details', 'Shipped work is folded into a <details> block above.\n\n## Phase Details');
+  assert.deepEqual(parseRoadmapPhases(text).map((s) => s.number), ['1', '2', '3', '4']);
+  assert.equal(roadmapDigest(text), roadmapDigest(ROADMAP));
+  const [s] = parseRoadmapPhases('### Phase 7: Export\n\n- **Goal**: A file to send\n- **Depends on**: Phase 6\n- **Requirements**: EXP-01, EXP-02\n');
+  assert.deepEqual([s.goal, s.dependsOn, s.requirements], ['A file to send', 'Phase 6', 'EXP-01, EXP-02']);
+});
+
 test('writing is idempotent and replaces the old lines', () => {
   const once = writeLaneLines(ROADMAP, '2', { areas: ['src/**'], gates: ['owner-live'] });
   assert.equal(writeLaneLines(once, '2', { areas: ['src/**'], gates: ['owner-live'] }), once);

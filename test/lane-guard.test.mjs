@@ -79,6 +79,24 @@ test('Windows paths: the smoke F2 files, a relative path out of the slot, the ho
   assert.match(win('C:\\Users\\dev\\Desktop\\exec-02-01-tools\\capture-red.mjs').reason, /^gsd-turbo lane guard: c:\/users\/dev\/desktop\/exec-02-01-tools\/capture-red\.mjs lies outside/i);
 });
 
+// v0.13.3 (lib/main-owns.mjs): the guard itself let a lane's file tools write the owner's answers and turbo's settings in
+// the project's main folder, since all of its .planning/turbo is one of the lane's places
+test('the owner\'s answers, what they agreed to and the main folder\'s settings are denied in every spelling, with the way to ask; the slot\'s own config and the rest of .planning/turbo stay open', () => {
+  const turbo = `${WIN.control}\\.planning\\turbo`;
+  for (const p of [
+    `${turbo}\\answers\\p5.json`, `${turbo}\\Answers\\P5.json`, `${turbo}\\answers`, `${turbo}\\config.json`, `${turbo}\\CONFIG.JSON`, `${turbo}\\run\\lead.json`, `${turbo}\\run\\supervisor.json`,
+    `${WIN.control.replace('C:', '/c').replaceAll('\\', '/')}/.planning/turbo/config.json`, `${turbo}\\run\\..\\config.json`, `${WIN.slot}\\.planning\\turbo\\answers\\p5.json`, '.planning/turbo/answers/p5.json',
+  ]) {
+    const d = win(p);
+    assert.equal(d.allow, false, p);
+    assert.match(d.reason, /is the owner's: .*turbo-run ask.*checkout's own \.planning\/turbo\/config\.json/, p);
+  }
+  for (const p of [`${WIN.slot}\\.planning\\turbo\\config.json`, `${WIN.slot}\\src\\answers\\p5.json`, `${turbo}\\run\\p2-notes.md`, `${turbo}\\run\\answers\\x.json`, `${turbo}\\answers.md`, `${WIN.slot}\\config.json`]) assert.deepEqual(win(p), { allow: true }, p);
+  // a lane in the main folder itself (lanes.mode checkout): its config is the code's as well, the answers are not
+  const checkout = (p) => guardDecision({ tool: 'Edit', input: { file_path: p }, cwd: WIN.control, roots: [WIN.control, WIN.tmp], tmp: WIN.tmp, platform: 'win32', realpath: winFs }).allow;
+  assert.deepEqual(['.planning/turbo/config.json', 'src/a.js', '.planning/turbo/answers/p5.json', '.planning/turbo/run/lead.json'].map(checkout), [true, true, false, false]);
+});
+
 test('windowsPath: Git Bash and Cygwin drive paths, the \\\\?\\ prefix and UNC; anything else unchanged', () => {
   assert.equal(windowsPath('/c/Users/dev/x'), 'c:\\Users\\dev\\x');
   assert.equal(windowsPath('/D'), 'D:\\');

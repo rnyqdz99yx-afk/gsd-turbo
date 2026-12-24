@@ -47,6 +47,24 @@ test('#58: include or exclude of the coverage alone, a comment, a threshold noth
   assert.equal(plan(['docs/x.md'], { listTests }).mode, 'targeted');
 });
 
+// the read before the release: with a test of its own on the changed file only that one ran, though every test loads the file
+test('what the config loads before every test, and what that imports, runs all of them', () => {
+  const files = { 'vitest.setup.ts': "import { db } from './src/b';", 'test/global.ts': "import './setup-part';", 'test/setup-part.ts': '', 'unit/part.test.ts': "import '../test/setup-part'" };
+  const of = (setting, changed) => { const p = plan([changed], { config: `export default { test: { environment: 'node', ${setting} } }`, files }); return p.mode === 'full' ? p.reason : p.mode; };
+  for (const setting of ["setupFiles: ['./vitest.setup.ts']", "setupFiles: './vitest.setup'", "setupFiles: [\n  '@testing-library/jest-dom/vitest',\n  path.resolve(__dirname, 'vitest.setup.ts'),\n]"]) {
+    assert.equal(of(setting, 'src/b.ts'), 'src/b.ts reaches vitest.setup.ts, which is loaded before every test (vitest config)', setting);
+    assert.equal(of(setting, 'vitest.setup.ts'), 'vitest.setup.ts is loaded before every test (vitest config)');
+    assert.equal(of(setting, 'src/a.ts'), 'targeted', 'nothing of the setup leads to it');
+  }
+  assert.equal(of("globalSetup: fileURLToPath(new URL('./test/global.ts', import.meta.url)), reporters: ['dot']", 'test/setup-part.ts'), 'test/setup-part.ts reaches test/global.ts, which is loaded before every test (vitest config)');
+  assert.equal(of("setupFiles: ['dotenv/config']", 'src/b.ts'), 'targeted');
+  // jest's, in package.json
+  const all = { 'package.json': '{}', 'src/a.js': '', 'src/a.test.js': "require('./a')", 'jest.setup.js': "require('./src/a')" };
+  const jest = (setting) => planEntries({ entries: [entry], markers: { '': { fullSha: 'X', targetedSince: 0 } }, windows: { '': { changed: ['src/a.js'] } }, allFiles: Object.keys(all), packages: [{ dir: '', testScript: 'jest', hooks: [], jest: setting }], readFile: (f) => all[f], head: 'H', at: 'C:/work/app', listTests: () => new Set(['src/a.test.js']) }).plans[0].plan;
+  assert.equal(jest({ setupFilesAfterEnv: ['<rootDir>/jest.setup.js'] }).reason, 'src/a.js reaches jest.setup.js, which is loaded before every test (jest config)');
+  assert.equal(jest({ testEnvironment: 'node' }).mode, 'targeted');
+});
+
 test('#58: the full run stays where the runner cannot say, where files share their state, and where a check of the whole is on', () => {
   const why = '`vitest list --filesOnly --json` could not say which files are its tests (exit code 1)';
   assert.deepEqual([plan(['src/a.ts'], { listTests: () => ({ why }) }).mode, plan(['src/a.ts'], { listTests: () => ({ why }) }).reason], ['full', `vitest config sets projects, and ${why}`]);

@@ -166,6 +166,30 @@ test('a journal kept before this command is read and written in its own form: li
   }
 });
 
+// v0.13.2: entries of several lines, as a journal written by hand has them: show gave the first line of the NOW entry, without
+// its order of work, and rotate archived first lines and left the rest under the entry above
+test('an entry of several lines is shown, replaced and moved whole', () => {
+  for (const eol of ['\n', '\r\n']) {
+    const root = tmpGitRepo();
+    fs.mkdirSync(path.join(root, '.planning'));
+    const file = path.join(root, '.planning', 'CONTROLLER-JOURNAL.md');
+    const archive = path.join(root, '.planning', 'milestones', 'controller-journal-archive.md');
+    const entry = (head, n) => [`- ${head} (t${n}): entry ${n}`, `  1. first job of ${n}`, '', `  2. second job of ${n}`];
+    const top = ['# Journal', '', '<current_state>', ''];
+    const tail = ['', '</current_state>', '', '# Notes', '', 'kept as it is', ''];
+    fs.writeFileSync(file, [...top, ...entry('NOW', 4), ...entry('Earlier', 3), '', ...entry('Earlier', 2), ...entry('Earlier', 1), ...tail].join(eol));
+    const k = kit(root);
+    assert.deepEqual(k.run('show').text.split('\n').slice(-4), entry('NOW', 4));
+    assert.equal(k.run('rotate').code, 0);
+    assert.equal(fs.readFileSync(file, 'utf8'), [...top, ...entry('NOW', 4), ...entry('Earlier', 3), '', ...tail].join(eol));
+    assert.ok(fs.readFileSync(archive, 'utf8').endsWith(`\n${[...entry('Earlier', 2), ...entry('Earlier', 1)].join('\n')}\n`), fs.readFileSync(archive, 'utf8'));
+    assert.equal(k.entry('- NOW (t4b): again', '--replace-now').code, 0);
+    assert.equal(fs.readFileSync(file, 'utf8'), [...top, '- NOW (t4b): again', ...entry('Earlier', 3), '', ...tail].join(eol));
+    assert.equal(k.entry('- NOW (t5): next').code, 0);
+    assert.equal(fs.readFileSync(file, 'utf8'), [...top, '- NOW (t5): next', '- Earlier (t4b): again', ...entry('Earlier', 3), '', ...tail].join(eol));
+  }
+});
+
 // the read of 0.13.0: one CRLF line in an LF journal, and the whole of it was one line: no rule, no NOW entry
 test('a journal with mixed line ends is read line by line; a new line gets the end most lines have, every other line keeps its own', () => {
   const root = tmpGitRepo();

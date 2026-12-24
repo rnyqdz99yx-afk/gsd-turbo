@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { SESSION, entry } from './helpers/transcripts.mjs';
-import { accountStop, waitingOf, buildHeadlessArgs, headlessEnv, sessionSettings, removeSessionSettings, killTree, parseStreamLine, newStreamState, foldEvent, usageOf, messagesOf, transcriptPath, parseOwnerQuestion, OWNER_CONTEXT_MAX, OWNER_OPTIONS_MAX } from '../lib/headless.mjs';
+import { accountStop, limitWait, resetTime, LIMIT_BLIND_MAX_WAITS, waitingOf, buildHeadlessArgs, headlessEnv, sessionSettings, removeSessionSettings, killTree, parseStreamLine, newStreamState, foldEvent, usageOf, messagesOf, transcriptPath, parseOwnerQuestion, OWNER_CONTEXT_MAX, OWNER_OPTIONS_MAX } from '../lib/headless.mjs';
 import { projectKey } from '../lib/transcripts.mjs';
 import { BROWSER_MATCHER, decodeGuardArg, GUARD_MATCHER } from '../lib/lane-guard.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
@@ -271,6 +271,62 @@ test('accountStop: a subscription limit and an expired login are told apart from
   for (const t of ['the builder ended with exit 1', 'The hub has a rate limit of 30 a minute; tests hit the limit at 31.', '']) assert.equal(accountStop([t]), null, t);
   assert.equal(accountStop([]), null);
   assert.equal(accountStop(undefined), null);
+});
+
+// v0.13.2: Claude Code names a reset more than a day ahead with its date, and one of the next year with the year too: such
+// a line did not read, so a weekly limit met in the last days of December was tried 8 times in 2 hours and then failed.
+test('resetTime: a reset of the next year, with and without the year, a zone, minutes and «at»', () => {
+  const now = Date.parse('2026-12-27T10:00:00Z');
+  const at = (x, from = now) => new Date(resetTime(x, from)).toISOString();
+  assert.equal(at('Jan 2, 2027, 5am (Asia/Bangkok)'), '2027-01-01T22:00:00.000Z');
+  assert.equal(at('Jan 2, 5am (Asia/Bangkok)'), '2027-01-01T22:00:00.000Z', 'the same reset written without its year');
+  assert.equal(at('Jan 2, 2027, 5:30am (UTC)'), '2027-01-02T05:30:00.000Z');
+  assert.equal(at('Jan 2, 2027 at 5:30 AM (UTC)'), '2027-01-02T05:30:00.000Z');
+  assert.equal(at('Jan 2 at 5\u202fPM (UTC)'), '2027-01-02T17:00:00.000Z');
+  assert.equal(at('January 2 2027 5am (America/New_York)'), '2027-01-02T10:00:00.000Z');
+  assert.equal(at('Dec 31, 2026, 11:59pm (UTC)'), '2026-12-31T23:59:00.000Z');
+  // no zone: this machine's
+  assert.equal(resetTime('Jan 2, 2027, 5am', now), new Date(2027, 0, 2, 5).getTime());
+  // what Claude Code writes after the time is no part of it
+  assert.equal(at('Jan 2, 2027, 5am (UTC) · /upgrade to raise it'), '2027-01-02T05:00:00.000Z');
+  // read in the new year, the line of the old one: past, never a year ahead
+  assert.equal(at('Dec 31, 9pm (UTC)', Date.parse('2027-01-01T00:30:00Z')), '2026-12-31T21:00:00.000Z');
+  for (const x of ['Feb 30, 5am (UTC)', 'Jan 0, 2027, 5am (UTC)', 'Jan 2, 2027', 'Jan 2, 27, 5am (UTC)', 'next Monday']) assert.equal(resetTime(x, now), null, x);
+});
+
+// v0.13.2: until when a session the usage limit stopped waits: the reset, read from the time of the stop; one that cannot
+// be read is looked for again after a quarter of an hour, four times, then every hour, for longer than a week.
+test('limitWait: a reset that cannot be read is no reason for eight short waits and a failure', () => {
+  const nowMs = Date.parse('2026-12-27T10:00:00Z');
+  const min = (r) => (r.until - nowMs) / 60000;
+  assert.deepEqual([limitWait('11am (UTC)', { nowMs }), limitWait('Jan 2, 2027, 5am (UTC)', { nowMs })].map((r) => [new Date(r.until).toISOString(), r.read]), [['2026-12-27T11:01:00.000Z', true], ['2027-01-02T05:01:00.000Z', true]]);
+  // the stop was read after its reset
+  assert.deepEqual([min(limitWait('9am (UTC)', { nowMs, atMs: nowMs - 2 * 3600000 })), min(limitWait('9am (UTC)', { nowMs }))], [1, 23 * 60 + 1]);
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 100].map((blind) => min(limitWait('soon', { nowMs, blind }))), [15, 15, 15, 15, 60, 60, 60]);
+  assert.deepEqual([limitWait(null, { nowMs }).read, limitWait('soon', { nowMs }).read], [false, false]);
+  // the number Claude Code's entry carries (accountStop resetsAt) goes before the sentence
+  assert.deepEqual([limitWait('soon', { nowMs, resetsAt: nowMs + 3600000 }), limitWait('9pm (UTC)', { nowMs, resetsAt: nowMs + 3600000 })], Array(2).fill({ until: nowMs + 3660000, read: true }));
+  let all = 0;
+  for (let blind = 0; blind < LIMIT_BLIND_MAX_WAITS; blind++) all += min(limitWait('soon', { nowMs, blind }));
+  assert.ok(all > 8 * 24 * 60 && all < 10 * 24 * 60, `${all / 1440} days: a weekly limit is over by then`);
+});
+
+// v0.13.2: the other stops of an account were taken for the session's own failure: a slice was built again at once into the
+// same stop, and its card named neither the account nor the payment. entry: Claude Code's own entry of the stop.
+test('accountStop: extra usage spent, a limit of several words, a payment due, and what Claude Code\'s own entry calls the stop', () => {
+  const usage = (limit, resets = null) => ({ kind: 'usage', limit, resets });
+  assert.deepEqual(accountStop(["You're out of extra usage · resets 3am (UTC)"]), usage('extra usage', '3am (UTC)'));
+  assert.deepEqual(accountStop(["You're out of usage credits. Add more in the settings."]), usage('usage credits'));
+  assert.deepEqual(accountStop(["You've hit your org's monthly usage limit"]), usage("org's monthly usage"));
+  assert.deepEqual(accountStop(["You've hit your monthly spend limit · raise it in the settings"]), usage('monthly spend'));
+  assert.deepEqual(accountStop(["You've hit your Opus weekly limit · resets Dec 3, 9am (UTC)"]), usage('Opus weekly', 'Dec 3, 9am (UTC)'));
+  const payment = { kind: 'payment', limit: null, resets: null };
+  for (const t of ["Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew in the settings", 'Credit balance is too low']) assert.deepEqual(accountStop([t]), payment, t);
+  const named = (error, more = {}) => accountStop(['API Error: 403 words nobody has seen yet'], { error, ...more });
+  assert.deepEqual([named('oauth_org_not_allowed'), named('billing_error'), named('authentication_failed')], [payment, payment, { kind: 'auth', limit: null, resets: null }]);
+  assert.deepEqual(named('rate_limit', { quotaLimits: { status: 'rejected', resetsAt: 1 } }), usage(null));
+  for (const e of [null, { error: 'server_error' }, { error: 'rate_limit' }]) assert.equal(accountStop(['API Error: 500'], e), null, JSON.stringify(e));
+  for (const t of ["You've hit your limit of three retries.", 'The test ran out of usage examples.', 'hit your head, then the code reached its limit']) assert.equal(accountStop([t]), null, t);
 });
 
 // #47: what a session the watch stopped was waiting for

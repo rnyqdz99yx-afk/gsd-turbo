@@ -98,6 +98,14 @@ test('#8: the probe reads the usage limit that ended a lane session\'s turn: Cla
   writeSession(dir, SID, [entry.assistant({ ts: at('10:00'), text: 'working' }), entry.user('Resume preparing phase 39.1', at('10:20')), synthetic(at('10:20'), LIMIT), ...after]);
   assert.deepEqual(probe.limit(JOB, since), { limit: 'weekly', resets: 'Dec 5, 5am (Asia/Bangkok)', atMs: Date.parse(at('10:20')) });
   assert.equal(probe.limit(JOB, Date.parse(at('10:25'))), null, 'a stop from before the lane\'s last launch or wake is spent');
+  // v0.13.2: the reset as a number, where Claude Code's entry carries it (2.1.332 on)
+  const reset = Date.parse('2027-01-01T22:00:00.000Z');
+  const seen = Date.parse('2026-12-27T10:00:00.000Z');
+  writeSession(dir, SID, [{ ...synthetic(new Date(seen).toISOString(), "You've hit your weekly limit · resets in five days"), quotaLimits: { status: 'rejected', resetsAt: reset / 1000 } }]);
+  assert.deepEqual(probe.limit(JOB, since), { limit: 'weekly', resets: 'in five days', resetsAt: reset, atMs: seen });
+  // v0.13.2: a stop of the account that is no usage limit says what it is
+  writeSession(dir, SID, [{ ...synthetic(at('10:20'), 'Login reached its time limit · Please run /login'), error: 'authentication_failed' }]);
+  assert.deepEqual(probe.limit(JOB, since), { kind: 'auth', limit: null, resets: null, atMs: Date.parse(at('10:20')) });
   // the session goes on after the reset: its own answer is the last word
   writeSession(dir, SID, [synthetic(at('10:20'), LIMIT), entry.user('The account usage limit that stopped you has reset.', at('10:40')), entry.assistant({ ts: at('10:41'), text: 'Resuming' })]);
   assert.equal(probe.limit(JOB, since), null);

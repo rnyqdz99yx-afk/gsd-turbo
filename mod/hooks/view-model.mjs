@@ -68,6 +68,16 @@ export const WORDS = {
 // The words of the run (verdicts, steps, helpers, questions, commits, the supervisor): lib/view.mjs carries the same
 // for turbo-run view and status --watch; test/view.test.mjs holds every one of them equal. The mod's own (controls,
 // the band, toasts) follow in TEXT.
+// v0.13.2: what a wait for the account waits for, and when it ends. blind: Claude Code named no reset turbo could read, so the
+// time is only the next try's (lib/headless.mjs limitWait), or 'auth' | 'payment': no usage limit at all (accountStop).
+const LIMIT_WAIT = {
+  en: (at, blind) => (blind === 'auth' || blind === 'payment'
+    ? `${blind === 'auth' ? 'waits for your login: Claude Code is signed out, run /login' : 'waits for your account: its payment or credit has to be settled'} (it tries again about ${at}, then every hour; done already`
+    : `waits for the account's usage limit to reset (${blind ? `turbo could not read when: it tries again about ${at}, then every hour` : `about ${at}`}; renewed sooner`),
+  ru: (at, blind) => (blind === 'auth' || blind === 'payment'
+    ? `${blind === 'auth' ? 'ждёт входа: Claude Code вышел из аккаунта, выполните /login' : 'ждёт аккаунт: нужно уладить вопрос с оплатой или пополнить счёт'} (пробует снова около ${at}, дальше каждый час; если уже сделано`
+    : `ждёт сброса лимита подписки (${blind ? `когда именно, turbo прочитать не смог: пробует снова около ${at}, дальше каждый час` : `около ${at}`}; если его обновили раньше`),
+};
 const VIEW_WORDS = {
   en: {
     ...WORDS.en,
@@ -124,7 +134,7 @@ const VIEW_WORDS = {
     // v0.8.1: a red put off (tests a later part of the work updates): said, so a build that goes on with red tests is no surprise
     slicesRedOff: (n) => `${n} test${n === 1 ? '' : 's'} red on purpose until a later part updates ${n === 1 ? 'it' : 'them'}`,
     // #35: and the owner's command for a limit renewed before that time
-    slicesLimit: (at) => `waits for the account's usage limit to reset (about ${at}; renewed sooner: turbo-run limit-reset)`,
+    slicesLimit: (at, blind) => `${LIMIT_WAIT.en(at, blind)}: turbo-run limit-reset)`,
     // prep.slice_ahead: the plans of the next phase written while this one is checked (view.ahead)
     planAhead: (p, asked) => `Phase ${p}: its work plan is already being made${asked ? ' — it waits for your answer' : ''}`,
     gapRound: (k) => `gap round ${k}`,
@@ -254,7 +264,7 @@ const VIEW_WORDS = {
     slicesYours: (k) => `ждут вас ${k}`,
     slicesRed: 'тесты красные, чиню',
     slicesRedOff: (n) => `красных по плану тестов: ${n} (их обновит одна из следующих частей)`,
-    slicesLimit: (at) => `ждёт сброса лимита подписки (около ${at}; если его обновили раньше: turbo-run limit-reset)`,
+    slicesLimit: (at, blind) => `${LIMIT_WAIT.ru(at, blind)}: turbo-run limit-reset)`,
     planAhead: (p, asked) => `Фаза ${p}: план работ уже составляется заранее${asked ? ' — ждёт вашего ответа' : ''}`,
     gapRound: (k) => `круг доработки ${k}`,
     fixRound: (k) => `круг исправлений ${k}`,
@@ -404,7 +414,7 @@ export const TEXT = {
 const LEAD_WORDS = {
   en: {
     verdict: { damaged: "supervisor state damaged (likely a machine crash) — Claude rebuilds it in the project's chat", fullMode: "waits: its final checks need full mode — Claude deals with it in the project's chat" },
-    slicesLimit: (at) => `waits for the account's usage limit to reset (about ${at}; renewed sooner: tell Claude in the project's chat)`,
+    slicesLimit: (at, blind) => `${LIMIT_WAIT.en(at, blind)}: tell Claude in the project's chat)`,
     awayOn: "Away mode — turbo takes the safe questions itself; when you are back, write in the project's chat",
     undoHow: "say so in the project's chat with Claude",
     sittingAsks: (n) => `${n} ${n === 1 ? 'question' : 'questions'} of the phase in its sitting · it goes on in the project's chat with Claude`,
@@ -416,7 +426,7 @@ const LEAD_WORDS = {
   },
   ru: {
     verdict: { damaged: 'состояние супервизора повреждено (вероятно, сбой машины) — Claude восстановит его в чате проекта', fullMode: 'ждёт: для финальных проверок нужен полный режим — этим займётся Claude в чате проекта' },
-    slicesLimit: (at) => `ждёт сброса лимита подписки (около ${at}; если его обновили раньше, скажите Claude в чате проекта)`,
+    slicesLimit: (at, blind) => `${LIMIT_WAIT.ru(at, blind)}, скажите Claude в чате проекта)`,
     awayOn: 'Режим «ушёл» — безопасные вопросы turbo решает сам; когда вернётесь, напишите в чат проекта',
     undoHow: 'скажите об этом в чате проекта с Claude',
     sittingAsks: (n) => `${n} ${ruPlural(n, 'вопрос', 'вопроса', 'вопросов')} фазы — в её сеансе · он продолжается в чате проекта с Claude`,
@@ -857,7 +867,7 @@ export function buildRows(build, lang, { lead = false } = {}) {
     yours ? t.slicesYours(yours) : null,
     build.red ? t.slicesRed : null,
     !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff) : null,
-    typeof build.limitAt === 'string' && build.limitAt ? t.slicesLimit(build.limitAt) : null,
+    typeof build.limitAt === 'string' && build.limitAt ? t.slicesLimit(build.limitAt, build.limitBlind) : null,
     count(build.round) ? t.gapRound(build.round) : null,
     count(build.fixRound) ? t.fixRound(build.fixRound) : null,
   ].filter(Boolean).join(' · ')];
@@ -935,7 +945,7 @@ export function buildBlock(build, lang, { columns = null, lead = false } = {}) {
     rows.push({ label: label(t.nowHead), body: [s0.fixing === 'review' ? t.now.agent['gsd-code-fixer'] : null, doingWords(t, s0.action ?? null), runs ? t.sessionRuns(runs) : null].filter(Boolean).join(' · '), tone: null });
   }
   besideRows(t, build).forEach((body, i) => rows.push({ label: label(!s0 && i === 0 ? t.nowHead : ''), body, tone: null }));
-  if (typeof build.limitAt === 'string' && build.limitAt) rows.push({ label: '', body: t.slicesLimit(build.limitAt), tone: 'warn' });
+  if (typeof build.limitAt === 'string' && build.limitAt) rows.push({ label: '', body: t.slicesLimit(build.limitAt, build.limitBlind), tone: 'warn' });
   for (const r of sliceRows(t, build, null)) rows.push({ label: '', body: r, tone: null });
   return rows;
 }
@@ -958,7 +968,7 @@ function runSection(t, view, v, columns) {
     rows.push(laneLine(t, view, lane, first ? v : null, asked, look));
     if (!full) rows.push(stepsLine(t, view, lane));
     // #8: a lane session that waits for the account's usage limit to reset, with its time (calm lanes too)
-    if (typeof lane.limitAt === 'string' && lane.limitAt) rows.push(box({ paddingLeft: 2 }, [text(toned('warn', { wrap: 'wrap' }), t.slicesLimit(lane.limitAt))]));
+    if (typeof lane.limitAt === 'string' && lane.limitAt) rows.push(box({ paddingLeft: 2 }, [text(toned('warn', { wrap: 'wrap' }), t.slicesLimit(lane.limitAt, lane.limitBlind))]));
     if (!open) return;
     // an attended lane: the owner's session is the phase (spec §8). What it does now, its sign of life and its helpers
     // at work come from that session (sittingRows), calm; the stopped lane's reason and silence are never shown; a red

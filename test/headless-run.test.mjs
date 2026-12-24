@@ -10,6 +10,7 @@ import { projectKey } from '../lib/transcripts.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+const sumOf = (...list) => Object.fromEntries(Object.keys(list[0]).map((k) => [k, list.reduce((n, x) => n + x[k], 0)]));
 const u = (i, c, r, o) => ({ input_tokens: i, cache_creation_input_tokens: c, cache_read_input_tokens: r, output_tokens: o });
 
 // One fake claude per test: its own directory, repository and Claude home; a grandchild it left is ended afterwards.
@@ -224,6 +225,57 @@ test('a resumed session: a background command an earlier run left without a noti
   const r = await resumeSession(SESSION, 'Вариант 1', { cwd, env, stallMin: 0.01, timeoutMin: 5 }, deps);
   assert.deepEqual([r.stalled, r.timedOut], [true, false]);
   assert.equal(r.waiting, 'nothing: no tool call in flight and no background command running');
+});
+
+// v0.13.2: a background command that ends after the session's question gives it one more turn, whose remark («the command
+// ended, nothing changes») is the run's result: the question was lost, and the builder was told to finish without its answer.
+test('runSession keeps the owner question when a notice gave the session one more turn after it; work done after it takes it back', async (t) => {
+  const { cwd, f, env, deps } = setup(t);
+  const asked = 'Slice blocked.\n## OWNER QUESTION\nQuestion: Which port?\nOptions:\n1. 8080 — free (recommended)\n2. 80 — needs admin';
+  const one = usage(1, 1, 1);
+  f.set({ turns: [{ result: asked, usage: one }], result: 'The background command ended; nothing changes.' });
+  let r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.equal(r.ownerQuestion?.question, 'Which port?');
+  assert.equal(r.result, 'The background command ended; nothing changes.');
+  // the latest question stands
+  f.set({ turns: [{ result: asked, usage: one }, { result: asked.replace('Which port?', 'Which host?'), usage: one }] });
+  r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.equal(r.ownerQuestion?.question, 'Which host?');
+  // it went on by itself after the question: no question any more
+  f.set({ turns: [{ result: asked, usage: one }, { result: 'Took 8080.', usage: one, tool: true }], result: 'Done.' });
+  r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.equal(r.ownerQuestion, null);
+});
+
+// v0.13.2: a reviewer of 13,520 output tokens was recorded with the 141 of its last turn, and a helper's calls with none
+test('runSession counts the tokens of every turn and of the session\'s helpers, those of this run only', async (t) => {
+  const { cwd, f, env, deps } = setup(t);
+  f.set({ turns: [{ result: 'the review', usage: usage(5, 50, 500) }], helper: [['msg_h1', usage(1, 0, 3)], ['msg_h1', usage(1, 0, 3)], ['msg_h2', usage(2, 0, 4)]] });
+  const r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.deepEqual(r.usage, sumOf(usage(20, 200, 2000), usage(5, 50, 500), usage(1, 0, 3), usage(2, 0, 4)));
+  // the same session goes on: the helper's calls of the run before are not counted again
+  f.set({ turns: [], helper: [['msg_h3', usage(7, 0, 0)]] });
+  const again = await resumeSession(SESSION, 'go on', { cwd, env }, deps);
+  assert.deepEqual(again.usage, sumOf(usage(20, 200, 2000), usage(7, 0, 0)));
+});
+
+// v0.13.2: the entry Claude Code writes for a usage stop carries the reset as a number (quotaLimits.resetsAt, 2.1.332 on),
+// which no wording of the sentence can hide
+test('runSession takes the reset of a usage stop from Claude Code\'s own entry in the transcript, never from an older run\'s', async (t) => {
+  const { cwd, f, env, deps } = setup(t);
+  const resetsAt = Math.floor(Date.now() / 1000) + 3 * 86400;
+  const own = { error: 'rate_limit', quotaLimits: { status: 'rejected', resetsAt, rateLimitType: 'seven_day' } };
+  f.set({ isError: true, exitCode: 1, result: "You've hit your weekly limit · resets in a while", own });
+  let r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.deepEqual(r.accountStop, { kind: 'usage', limit: 'weekly', resets: 'in a while', resetsAt: resetsAt * 1000 });
+  // the same session again: its transcript still ends on the entry of the run before
+  f.set({ own: null });
+  r = await resumeSession(SESSION, 'go on', { cwd, env }, deps);
+  assert.deepEqual(r.accountStop, { kind: 'usage', limit: 'weekly', resets: 'in a while' });
+  // a number that is no reset of this stop is not taken
+  f.set({ own: { ...own, quotaLimits: { status: 'rejected', resetsAt: 12 } } });
+  r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.equal(r.accountStop.resetsAt, undefined);
 });
 
 test('runSession names an account stop of a failed run (usage limit, expired login); a plain fault has none', async (t) => {

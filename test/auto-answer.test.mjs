@@ -481,9 +481,11 @@ test('the safety net reads what a verb acts on: near it, in one sentence, in eit
   assert.ok(deniedPlan({ howToVerify: '1. Open the page. 2. Clear the orders table.' }), 'a field of the plan counts');
 });
 
-test('turbo\'s own cards pass the safety net: the markup card, the only card turbo marks autoOk, and the options it gives a verification', () => {
+// v0.13.2: and a build's card of a step whose session ended without an answer (lib/build.mjs haltQuestion), with its wordings
+// held to the net in test/build-steps.test.mjs
+test('turbo\'s own cards pass the safety net: the markup card, the options it gives a verification; no other card is marked autoOk', () => {
   const lib = fs.readdirSync('lib').filter((f) => f.endsWith('.mjs') && /autoOk: true/.test(fs.readFileSync(path.join('lib', f), 'utf8')));
-  assert.deepEqual(lib, ['annotate.mjs'], 'another card with autoOk: add it here');
+  assert.deepEqual(lib, ['annotate.mjs', 'build.mjs'], 'another card with autoOk: add it here');
   for (const lang of ['en', 'ru']) {
     for (const kind of ['prose', 'imaginary']) {
       for (const n of [1, 2, 5]) {

@@ -18,6 +18,7 @@ import { liveSupervisors } from '../lib/update.mjs';
 import { dirKey } from '../lib/paths.mjs';
 import { closeRefused } from '../lib/merge.mjs';
 import { loadConfig } from '../lib/config.mjs';
+const NO_BOT = { TURBO_TELEGRAM_TOKEN: '', TURBO_TELEGRAM_CHAT: '' }; // v0.13.2: lib/telegram-env.mjs
 
 const CLI = path.resolve('bin/turbo-run.mjs');
 // NOT_LANE: turbo's own tests may run inside a turbo lane; a CLI call is the owner's unless a test says otherwise
@@ -848,7 +849,7 @@ test('start passes doctor\'s full mode to the daemon: the lane runs the turbo-ph
   // never in the project's tree: this fixture's CLAUDE_CONFIG_DIR lies inside the project, so the system temp directory
   const tmp = path.join(os.tmpdir(), 'gsd-turbo', 'tmp', projectHash(p.root, 16), 'p4');
   const { hooks, ...settings } = JSON.parse(bg[bg.indexOf('--settings') + 1]);
-  assert.deepEqual(settings, { worktree: { bgIsolation: 'none' }, env: { TURBO_LANE: '1', TMP: tmp, TEMP: tmp, TMPDIR: tmp } });
+  assert.deepEqual(settings, { worktree: { bgIsolation: 'none' }, env: { ...NO_BOT, TURBO_LANE: '1', TMP: tmp, TEMP: tmp, TMPDIR: tmp } });
   // smoke F2: the lane's write guard, over its checkout and its temp directory
   const [entry] = hooks.PreToolUse;
   assert.equal(entry.matcher, 'Write|Edit|MultiEdit|NotebookEdit');
@@ -860,6 +861,26 @@ test('start passes doctor\'s full mode to the daemon: the lane runs the turbo-ph
   assert.equal(sup?.lane?.mode, 'full', logOf(p.root));
   const stop = await runAsync(['stop'], p.root, p.env);
   assert.equal(stop.code, 0, stop.stderr);
+});
+
+// v0.13.2: which processes of a run have the owner's Telegram bot token in their environment (a session had printed it)
+test('start hands the bot token to the supervisor alone: not to GSD\'s tools, git or the lane\'s Claude Code', async (t) => {
+  const p = fakeProject({ phases: [{ number: '4', name: 'four', phase_complete: false }], config: { notify: { desktop: false, telegram: false }, poll_seconds: 5 } });
+  t.after(() => { const pid = readSup(p.root)?.pid; if (pid) try { process.kill(pid); } catch { /* gone */ } });
+  const seen = path.join(p.root, 'seen.jsonl');
+  const preload = path.join(p.root, 'seen.cjs');
+  fs.writeFileSync(preload, `require('fs').appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ argv: process.argv.slice(1, 4), token: Boolean(process.env.TURBO_TELEGRAM_TOKEN), chat: Boolean(process.env.TURBO_TELEGRAM_CHAT) }) + '\\n');\n`);
+  const env = { ...p.env, TURBO_TELEGRAM_TOKEN: `${'123456789'}:${'A'.repeat(35)}`, TURBO_TELEGRAM_CHAT: '4242', NODE_OPTIONS: `--require "${preload.replace(/\\/g, '/')}"` };
+  const r = await runAsync(['start'], p.root, env);
+  assert.equal(r.code, 0, r.stderr);
+  const bg = await waitFor(() => p.claudeCalls().find((a) => a[0] === '--bg'), 15000);
+  assert.ok(bg, logOf(p.root));
+  const stop = await runAsync(['stop'], p.root, p.env);
+  assert.equal(stop.code, 0, stop.stderr);
+  const runs = readLines(seen);
+  const what = (x) => (/turbo-run\.mjs$/.test(x.argv[0] ?? '') ? x.argv[1] : 'other');
+  assert.ok(runs.some((x) => what(x) === 'other'), JSON.stringify(runs));
+  assert.deepEqual([...new Set(runs.filter((x) => x.token || x.chat).map(what))].sort(), ['daemon', 'start']);
 });
 
 test('start refuses conflicting or invalid range flags with exit 1 and starts nothing', async () => {
@@ -1656,6 +1677,11 @@ test('#8: status names a lane that waits for the account\'s usage limit to reset
   const text = run(['status'], p.root, env);
   // #35: and the command that ends the wait when the limit was renewed sooner
   assert.ok(text.includes(`  waits for the account's usage limit to reset (resets Dec 5, 5am (Asia/Bangkok)): the supervisor resumes session abc333 after ${until}; renewed sooner: turbo-run limit-reset`), text);
+  // v0.13.2: a reset turbo could not read: the time is the next try's, no reset
+  sup.lanes['prep-6'].limit = { id: 'abc333', waits: 1, blind: 1, unread: true, resets: 'some day', until, at: ago(1) };
+  writeSup(p.root, sup);
+  const blind = run(['status'], p.root, env);
+  assert.ok(blind.includes(`  waits for the account's usage limit to reset (resets some day, which turbo cannot read): the supervisor tries session abc333 again after ${until}, then every hour; renewed sooner: turbo-run limit-reset`), blind);
   // #35: no supervisor runs: nothing waits (a start relaunches a session the stop ended)
   writeSup(p.root, { ...sup, pid: DEAD_PID });
   assert.doesNotMatch(run(['status'], p.root, env), /waits for the account's usage limit/);

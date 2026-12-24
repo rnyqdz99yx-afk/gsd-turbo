@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
-import { AGENT, AGENT2, DEFAULT_META, entry, projectDirFor, setMtime, writeAgent, writeJob, writeSession } from './helpers/transcripts.mjs';
+import { AGENT, AGENT2, DEFAULT_META, entry, jsonl, projectDirFor, setMtime, writeAgent, writeJob, writeSession } from './helpers/transcripts.mjs';
 import { sessionTreeMtimeMs } from '../lib/transcripts.mjs';
 import { activityOf, answerWakePrompt, createLaneProbe, stallWakePrompt } from '../lib/wake.mjs';
 import { laneUserPrompt } from '../lib/lane-prompt.mjs';
@@ -107,6 +107,25 @@ test('#8: the probe reads the usage limit that ended a lane session\'s turn: Cla
   writeSession(dir, SID, [synthetic(at('10:20'), 'API Error: Connection lost mid-response.')]);
   assert.equal(probe.limit(JOB, since), null);
   assert.equal(probe.limit('ffffffff', since), null);
+});
+
+test('the probe names the lane session\'s own background command that has not ended: after a time, read on as the transcript grows', () => {
+  const base = tmpDir('background');
+  const root = path.join(base, 'app');
+  fs.mkdirSync(root);
+  const home = path.join(base, 'home');
+  const dir = projectDirFor(home, root);
+  writeJob(home, JOB, { sessionId: SID, cwd: root });
+  const probe = createLaneProbe(root, { CLAUDE_CONFIG_DIR: home });
+  const call = (id, command, ts) => entry.assistant({ ts, tool: { id, name: 'Bash', input: { command, timeout: 600000 } } });
+  const moved = (id, taskId, ts) => ({ ...entry.toolResult(id, 'Command was moved to the background', ts), toolUseResult: { backgroundTaskId: taskId } });
+  assert.equal(probe.background(JOB, 0), null, 'no transcript');
+  const file = writeSession(dir, SID, [call('toolu_a', 'npm run dev', at('09:00')), moved('toolu_a', 'b0000000a', at('09:10')), call('toolu_b', 'npm test', at('10:00')), moved('toolu_b', 'b0000000b', at('10:10'))]);
+  assert.deepEqual(probe.background(JOB, Date.parse(at('09:30'))), { command: 'npm test', startMs: Date.parse(at('10:10')) }, 'one from before the last wake went with it');
+  assert.equal(probe.background(JOB, 0).command, 'npm run dev', 'the oldest');
+  assert.equal(probe.background(JOB, Date.parse(at('10:30'))), null);
+  fs.appendFileSync(file, jsonl([entry.note('b0000000b', 'completed', at('10:40'))]));
+  assert.equal(probe.background(JOB, Date.parse(at('09:30'))), null);
 });
 
 // #40 (Claude Code 2.1.337): a prep session reached the usage limit and got a grace allowance instead of a stop. Claude

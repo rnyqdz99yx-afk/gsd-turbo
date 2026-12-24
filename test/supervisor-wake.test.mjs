@@ -680,6 +680,53 @@ test('#52: a lane listed working with an idle status is a finished turn: it wait
   assert.deepEqual([h.resumed.length, h.launched.length, h.removed.length], [0, 1, 0], 'the one launch is its own; nothing starts beside it and it is not removed');
 });
 
+// Two readers of the live runs, 2026-12-24. Claude Code moves a full test run of more than ten minutes to the background;
+// the lane says that it waits for it and ends its turn. 2.1.354 lists such a session as done with the status busy (probed):
+// read as ended, it was removed with its test run and the step began again. Where it is listed as blocked, the wake after 15
+// silent minutes ended the run in the same way.
+test('a lane whose turn ended to wait for its own command in the background is neither replaced nor woken nor told as blocked; silent after it ended, it is woken once', async () => {
+  const h = harness();
+  let s = await tick(fresh(), h.ctx);
+  const start = h.now().getTime();
+  Object.assign(h.agents[0], { state: 'done', status: 'busy', pid: 4242 });
+  h.activity = { lastMs: start, active: 0, calls: [] };
+  let bg = { command: 'turbo-run test-changed', startMs: start };
+  h.ctx.deps.lanes.background = (id, sinceMs) => (bg && bg.startMs >= sinceMs ? bg : null);
+  for (let i = 0; i < 26; i++) {
+    h.advance(1);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([h.launched.length, h.removed, h.resumed.length, h.notes], [1, [], 0, []], h.logs.join('\n'));
+  // its command ended and the session did not go on
+  bg = null;
+  h.activity.lastMs = h.now().getTime();
+  for (let i = 0; i < 16; i++) {
+    h.advance(1);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([h.resumed.length, h.launched.length], [1, 1]);
+  // a server left running in the background hides no hang for good: build.timeout_min bounds it
+  const t = harness();
+  s = await tick(fresh(), t.ctx);
+  Object.assign(t.agents[0], { state: 'done', status: 'busy', pid: 4242 });
+  t.activity = { lastMs: t.now().getTime(), active: 0, calls: [] };
+  const since = t.now().getTime();
+  t.ctx.deps.lanes.background = (id, sinceMs) => (since >= sinceMs ? { command: 'node server.js', startMs: since } : null);
+  t.advance(119);
+  s = await tick(s, t.ctx);
+  assert.equal(t.resumed.length, 0);
+  t.advance(2);
+  s = await tick(s, t.ctx);
+  assert.equal(t.resumed.length, 1);
+  // done with an idle status, or no status, is an ended session as ever
+  const e = harness();
+  s = await tick(fresh(), e.ctx);
+  Object.assign(e.agents[0], { state: 'done', status: 'idle' });
+  e.advance(1);
+  await tick(s, e.ctx);
+  assert.equal(e.launched.length, 2);
+});
+
 test('no lane transcript found is no proof of a stall: never woken; nor is a full lane under a safe-mode supervisor (Review Focus 5)', async () => {
   const h = harness();
   let s = await tick(fresh(), h.ctx);

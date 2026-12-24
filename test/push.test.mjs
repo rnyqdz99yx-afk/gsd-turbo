@@ -563,6 +563,26 @@ test('v0.13.2: a literal fallback of an environment variable is refused in a cod
   ]);
 });
 
+// J4-2 and H4-9 of the hunt of 2026-12-24: the usual keys of a web project's files named nothing for the scan
+test('v0.13.2: a secret under a camelCase key or a common key name is refused in every kind of file; a message, a route or a flag under one is not', () => {
+  const r = pushRepo();
+  const v = `Made${'up4'.repeat(3)}x`;
+  const line = (key, value, sep = ': ') => [key, value].join(sep);
+  const files = {
+    '.npmrc': line('//registry.host.example/:_authToken', v, '='),
+    'config/app.json': `{\n  ${line('"clientSecret"', `"${v}"`)}\n}`,
+    'k8s/values.yaml': line('dbPassword', v),
+    'src/auth.ts': `const ${line('accessToken', `"${v}";`, ' = ')}`,
+    'app/settings.py': line('SECRET_KEY', `'${v}'`, ' = '),
+    'deploy.conf': line('AWS_SECRET_ACCESS_KEY', v, '='),
+    'docs/setup.md': `Set \`${line('botToken', `"${v}"`)}\` first.`,
+  };
+  for (const [file, text] of Object.entries(files)) r.commit(file, `${text}\n`);
+  r.commit('locales/en.json', `{\n  ${line('"confirmPassword"', '"Confirm password"')},\n  ${line('"weakPassword"', '"At least 8 characters"')},\n  ${line('"requirePassword"', 'false')},\n  ${line('"resetPassword"', '"/api/v2/reset"')}\n}\n`);
+  r.commit('src/routes.js', `export default { ${line('resetPassword', "'/api/v2/reset'")}, ${line('colorToken', "'gray-500'")}, ${line('accessToken', 'login2(req)')} };\n`);
+  assert.deepEqual(scanRange(r.git, 'origin/main', r.sh('rev-parse', 'HEAD')), Object.keys(files).sort().map((file) => ({ file, kind: 'credential assignment' })));
+});
+
 test('#44: a root commit in the range is scanned whole with log.showRoot off, and a project in a subfolder reads every path with diff.relative on', () => {
   const r = pushRepo();
   const tip = r.sh('rev-parse', 'HEAD');
@@ -2253,11 +2273,16 @@ const HARD_LINES = [
   ['jwt', ['eyJ', 'a'.repeat(12), '.', 'b'.repeat(12), '.', 'c'.repeat(12)].join('')],
   ['bot token', `${'123456789'}:${'A'.repeat(35)}`],
   ['bearer token', `Bearer ${'x'.repeat(24)}`],
+  // v0.13.2
+  ['gitlab token', `glpat-${'a1B2'.repeat(5)}`],
+  ['npm token', `npm_${'a1B2'.repeat(9)}`],
+  ['stripe live key', `sk_${'live'}_${'a1B2'.repeat(6)}`],
 ];
 
 test('#43: a refusal holding a line in a secret\'s exact form gets no allow option, for each such rule; a credential assignment alone keeps it', () => {
   const r = pushRepo();
-  // every rule of the scan but the credential assignment is hard, and each is checked below
+  // every rule of the scan is hard but the credential assignment, a URL with a password (a guess from the password's shape)
+  // and a Google API key, which a web page may carry openly (v0.13.2); each hard one is checked below
   assert.deepEqual(SECRET_RULES.map(([rule]) => rule).filter((rule) => !lineRuleIsSoft(rule)).sort(), HARD_LINES.map(([rule]) => rule).sort());
   const cardOf = (phase, base, sha) => {
     const where = new Map();
@@ -2278,6 +2303,9 @@ test('#43: a refusal holding a line in a secret\'s exact form gets no allow opti
   const base = r.sh('rev-parse', 'HEAD');
   const { q } = cardOf('soft', base, r.commit('notes/soft.md', `${PROSE}\n`));
   assert.deepEqual([q.kind, q.options.some((o) => o.allow === true)], ['decision', true]);
+  const base2 = r.sh('rev-parse', 'HEAD');
+  const open = cardOf('soft2', base2, r.commit('web/firebase.md', `key AI${'za'}${'a1B2x'.repeat(7)}\nredis://:${'hunter2'}@cache.internal:6379\n`));
+  assert.deepEqual([open.rec.findings.map((f) => f.kind), open.q.kind, open.q.options.some((o) => o.allow === true)], [['google api key', 'url credentials'], 'decision', true]);
 });
 
 test('#43: a forged allow on the card of a refusal holding a token line allows nothing, for the owner or the assistant; push-allow at a terminal does', async () => {

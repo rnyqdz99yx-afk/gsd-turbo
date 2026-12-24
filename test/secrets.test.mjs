@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MASK, SECRET_RULES, maskSecrets } from '../lib/secrets.mjs';
 import { scanSecrets } from '../lib/uat.mjs';
+import { TEXTS } from '../lib/telegram.mjs';
 
 // One sample per rule, built at run time so the source holds no token-shaped literal.
 const SAMPLES = {
@@ -15,14 +16,26 @@ const SAMPLES = {
   'bearer token': `Bearer ${'x'.repeat(24)}`,
   'credential assignment': `${'pass'}word=${'hunter2'.repeat(2)}`,
 };
+// v0.13.2; as pairs, so that no line here reads as a token's key and its value
+for (const [rule, value] of [
+  ['gitlab token', `glpat-${'a1B2'.repeat(5)}`], ['npm token', `npm_${'a1B2'.repeat(9)}`], ['stripe live key', `sk_${'live'}_${'a1B2'.repeat(6)}`],
+  ['google api key', `AI${'za'}${'a1B2x'.repeat(7)}`], ['url credentials', `app:${'hunter2'.repeat(2)}`],
+]) SAMPLES[rule] = value;
+// a rule that reads its value only where it stands
+const AROUND = { 'url credentials': ['postgres://', '@db.internal/app'] };
 
 test('every secret rule has a sample, and maskSecrets replaces each match of each rule', () => {
   assert.deepEqual(SECRET_RULES.map(([rule]) => rule).sort(), Object.keys(SAMPLES).sort());
   for (const [rule, value] of Object.entries(SAMPLES)) {
-    const out = maskSecrets(`before ${value} after ${value} end`);
+    const [pre, post] = AROUND[rule] ?? ['', ''];
+    const out = maskSecrets(`before ${pre}${value}${post} after ${pre}${value}${post} end`);
     assert.equal(out.includes(value), false, rule);
-    assert.equal(out, `before ${MASK} after ${MASK} end`, rule);
+    assert.equal(out, `before ${pre}${MASK}${post} after ${pre}${MASK}${post} end`, rule);
   }
+});
+
+test('every secret rule has its words in Russian (the reply to an answer that holds a secret)', () => {
+  assert.deepEqual(Object.keys(TEXTS.ru.rules).sort(), SECRET_RULES.map(([rule]) => rule).sort());
 });
 
 test('maskSecrets keeps plain text and reads anything but a string as empty', () => {
@@ -115,6 +128,57 @@ test('v0.13.2: the literal fallback of a name or a property path is masked with 
   for (const line of [`${P}: process.env.PW || "postgres"`, `{ ${P}: proxyPass, name: "${v}" }`, `(${P}) => names[x] || "${v}"`, `${P} === other || "${v}"`]) {
     assert.equal(CRED.test(line), false, line);
   }
+});
+
+// J4-2 and H4-9 of the hunt of 2026-12-24: the key was read only after a character that is no letter, so the usual key of
+// a JS, JSON or YAML file (accessToken, clientSecret, dbPassword) named nothing, though its snake_case twin did
+test('v0.13.2: a camelCase key is a credential key like its snake_case twin, and the value is masked', () => {
+  const v = 'hunter2'.repeat(2);
+  const lines = [
+    `const accessToken = "${v}";`, `"clientSecret": "${v}",`, `dbPassword: ${v}`, `openaiApiKey: '${v}'`, `//registry.host.example/:_authToken=${v}`,
+    `"botToken": "${v}"`, `oauth2Token: '${v}'`, `JWTSecret = "${v}"`, `APIToken: "${v}"`, `dbPass: "${v}"`, `smtpPass = '${v}'`,
+    `const accessToken = process.env.ACCESS_TOKEN || "${v}";`,
+    // a sign inside the word, and digits alone
+    `dbPassword: '${'Summer'}!House'`, `"adminPassword": "${'12345'}678"`,
+  ];
+  for (const line of lines) {
+    assert.equal(CRED.test(line), true, line);
+    assert.equal(/hunter2|Summer|12345/.test(maskSecrets(line)), false, line);
+  }
+});
+
+test('v0.13.2: a camelCase key before a word, a sentence, a path, a placeholder, a flag or code is no credential assignment', () => {
+  const lines = [
+    "accessToken: 'access_token'", 'tokenType = "bearer"', 'clientSecret: config.clientSecret', '"confirmPassword": "Confirm password",',
+    '"forgotPassword": "Forgot your password?"', '"newPassword": "Новый пароль"', '"requirePassword": false,', '"nextPageToken": null,', 'maxToken: 1234567,',
+    "resetPassword: '/api/v2/password/reset'", 'verifyToken: "https://host.example/v2/verify"', 'clientSecret: ${CLIENT_SECRET2}', 'accessToken: string;',
+    'compassPassage: "x9y8z7"', 'bypass: "x9y8z7"', 'inputTokens: 1234567', 'accessTokenExpiry: "2026x12y24"', 'const accessToken = await login2();',
+    '$tgToken = $Matches[1].Trim()',
+  ];
+  for (const line of lines) assert.equal(CRED.test(line), false, line);
+});
+
+test('v0.13.2: the common names of a key are credential keys', () => {
+  const v = 'hunter2'.repeat(2);
+  for (const key of ['SECRET_KEY', 'SECRET_KEY_BASE', 'AWS_SECRET_ACCESS_KEY', 'secretAccessKey', 'jwtSecretKey', 'api_hash', 'apiHash', 'passphrase', 'keyPassphrase']) {
+    assert.equal(CRED.test(`${key} = '${v}'`), true, key);
+    assert.equal(CRED.test(`${key}=${v}`), true, key);
+  }
+  for (const line of ['secretKeyRef: my-name-2x', 'SECRET_KEY = config.secretKey', 'tokenHash: abc123def']) assert.equal(CRED.test(line), false, line);
+});
+
+test('v0.13.2: the token shapes added, and what only looks like one', () => {
+  const rulesOf = (text) => SECRET_RULES.filter(([, re]) => re.test(text)).map(([rule]) => rule);
+  assert.deepEqual(rulesOf(`see github_${'pat'}_${'a1B2'.repeat(5)}_${'a1B2'.repeat(14)}`), ['github token']);
+  assert.deepEqual(rulesOf(`ASIA${'ABCD'.repeat(4)}`), ['aws access key']);
+  assert.deepEqual(rulesOf(`redis://:${'hunter2'}@cache.internal:6379`), ['url credentials']);
+  for (const text of [
+    'github_pat_rotation_and_storage_policy_of_the_team', 'npm_config_registry_and_a_long_name_here_xx', 'sk_live_mode', 'AIzaShort',
+    // a URL with no password a person guards: a variable, a plain word, this machine, a name reserved for examples
+    'postgres://app:${DB_PASS2}@db.internal/app', 'postgres://postgres:postgres@db:5432/app', 'postgres://app:pass1234@localhost:5432/app',
+    'https://bob:pass1234@example.com/x.git', 'https://bob:pass1234@git.host.example/x.git', 'docker://node:20-alpine@sha256:0a1b2c', 'ssh://git@host.internal:22/x',
+    'http://[redacted-user-2]:[redacted-pass-2]@proxy.internal:8080',
+  ]) assert.deepEqual(rulesOf(text), [], text);
 });
 
 // live run 2026-11-10: the push of phase 33 was refused for a generated test value (a quoted prefix + Date.now()) — a quoted prefix joined to code at run time holds no stored secret.

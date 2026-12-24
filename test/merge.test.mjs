@@ -686,3 +686,90 @@ test('a merge git refuses names what is in the way: the untracked files, at most
   assert.match(r.reason, /^merging phase 3 into main failed: .*src\/new-a\.js, src\/new-b\.js, src\/new-c\.js, src\/new-d\.js, src\/new-e\.js and 1 more.*; nothing was merged$/);
   assert.equal(p.inMain('status', '--porcelain', '--untracked-files=no'), '');
 });
+
+// v0.13.2 (the hunt of 2026-12-24): the supervisor ended between the merge and its last record; the user added a phase to
+// ROADMAP.md before the next start, and every check put the file back to HEAD
+const ADDED = '\n### Phase 9: added by the user\n';
+const cutShort = (p, fields = {}) => {
+  const rec = readLaneStatus(p.root, '3');
+  p.inMain('fetch', '-q', p.slot, 'refs/heads/turbo/p3');
+  p.inMain('merge', '--no-ff', '-q', '-m', 'Merge phase 3 (turbo lane 1)', rec.head);
+  writeJsonAtomic(mergeFile(p.root, '3'), { v: 1, phase: '3', state: 'merging', readyAt: rec.at, laneHead: rec.head, base: rec.base, slot: 1, branch: 'turbo/p3', mergeSha: p.inMain('rev-parse', 'HEAD'), rounds: 0, ...fields });
+};
+const roadmap = (p) => path.join(p.root, '.planning', 'ROADMAP.md');
+
+test('a stop in the middle of a merge: the user\'s uncommitted edit of ROADMAP.md stays, the merge waits for it and then goes on', async () => {
+  // no write of the supervisor's had begun; or it had, and the file was written long after one step of it takes
+  for (const writing of [null, new Date(Date.now() - 20 * 60000).toISOString()]) {
+    const p = laneProject();
+    finishPhase(p);
+    reportReady(p);
+    cutShort(p, { writing });
+    fs.appendFileSync(roadmap(p), ADDED);
+    const m = mergeCtx(p);
+    for (let i = 0; i < 2; i++) {
+      const r = await mergeReady(m.ctx, laneOf(p));
+      assert.deepEqual([r.outcome, r.reason], ['wait', 'the main checkout has uncommitted changes: .planning/ROADMAP.md']);
+      assert.ok(fs.readFileSync(roadmap(p), 'utf8').endsWith(ADDED), `check ${i + 1}, writing ${writing}`);
+    }
+    p.commitMain('docs: phase 9');
+    assert.equal((await mergeReady(m.ctx, laneOf(p))).outcome, 'merged');
+    assert.match(readMain(p, '.planning/ROADMAP.md'), /Phase 9[\s\S]*Phase 3 complete/);
+  }
+});
+
+test('a stop while the supervisor itself wrote the planning files: they go back to HEAD once, and what they held is kept in git', async () => {
+  const p = laneProject();
+  finishPhase(p);
+  reportReady(p);
+  // the record as a process killed inside phase.complete left it
+  let left = null;
+  const base = fakeGsd();
+  const gsd = (args, o) => {
+    if (args[1] !== 'phase.complete') return base(args, o);
+    left = fs.readFileSync(mergeFile(p.root, '3'));
+    throw new Error('killed');
+  };
+  await mergeReady(mergeCtx(p, { gsd }).ctx, laneOf(p));
+  fs.writeFileSync(mergeFile(p.root, '3'), left);
+  assert.equal(typeof mergeState(p.root, '3').writing, 'string');
+  p.writeMain('.planning/STATE.md', '# State\n\nhalf written\n');
+  fs.appendFileSync(roadmap(p), ADDED);
+  p.writeMain('src/app.js', 'export const app = 2; // the user works here\n');
+  const m = mergeCtx(p);
+  assert.equal((await mergeReady(m.ctx, laneOf(p))).outcome, 'wait', 'src/app.js is the user\'s');
+  assert.doesNotMatch(readMain(p, '.planning/STATE.md'), /half written/);
+  const line = m.logs.find((l) => /put back to HEAD/.test(l));
+  const ref = /git show (refs\/turbo\/kept\/main-[0-9TZ]+):/.exec(line ?? '')?.[1];
+  assert.ok(ref, m.logs.join('\n'));
+  assert.match(p.inMain('show', `${ref}:.planning/ROADMAP.md`), /Phase 9: added by the user/);
+  // from now on every change there is the user's
+  fs.appendFileSync(roadmap(p), ADDED);
+  await mergeReady(m.ctx, laneOf(p));
+  assert.ok(fs.readFileSync(roadmap(p), 'utf8').endsWith(ADDED));
+  p.commitMain('docs: phase 9');
+  assert.equal((await mergeReady(m.ctx, laneOf(p))).outcome, 'merged');
+});
+
+test('a git lock held at the complete commit: the next check redoes the end of the merge, nobody is asked', async () => {
+  const p = laneProject();
+  finishPhase(p);
+  reportReady(p);
+  const lock = path.join(p.root, '.git', 'index.lock');
+  const base = fakeGsd();
+  let hold = true;
+  const gsd = (args, o) => {
+    const out = base(args, o);
+    if (args[1] === 'phase.complete' && hold) fs.writeFileSync(lock, '');
+    return out;
+  };
+  const m = mergeCtx(p, { gsd });
+  const r = await mergeReady(m.ctx, laneOf(p));
+  assert.equal(r.outcome, 'wait', r.reason);
+  hold = false;
+  fs.rmSync(lock);
+  assert.equal((await mergeReady(m.ctx, laneOf(p))).outcome, 'merged');
+  assert.equal(p.inMain('rev-list', '--merges', '--count', 'HEAD'), '1');
+  assert.equal((readMain(p, '.planning/ROADMAP.md').match(/Phase 3 complete/g) || []).length, 1);
+  assert.equal(p.inMain('status', '--porcelain', '--untracked-files=no'), '');
+});

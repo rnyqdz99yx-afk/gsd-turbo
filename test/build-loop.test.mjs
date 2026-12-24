@@ -2379,3 +2379,39 @@ test('v0.11.7: a fixer that changed nothing and a retest red in another set: one
   assert.match(log, /the run after it is green: that red was not the code's/);
   assert.equal(r.ctx.state.red, null);
 });
+
+// v0.13.2: the install runs beside the build's own process since the release's lanes work (a build that lives keeps its
+// beat), and two callers did not wait for it: the tests ran while npm ci had emptied node_modules.
+test('the retest after a fixer and the test of the phase as it stands wait for the install of a changed lockfile', async (t) => {
+  const r = await loopRig(t, {
+    plans: {
+      '05-01': compactPlan({ id: '05-01', files: ['src/a.js'] }),
+      // built on the breaker and changes an existing test, but not the red one: the red is put off, then tested at the end
+      '05-02': plan('05-02', 'c', { deps: ['05-01'], reqs: ['DEMO-02'] }),
+    },
+    config: { build: { max_builders: 1 } },
+    slices: { '05-01': { files: src('a', 2) }, '05-02': { files: files('c', { value: 3, expect: 3 }) } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }, { files: src('a', 1), message: 'fix(05): a as its test wants it', result: 'fixed' }] },
+    before: greenBase('a', 'c'),
+  });
+  fs.writeFileSync(path.join(r.root, '.git', 'turbo-deps.json'), '{"v":1,"entries":{}}');
+  const due = [() => fixerActs(r) === 1, () => r.lines.some((l) => /no slice left to clear the deferred red/.test(l))];
+  let installs = 0;
+  Object.assign(r.ctx.deps, {
+    depsPlan: () => [{ dir: '', sha256: `s${installs}`, action: due[installs]?.() ? 'install' : 'unchanged' }],
+    ensureDeps: async () => {
+      installs += 1;
+      await new Promise((done) => setTimeout(done, 3000));
+      return [{ dir: '', action: 'installed' }];
+    },
+  });
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.deepEqual([asked, installs], [[], 2]);
+  const at = (re, from = 0) => r.lines.findIndex((l, i) => i >= from && re.test(l));
+  const first = at(/^.*installed the project root after a lockfile change/);
+  const putOff = at(/tests red after 05-01 .*put off/);
+  const second = at(/installed the project root after a lockfile change/, first + 1);
+  const still = at(/the tests are still red/);
+  assert.ok(first >= 0 && first < putOff && putOff < second && second < still, r.lines.join('\n'));
+});

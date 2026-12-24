@@ -1961,6 +1961,39 @@ test('a builder is told which tests are red on the branch on purpose while a red
   assert.deepEqual(readQuestions(r.root, '5'), []);
 });
 
+// v0.13.1 (live run 2026-12-23): the put-off test fails for a new cause, under its old name
+test('a put-off red that fails another way after a later merge is a new red: one fixer, no card, and the old one stays put off', async (t) => {
+  // 05-01 breaks test b on purpose, 05-03 edits it; 05-02, between them, breaks the module itself
+  const plans = {
+    '05-01': compactPlan({ id: '05-01', files: ['src/b.js'] }),
+    '05-02': compactPlan({ id: '05-02', files: ['src/b.js'], wave: 2, deps: ['05-01'] }),
+    '05-03': compactPlan({ id: '05-03', files: ['test/b.test.js'], wave: 3, deps: ['05-02'] }),
+  };
+  const r = await loopRig(t, {
+    plans,
+    config: { build: { max_builders: 1 } },
+    before: (x) => {
+      for (const [f, text] of Object.entries(files('b'))) x.write(f, text);
+      x.commit('feat: b and its test');
+    },
+    slices: {
+      '05-01': { files: src('b', 2) },
+      '05-02': { files: { 'src/b.js': 'module.exports = () => nowhere;\n' } },
+      '05-03': { files: { 'test/b.test.js': spec('b', 2) } },
+    },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }, { files: src('b', 2), message: 'fix(05): the name', result: 'fixed' }] },
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  const fixers = r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
+  assert.equal(fixers.length, 2, r.lines.join('\n'));
+  assert.match(fixers[1].stdin, /red on this branch on purpose, a later part of the work turns it green, but it fails another way now, and that new cause is yours: "[^"]*b" \(on purpose: [^)]+; now: ReferenceError/);
+  const log = logOf(r);
+  assert.match(log, /a test put off fails another way after 05-02: .*nowhere is not defined.*: a new red/);
+  assert.match(log, /tests red after 05-02 \(.*b.*\): nothing new is red; put off/);
+  assert.equal(r.ctx.state.pendingRed, null);
+});
+
 test('the owner keeps a fix that went outside the slice after the branch moved: its commits are picked onto the branch', async (t) => {
   const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'] }) };
   const r = await loopRig(t, {

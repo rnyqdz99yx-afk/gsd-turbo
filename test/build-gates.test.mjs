@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildRig, claudeHome, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { adoptRound, openBuild, resultWith, runStep, setStep, whoAnswered, withOverrides } from '../lib/build.mjs';
+import { adoptRound, openBuild, resultWith, runStep, securityReport, securityVerdict, setStep, whoAnswered, withOverrides } from '../lib/build.mjs';
 import { needsSecurity, readPhaseInfo } from '../lib/phase-signals.mjs';
 import { liveAnswer, readAnswers, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
@@ -523,6 +523,43 @@ test('security: OPEN_THREATS with threats_open 0 (only threats below block_on) p
   assert.match(report, /^threats_open: 0$/m);
   assert.match(report, /^status: secured$/m);
   assert.ok(report.includes('T-5-05'));
+});
+
+// v0.13.2: an OPEN_THREATS verdict whose count was written in another form (bold, backticks, a table under another
+// title) was read as 0 open threats, and an open verdict with 0 is secured: SECURITY.md said so, no fixer, no card, and the
+// phase closed on a blocking threat its own report named.
+const ROWS = '| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| T-5-01 | Spoofing | high | session check |\n';
+test('security: OPEN_THREATS is never read as secured for the form its count or its table has (v0.13.2)', () => {
+  const read = (body) => {
+    const v = securityVerdict(`## OPEN_THREATS\n\n${body}`);
+    return v && [v.status, v.threatsOpen, v.blocking.join()];
+  };
+  assert.deepEqual(read('**threats_open:** 1\n'), ['open', 1, '']);
+  assert.deepEqual(read('threats_open: **1**\n'), ['open', 1, '']);
+  assert.deepEqual(read('`threats_open`: 1\n'), ['open', 1, '']);
+  assert.deepEqual(read('One blocking threat (`threats_open` = 1).\n'), ['open', 1, '']);
+  assert.deepEqual(read('| Field | Value |\n|---|---|\n| threats_open | 2 |\n'), ['open', 2, '']);
+  assert.deepEqual(read(`### Open threats (blocking)\n\n${ROWS}`), ['open', 1, 'T-5-01']);
+  assert.deepEqual(read(`**Open (blocking)**\n\n${ROWS}`), ['open', 1, 'T-5-01']);
+  // a written 0 beside a blocking row: the row counts
+  assert.deepEqual(read(`threats_open: 0\n\n### Open (blocking)\n\n${ROWS}`), ['open', 1, 'T-5-01']);
+  // neither a count nor a row: no verdict, and no report is made of it
+  assert.equal(read('One threat is open: the session is never checked.\n'), null);
+  assert.equal(securityReport({ phase: '5', slug: 'demo', verdict: '## OPEN_THREATS\n\nOne threat is open.\n', asvs: '1' }), null);
+  // below the threshold alone, as GSD's gate has it
+  assert.deepEqual(read(`threats_open: **0**\n\n### Open (non-blocking, below block_on)\n\n${ROWS}`), ['secured', 0, '']);
+});
+
+test('security: OPEN_THREATS with no count and no table runs the audit once more; twice, the owner is asked, never a secured report (v0.13.2)', async (t) => {
+  const PROSE = '## OPEN_THREATS\n\nOne threat is open: the session is never checked.\n';
+  const a = await gatesRig(t, { script: { audits: [PROSE, '## SECURED\n\n**threats_open:** 0\n'] } });
+  assert.equal(await runStep(a.ctx, 'security'), 'done');
+  assert.equal(byAgent(a, 'gsd-security-auditor').length, 2);
+  const b = await gatesRig(t, { script: { audits: [PROSE, PROSE] } });
+  const seen = answerCard(t, b.root, 'Stop here');
+  assert.equal(await runStep(b.ctx, 'security'), 'stopped');
+  assert.match(seen[0].question, /the security check gave no result twice/);
+  assert.equal(fs.existsSync(path.join(b.phaseDir, '05-SECURITY.md')), false);
 });
 
 // v0.8.1 (live run 2026-11-12, phase 36: «a gate's verdict was replaced by a remark and a halt card with a false

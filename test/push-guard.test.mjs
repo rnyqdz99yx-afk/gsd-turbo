@@ -355,20 +355,22 @@ test('v0.13.2: in prose a quoted line of code counts by the literal its fallback
   assert.equal(proseCredential(`${kv('TOKEN', `${lit} || "https://host.example/a1"`, '=')}`), true);
 });
 
-// J4-2 of the hunt of 2026-12-24. A camelCase key names much that is no credential (a message, a route, a design token), so
+// J4-2 of the hunt of 2026-12-24. A camelCase key names much that is no credential (a message, a route, a storage key), so
 // its literal is judged by its shape in every kind of file, as the literal of a lookup is.
 test('v0.13.2: the literal of a camelCase key counts by its shape in code, data and prose', () => {
   const v = `Made${'up4'.repeat(3)}x`;
   const found = [
     kv('const accessToken', `"${v}";`), kv('clientSecret', `"${v}",`, ': '), kv('dbPassword', `'${v}'`, ': '), kv('openaiApiKey', `"${WORD.slice(0, 24)}"`, ': '),
-    kv('dbPassword', "'blue-house-77'", ': '), kv('const accessToken', `process.env.ACCESS_TOKEN || "${v}";`),
+    kv('dbPassword', "'blue-house-77'", ': '), kv('authToken', "'user-auth-token-456'", ': '),
+    // the passwords people choose: a word and a year, a snake-case one
+    kv('dbPassword', "'Summer2024'", ': '), kv('adminPassword', '"admin123"', ': '), kv('dbPassword', "'summer_2024'", ': '), kv('const accessToken', `process.env.ACCESS_TOKEN || "${v}";`),
     // a key after one whose literal is no value, and a literal joined to it
-    `{ ${kv('colorToken', "'gray-500'", ': ')}, ${kv('password', `'${v}'`, ': ')} }`,
-    kv('accessToken', `'gray-500' + "${v}"`),
+    `{ ${kv('storeToken', "'access_token_v2'", ': ')}, ${kv('password', `'${v}'`, ': ')} }`,
+    kv('accessToken', `'access_token_v2' + "${v}"`),
   ];
   for (const line of found) for (const judge of [codeCredential, plainCredential, proseCredential]) assert.equal(judge(line), true, `${judge.name}: ${line}`);
   const none = [
-    kv('accessToken', "'access_token_v2'", ': '), kv('colorToken', "'gray-500'", ': '), `{ ${kv('spaceToken', "'space-4'", ': ')}, id: "${v}" }`,
+    kv('accessToken', "'access_token_v2'", ': '), `{ ${kv('storeToken', "'token_v2'", ': ')}, id: "${v}" }`,
     kv('resetPassword', "'/api/v2/password/reset'", ': '),
   ];
   for (const line of none) for (const judge of [codeCredential, plainCredential, proseCredential]) assert.equal(judge(line), false, `${judge.name}: ${line}`);
@@ -376,7 +378,7 @@ test('v0.13.2: the literal of a camelCase key counts by its shape in code, data 
   assert.equal(plainCredential(kv('dbPassword', v, ': ')), true);
   assert.equal(codeCredential(kv('accessToken', 'oauth2.getToken();')), false);
   // any other key keeps the shared rule whole in a file that is neither code nor prose
-  assert.equal(plainCredential(kv('db_password', "'gray-500'", ': ')), true);
+  assert.equal(plainCredential(kv('db_password', "'access_token_v2'", ': ')), true);
 });
 
 // J4-8 of the hunt of 2026-12-24: the push of eight of nine phases in a row was refused, most of them for a value a test

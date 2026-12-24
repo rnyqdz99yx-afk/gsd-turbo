@@ -579,7 +579,7 @@ test('v0.13.2: a secret under a camelCase key or a common key name is refused in
   };
   for (const [file, text] of Object.entries(files)) r.commit(file, `${text}\n`);
   r.commit('locales/en.json', `{\n  ${line('"confirmPassword"', '"Confirm password"')},\n  ${line('"weakPassword"', '"At least 8 characters"')},\n  ${line('"requirePassword"', 'false')},\n  ${line('"resetPassword"', '"/api/v2/reset"')}\n}\n`);
-  r.commit('src/routes.js', `export default { ${line('resetPassword', "'/api/v2/reset'")}, ${line('colorToken', "'gray-500'")}, ${line('accessToken', 'login2(req)')} };\n`);
+  r.commit('src/routes.js', `export default { ${line('resetPassword', "'/api/v2/reset'")}, ${line('storeToken', "'access_token_v2'")}, ${line('accessToken', 'login2(req)')} };\n`);
   assert.deepEqual(scanRange(r.git, 'origin/main', r.sh('rev-parse', 'HEAD')), Object.keys(files).sort().map((file) => ({ file, kind: 'credential assignment' })));
 });
 

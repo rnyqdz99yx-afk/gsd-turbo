@@ -73,15 +73,47 @@ test('effort apply as a dry run lists the agents that would change and writes no
   assert.deepEqual(h.argv(), []);
 });
 
-test('the owner\'s own overrides of these agents are named when lean replaces them', () => {
-  const h = effortHome({ defaults: { effort: { agent_overrides: { 'gsd-planner': 'max', 'gsd-executor': 'low', 'gsd-phase-researcher': 'medium' } } } });
+// #56: a planner set to max was high again before the next phase
+test('a level the user set for one of these agents stays, higher or lower, and is named; lean writes the others', () => {
+  const h = effortHome({ defaults: { effort: { agent_overrides: { 'gsd-planner': 'max', 'gsd-executor': 'low', 'gsd-phase-researcher': 'low' } } } });
   const file = path.join(h.home, '.gsd', 'defaults.json');
-  const r = effortApply({ root: tmpDir('effort-root'), env: h.env, home: h.home });
-  assert.deepEqual(r.replaced, { file, agents: [{ agent: 'gsd-planner', from: 'max', to: 'high' }] });
-  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).effort.agent_overrides['gsd-executor'], 'low');
-  assert.ok(leanLines({ changed: [], effort: r }).includes(`lean: effort.agent_overrides in ${file}: your gsd-planner max is now high`));
-  // a second apply replaces nothing
-  assert.equal(effortApply({ root: tmpDir('effort-root'), env: h.env, home: h.home }).replaced, undefined);
+  const levels = () => JSON.parse(fs.readFileSync(file, 'utf8')).effort.agent_overrides;
+  const apply = () => effortApply({ root: tmpDir('effort-root'), env: h.env, home: h.home });
+  const kept = { file, agents: [{ agent: 'gsd-planner', level: 'max', lean: 'high' }, { agent: 'gsd-phase-researcher', level: 'low', lean: 'medium' }] };
+  const r = apply();
+  assert.deepEqual(r.kept, kept);
+  assert.deepEqual(levels(), { 'gsd-planner': 'max', 'gsd-executor': 'low', 'gsd-phase-researcher': 'low', 'gsd-assumptions-analyzer': 'high' });
+  assert.ok(leanLines({ changed: [], effort: r }).includes(`lean: effort.agent_overrides in ${file}: your gsd-planner max stays (lean mode's own is high)`));
+  assert.equal(agentEffort(path.join(h.claudeDir, 'agents'), 'gsd-planner'), 'max', 'GSD\'s sync gives the agent the user\'s level');
+  // again: nothing changes, the same two are named
+  assert.deepEqual(apply(), { defaultsChanged: false, changes: [], kept });
+  // a level set after lean wrote its own is the user's too
+  fs.writeFileSync(file, JSON.stringify({ effort: { agent_overrides: { ...levels(), 'gsd-assumptions-analyzer': 'xhigh' } } }));
+  assert.equal(apply().kept.agents.length, 3);
+  assert.equal(levels()['gsd-assumptions-analyzer'], 'xhigh');
+  assert.equal(effortOffHint({ env: h.env, home: h.home }), 'effort: the levels of GSD\'s agents on this machine are your own; lean mode wrote none');
+});
+
+test('what lean wrote is remembered, for each defaults.json: its own earlier level follows lean, the same level without the mark is left alone', () => {
+  const h = effortHome();
+  const file = path.join(h.home, '.gsd', 'defaults.json');
+  const mark = path.join(h.claudeDir, 'turbo', 'lean-effort.json');
+  const levels = () => JSON.parse(fs.readFileSync(file, 'utf8')).effort.agent_overrides;
+  const apply = () => effortApply({ root: tmpDir('effort-root'), env: h.env, home: h.home });
+  apply();
+  const m = JSON.parse(fs.readFileSync(mark, 'utf8'));
+  assert.deepEqual(Object.values(m.files), [LEAN_EFFORT]);
+  // as an earlier turbo with another level of its own would have left the two files
+  const [key] = Object.keys(m.files);
+  fs.writeFileSync(mark, JSON.stringify({ v: 1, files: { ...m.files, [key]: { ...LEAN_EFFORT, 'gsd-planner': 'medium' } } }));
+  fs.writeFileSync(file, JSON.stringify({ effort: { agent_overrides: { ...levels(), 'gsd-planner': 'medium' } } }));
+  assert.equal(apply().kept, undefined);
+  assert.equal(levels()['gsd-planner'], 'high');
+  // the same file without the mark: nobody can tell whose it is, so it stays
+  fs.rmSync(mark);
+  fs.writeFileSync(file, JSON.stringify({ effort: { agent_overrides: { ...levels(), 'gsd-planner': 'medium' } } }));
+  assert.deepEqual(apply().kept.agents.map((a) => a.agent), ['gsd-planner']);
+  assert.equal(levels()['gsd-planner'], 'medium');
 });
 
 test('agentEffort: the frontmatter effort line, inherit without one, null without the file', () => {

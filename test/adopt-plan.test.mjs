@@ -231,7 +231,7 @@ test('a lean change is listed when lean is on and GSD\'s keys differ; none when 
   assert.deepEqual(c.paths, ['.planning/config.json', '.planning/turbo/lean-prev.json']);
   assert.deepEqual(c.value, LEAN_KEYS.map(([k]) => k));
   assert.match(c.text, /^lean mode: 10 GSD settings for a faster phase \(`workflow\.nyquist_validation`, /);
-  assert.match(c.text, /GSD's planner and assumptions analyzer think at effort high, its researcher at medium \(on this machine, for every project\)$/);
+  assert.match(c.text, /GSD's planner and assumptions analyzer think at effort high, its researcher at medium \(on this machine, for every project; a level you set yourself stays\)$/);
   // deps without lean (every caller before Stage 6): no change
   assert.ok(!kinds(adoptPlan(root, { deps: adoptDeps(root, core), answers: { 'stale-closed': 'keep' } })).includes('lean'));
   // lean off in the turbo config

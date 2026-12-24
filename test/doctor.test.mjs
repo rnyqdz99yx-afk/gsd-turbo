@@ -143,7 +143,8 @@ test('context-window: the lean split is ok with the lean line; equal values stay
 test('gsd-effort: not checked without GSD agents; a warning naming the values when they differ from lean; ok when they match; the mode stays full', () => {
   const e = env();
   const check = (r) => r.checks.find((c) => c.name === 'gsd-effort');
-  const run = () => doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home }, exec: execOk('2.1.291'), claudeBin: BIN });
+  const home = tmpDir('effort-user');
+  const run = () => doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home, HOME: home, USERPROFILE: home }, exec: execOk('2.1.291'), claudeBin: BIN });
   assert.deepEqual(check(run()), { name: 'gsd-effort', ok: true, detail: `GSD agents not found in ${path.join(e.home, 'agents')}: not checked` });
   const agents = (planner, analyzer, researcher) => {
     for (const [a, v] of [['gsd-planner', planner], ['gsd-assumptions-analyzer', analyzer], ['gsd-phase-researcher', researcher]]) fs.writeFileSync(path.join(e.home, 'agents', `${a}.md`), `---\nname: ${a}\neffort: ${v}\n---\n`);
@@ -154,6 +155,11 @@ test('gsd-effort: not checked without GSD agents; a warning naming the values wh
   assert.equal(r.mode, 'full');
   agents('high', 'high', 'medium');
   assert.deepEqual(check(run()), { name: 'gsd-effort', ok: true, detail: 'gsd-planner high, gsd-assumptions-analyzer high, gsd-phase-researcher medium (lean)' });
+  // #56: a level the user set for one of them is what lean wants there
+  fs.mkdirSync(path.join(home, '.gsd'));
+  fs.writeFileSync(path.join(home, '.gsd', 'defaults.json'), JSON.stringify({ effort: { agent_overrides: { 'gsd-planner': 'max' } } }));
+  agents('max', 'high', 'medium');
+  assert.deepEqual(check(run()), { name: 'gsd-effort', ok: true, detail: 'gsd-planner max, gsd-assumptions-analyzer high, gsd-phase-researcher medium (lean; your own: gsd-planner)' });
   // lean off: the values, never a warning
   agents('xhigh', 'xhigh', 'high');
   fs.mkdirSync(path.join(e.root, '.planning', 'turbo'));

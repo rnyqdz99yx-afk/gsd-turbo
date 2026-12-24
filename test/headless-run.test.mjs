@@ -10,6 +10,7 @@ import { projectKey } from '../lib/transcripts.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+const sumOf = (...list) => Object.fromEntries(Object.keys(list[0]).map((k) => [k, list.reduce((n, x) => n + x[k], 0)]));
 const u = (i, c, r, o) => ({ input_tokens: i, cache_creation_input_tokens: c, cache_read_input_tokens: r, output_tokens: o });
 
 // One fake claude per test: its own directory, repository and Claude home; a grandchild it left is ended afterwards.
@@ -244,6 +245,18 @@ test('runSession keeps the owner question when a notice gave the session one mor
   f.set({ turns: [{ result: asked, usage: one }, { result: 'Took 8080.', usage: one, tool: true }], result: 'Done.' });
   r = await runSession({ cwd, prompt: 'x', env }, deps);
   assert.equal(r.ownerQuestion, null);
+});
+
+// v0.13.2: a reviewer of 13,520 output tokens was recorded with the 141 of its last turn, and a helper's calls with none
+test('runSession counts the tokens of every turn and of the session\'s helpers, those of this run only', async (t) => {
+  const { cwd, f, env, deps } = setup(t);
+  f.set({ turns: [{ result: 'the review', usage: usage(5, 50, 500) }], helper: [['msg_h1', usage(1, 0, 3)], ['msg_h1', usage(1, 0, 3)], ['msg_h2', usage(2, 0, 4)]] });
+  const r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.deepEqual(r.usage, sumOf(usage(20, 200, 2000), usage(5, 50, 500), usage(1, 0, 3), usage(2, 0, 4)));
+  // the same session goes on: the helper's calls of the run before are not counted again
+  f.set({ turns: [], helper: [['msg_h3', usage(7, 0, 0)]] });
+  const again = await resumeSession(SESSION, 'go on', { cwd, env }, deps);
+  assert.deepEqual(again.usage, sumOf(usage(20, 200, 2000), usage(7, 0, 0)));
 });
 
 // v0.13.2: the entry Claude Code writes for a usage stop carries the reset as a number (quotaLimits.resetsAt, 2.1.332 on),

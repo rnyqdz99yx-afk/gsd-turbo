@@ -312,8 +312,9 @@ test('CLI: turbo-run test-changed --merge <sha>', async () => {
   assert.match(notMerge.stderr, /--merge needs a merge commit on this branch/);
 });
 
-// a test that compares the tree with a list: it names no source, so no change of one selects it
-const LISTED = `import { test } from 'node:test';\nimport assert from 'node:assert';\nimport fs from 'node:fs';\ntest('listed', () => assert.deepEqual(fs.readdirSync(new URL('../src/', import.meta.url)).sort(), JSON.parse(fs.readFileSync(new URL('./list.json', import.meta.url), 'utf8'))));\n`;
+// a test that compares the tree with a list: it names no source, so no change of one selects it (nor its directory: since
+// v0.13.2 a test that lists one by a path turbo can read runs for every file in it)
+const LISTED = `import { test } from 'node:test';\nimport assert from 'node:assert';\nimport fs from 'node:fs';\nconst SRC = new URL(['..', 'sr' + 'c', ''].join('/'), import.meta.url);\ntest('listed', () => assert.deepEqual(fs.readdirSync(SRC).sort(), JSON.parse(fs.readFileSync(new URL('./list.json', import.meta.url), 'utf8'))));\n`;
 const LISTS = [{ tests: ['test/tree.test.js'], files: ['test/list.json'] }];
 
 test('test.lists: a targeted run holds the tests of every list as well; without the setting the same merge passes them by', async () => {
@@ -348,7 +349,7 @@ test('test.lists: with several entries, an entry none of whose files changed run
   w('web/package.json', JSON.stringify({ name: 'web', type: 'module', scripts: { test: 'node --test' } }));
   w('web/src/c.js', 'export const c = 1;\n');
   w('web/test/c.test.js', TEST_OF('c'));
-  w('test/tree.test.js', LISTED.replace('../src/', '../web/src/'));
+  w('test/tree.test.js', LISTED.replace("'..', ", "'..', 'we' + 'b', "));
   w('test/list.json', '["c.js"]\n');
   w('package.json', JSON.stringify({ name: 't', type: 'module', scripts: { test: 'node --test test/*.test.js' } }));
   w('.planning/turbo/config.json', JSON.stringify({ test: { full, lists } }));
@@ -365,4 +366,16 @@ test('test.lists: with several entries, an entry none of whose files changed run
   // the root's test catches a file only web gained
   const sha = mergeIn(repo, () => { w('web/src/d.js', 'export const d = 1;\n'); w('web/test/d.test.js', TEST_OF('d')); });
   assert.equal(await r.run(sha), 1);
+});
+
+test('--merge: a test that lists a directory runs for a file the merge brought into it, without test.lists', async () => {
+  const { repo, git, w } = greenRepo();
+  w('test/tree.test.js', LISTED.replace(/const SRC.*;\n/, '').replace('SRC', "new URL('../src/', import.meta.url)"));
+  w('test/list.json', '["a.js","b.js"]\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'a list');
+  const r = runner(repo);
+  assert.equal(await r.run(), 0);
+  const sha = mergeIn(repo, () => { w('src/new.js', 'export const fresh = 1;\n'); w('test/new.test.js', TEST_OF('fresh').replace('fresh.js', 'new.js')); });
+  assert.equal(await r.run(sha), 1, 'green until v0.13.2: only test/new.test.js ran');
+  assert.match(r.logs.at(-1), /targeted: 2 related test file\(s\)$/);
 });

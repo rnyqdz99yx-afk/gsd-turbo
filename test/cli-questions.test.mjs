@@ -42,6 +42,23 @@ test('turbo-run questions N builds and lists the questions with unclassified one
   assert.equal((await run(root, ['questions', '../x'])).code, 2);
 });
 
+// review of 2026-12-24: a milestone that counts from 1 again: the new phase's stop took the old phase's answer at once
+test('phase-step --reset (a reused phase number): the old phase\'s questions and answers never stand for the new one\'s', async () => {
+  const root = project(tmpGitRepo('cliq-reset'));
+  await run(root, ['questions', '32']);
+  await run(root, ['questions', '32', '--stop', '32-10-t3', '--agent', AG]);
+  assert.equal((await run(root, ['answer', '32', '32-10-t3', '--option', '1', '--by', 'session'])).code, 0);
+  const r = await run(root, ['phase-step', '32', '--reset']);
+  assert.equal(r.text, 'phase 32: progress reset; 1 answer(s) to the questions of an earlier phase 32 no longer count');
+  // the new milestone's phase 32 has a checkpoint of its own under the same id
+  fs.writeFileSync(path.join(root, '.planning', 'phases', '32-auth', '32-10-PLAN.md'), VERIFY_PLAN.replace('Dashboard layout - dev server running at http://localhost:3000', 'The shop opens for everyone'));
+  assert.match((await run(root, ['questions', '32'])).text, /^phase 32: 3 question\(s\) · 3 open · 0 answered/);
+  assert.match((await run(root, ['questions', '32', '--stop', '32-10-t3', '--agent', AG])).text, /^stopped: 32-10-t3 waits for the owner/);
+  assert.deepEqual(readAnswers(root, '32').map((a) => [a.label, a.supersededBy]), [['Approved', 'reset']], 'kept, but no longer standing');
+  assert.equal(execFileSync('git', ['status', '--porcelain', '--', '.planning/turbo/answers'], { cwd: root, encoding: 'utf8' }).trim(), '', 'committed: nothing blocks a merge');
+  assert.equal((await run(root, ['phase-step', '33', '--reset'])).text, 'phase 33: progress reset');
+});
+
 test('turbo-run answer: recorded (0), already answered (3), refused (1), usage (2); a lane and its agents never answer (Review Focus 3)', async () => {
   const root = project();
   withLane(root);

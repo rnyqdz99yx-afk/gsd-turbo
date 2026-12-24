@@ -49,6 +49,20 @@ test('the UAT scan still uses the shared rules', () => {
   assert.deepEqual(f, [{ rule: 'github token', line: 2 }]);
 });
 
+// H4-8 of the hunt of 2026-12-24: a file that > of Windows PowerShell 5.1 wrote, read as UTF-8 (the push scan's patch, a
+// tool's output in a transcript, UAT evidence), has a NUL beside every letter
+test('v0.13.2: a secret in text of UTF-16 read as UTF-8 is masked and found in evidence', () => {
+  const token = SAMPLES['github token'];
+  for (const [what, buf] of [['little', Buffer.from(`x ${token}\n`, 'utf16le')], ['big', Buffer.from(`x ${token}\n`, 'utf16le').swap16()]]) {
+    const raw = buf.toString('utf8');
+    assert.equal(maskSecrets(raw).replace(/\0/g, '').includes(token), false, what);
+    assert.deepEqual(scanSecrets(raw), [{ rule: 'github token', line: 1 }], what);
+    assert.deepEqual(scanSecrets(raw, { known: [`x ${token}`] }).map((f) => f.rule), ['github token', 'one-time credential'], what);
+  }
+  // text that holds a NUL here and there stays as it is
+  assert.equal(maskSecrets('a\0b\0\0c'), 'a\0b\0\0c');
+});
+
 const CRED = SECRET_RULES.find(([rule]) => rule === 'credential assignment')[1];
 
 test('credential assignment: prose with pass: or PASS: is not a finding', () => {

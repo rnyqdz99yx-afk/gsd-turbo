@@ -583,6 +583,30 @@ test('v0.13.2: a secret under a camelCase key or a common key name is refused in
   assert.deepEqual(scanRange(r.git, 'origin/main', r.sh('rev-parse', 'HEAD')), Object.keys(files).sort().map((file) => ({ file, kind: 'credential assignment' })));
 });
 
+// H4-8 of the hunt of 2026-12-24: what > and Out-File of Windows PowerShell 5.1 write is UTF-16, a NUL beside every
+// letter, so no rule matched: a token, a key header and a password in such a file were pushed without a word
+test('v0.13.2: a secret in a UTF-16 file is refused, in either byte order, with or without a mark', () => {
+  const r = pushRepo();
+  const be = (buf) => Buffer.from(buf).swap16();
+  const text = `проверка ${GH}\r\n${['password', 'hunter2hunter2'].join('=')}\r\n${OLD_KEY}\r\n`;
+  const le = Buffer.from(text, 'utf16le');
+  r.commit('a-le-mark.txt', Buffer.concat([Buffer.from([0xff, 0xfe]), le]));
+  r.commit('b-le.txt', le);
+  r.commit('c-be-mark.txt', Buffer.concat([Buffer.from([0xfe, 0xff]), be(le)]));
+  r.commit('d-be.txt', be(le));
+  // one word a line, as > writes the output of one command
+  r.commit('e-one.txt', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(GH, 'utf16le')]));
+  r.commit('src/f.mjs', Buffer.from(`const ${['token', 'loadToken()'].join(' = ')};\n`, 'utf16le'));
+  // a file of a program: strings between NULs, no text in UTF-16
+  r.commit('g.bin', Buffer.from(`\0token\0:\0\0nothing\0here\0password\0=\0${'x9'.repeat(4)}\0`));
+  const kinds = ['credential assignment', 'github token', 'private key'];
+  const fps = new Map();
+  assert.deepEqual(scanRange(r.git, 'origin/main', r.sh('rev-parse', 'HEAD'), { fingerprints: fps }), [
+    ...['a-le-mark.txt', 'b-le.txt', 'c-be-mark.txt', 'd-be.txt'].flatMap((file) => kinds.map((kind) => ({ file, kind }))), { file: 'e-one.txt', kind: 'github token' },
+  ]);
+  assert.deepEqual([...fps.values()].filter((w) => w.file === 'a-le-mark.txt').map((w) => [w.kind, w.line]).sort(), [['credential assignment', 2], ['github token', 1], ['private key', 3]]);
+});
+
 test('#44: a root commit in the range is scanned whole with log.showRoot off, and a project in a subfolder reads every path with diff.relative on', () => {
   const r = pushRepo();
   const tip = r.sh('rev-parse', 'HEAD');

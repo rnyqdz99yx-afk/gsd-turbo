@@ -505,6 +505,20 @@ test('a phase\'s own question whose words did not all fit on the card is never a
   }
 });
 
+// v0.13.2: a card an older turbo asked, still open after an update: its texts end where the room did, with no … to tell by
+test('a lane\'s card of an older turbo whose words were cut off is not answered by turbo either; one that holds them all is', () => {
+  const long = (n) => 'The page reads its rows from the list in the same order. '.repeat(20).slice(0, n);
+  const old = (over = {}) => Q({ source: 'lane', id: 'ask-1', plan: null, task: null, autoOk: true, ...over });
+  assert.equal(autoChoice(old({ context: long(599), question: long(299), options: [opt(long(79), { recommended: true }), opt('Disk')] })).option, 1);
+  for (const over of [{ context: long(600) }, { question: long(300) }, { options: [opt(long(80), { recommended: true }), opt('Disk')] }, { options: [opt('Memory', { recommended: true, description: `${long(300)}…` }), opt('Disk')] }]) {
+    assert.match(autoChoice(old(over)).skip ?? '', /did not all fit/, JSON.stringify(over));
+  }
+  // a long question of today goes on in its context, all of it on the card
+  const now = laneQuestion({ phase: '3', id: 'ask-1', question: `${long(340)} Which way?`, recommended: 1, autoOk: true, options: [{ label: `${long(90)}`, description: 'It is simple.' }, { label: 'Disk', description: 'It stays.' }] });
+  assert.ok(now.question.endsWith('…') && now.options[0].label.endsWith('…'));
+  assert.equal(autoChoice(now).option, 1);
+});
+
 test('turbo\'s own cards pass the safety net: the markup card, the options it gives a verification; no other card is marked autoOk', () => {
   const lib = fs.readdirSync('lib').filter((f) => f.endsWith('.mjs') && /autoOk: true/.test(fs.readFileSync(path.join('lib', f), 'utf8')));
   assert.deepEqual(lib, ['annotate.mjs', 'build.mjs'], 'another card with autoOk: add it here');

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { AGENT, AGENT2, DEFAULT_META, entry, jsonl, projectDirFor, setMtime, writeAgent, writeJob, writeSession } from './helpers/transcripts.mjs';
 import { sessionTreeMtimeMs } from '../lib/transcripts.mjs';
-import { activityOf, answerWakePrompt, createLaneProbe, stallWakePrompt } from '../lib/wake.mjs';
+import { COMMANDS_ENDED, activityOf, answerWakePrompt, createLaneProbe, inboxWakePrompt, stallWakePrompt } from '../lib/wake.mjs';
 import { laneUserPrompt } from '../lib/lane-prompt.mjs';
 
 // a claude argv value: no double quotes, no percent signs, never an option
@@ -13,7 +13,7 @@ const plain = (s) => !s.includes('"') && !s.includes('%') && !s.startsWith('-');
 
 test('the answer wake prompt names the questions and the delivery command, never an answer (Review Focus 4)', () => {
   const p = answerWakePrompt({ phase: '32', turboRun: 'node /t/turbo-run.mjs', ids: ['32-09-t2', '32-10-t3'] });
-  assert.equal(p, 'The owner answered the questions phase 32 stopped for: 32-09-t2, 32-10-t3. Deliver them first: run node /t/turbo-run.mjs questions 32 --deliver and follow the turbo-phase skill, section Owner questions, Delivery: SendMessage each answer to the agent it names and wait for its result. Then go on with the turbo-phase skill for phase 32 from where you stopped; its step loop resumes by itself (arguments: 32 --resume).');
+  assert.equal(p, 'The owner answered the questions phase 32 stopped for: 32-09-t2, 32-10-t3. Deliver them first: run node /t/turbo-run.mjs questions 32 --deliver and follow the turbo-phase skill, section Owner questions, Delivery: SendMessage each answer to the agent it names and wait for its result. Every command this session had left running in the background ended when it was stopped, and no notice of its end will come: start again what you still need. Then go on with the turbo-phase skill for phase 32 from where you stopped; its step loop resumes by itself (arguments: 32 --resume).');
   assert.ok(plain(p));
 });
 
@@ -25,7 +25,10 @@ test('the stall wake prompt: the unfinished subagents first, then the lane\'s ow
   assert.match(safe, /SendMessage with the current state of the disk and git \(git status --short, git log --oneline -5\)/);
   assert.match(safe, /Then: Resume phase 32\. First run node x gates restore 32 .*--only 32\. The state on disk/);
   // v0.13.2: the stop ended its commands too, and nothing tells the session so
-  for (const p of [full, safe]) assert.match(p, /partial write\. Every command this session had left running in the background ended with that interruption, .+: start again what you still need\. Then/);
+  for (const p of [full, safe]) assert.match(p, /partial write\. Every command this session had left running in the background ended when it was stopped, .+: start again what you still need\. Then/);
+  // and so do the other wakes: each stops the session
+  for (const mode of ['full', 'safe']) assert.ok(answerWakePrompt({ phase: '32', turboRun: 'node x', lane: [{ id: 'ask-1', option: 1, label: 'Fix' }], mode }).includes(` ${COMMANDS_ENDED} Then`), mode);
+  assert.ok(inboxWakePrompt({ phase: '32', turboRun: 'node x', kind: 'reintegrate' }).includes(` ${COMMANDS_ENDED} Then`));
   assert.ok(plain(full) && plain(safe));
   // #40 (v0.13.1): the resume of a phase session the usage limit made wrap up: no silence to name, the same procedure
   for (const mode of ['full', 'safe']) {
@@ -215,7 +218,7 @@ test('#40: on one transcript with the wrap-up note, the session\'s own words and
 
 test('v0.3.3: a wake for checkpoint answers and the lane\'s own question names both; a new full session takes the lane\'s own one itself', () => {
   const p = answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'], lane: [{ id: 'ask-2', option: 1, label: 'Go -on' }] });
-  assert.match(p, /^The owner answered the questions phase 32 stopped for: 32-09-t2\. Deliver them first: .* The owner answered the question you asked at your stop: ask-2 \(option 1, Go -on\)\. .*--delivered ask-2 --path lane\. Then go on with the turbo-phase skill for phase 32 /);
+  assert.match(p, /^The owner answered the questions phase 32 stopped for: 32-09-t2\. Deliver them first: .* The owner answered the question you asked at your stop: ask-2 \(option 1, Go -on\)\. .*--delivered ask-2 --path lane\. Every command .* start again what you still need\. Then go on with the turbo-phase skill for phase 32 /);
   assert.ok(plain(p));
   assert.equal(answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'] }), answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'], lane: [], mode: 'full' }), 'a checkpoint wake is unchanged');
   const u = laneUserPrompt({ phase: '2', mode: 'full', resume: true, turboRun: 'node x', laneAnswered: ['ask-1'] });

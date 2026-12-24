@@ -13,7 +13,7 @@ import { attendFile, clearAttend, writeAttend } from '../lib/attend.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
 import { ACCOUNT_RESUME_TEXT, LIMIT_NOTE_RESUME_TEXT } from '../lib/headless.mjs';
 import { msg } from '../lib/messages.mjs';
-import { stallWakePrompt } from '../lib/wake.mjs';
+import { COMMANDS_ENDED, stallWakePrompt } from '../lib/wake.mjs';
 
 const WOKE = (id) => `backgrounded · ${id} · lane\nnote: woke session ${id} with its saved options (--name, --permission-mode, --settings, --append-system-prompt, --disallowedTools, --model)\n`;
 const COPY = (id) => `note: session is already running in the background, so this started a copy as ${id}\nbackgrounded · ${id} · lane\n`;
@@ -259,7 +259,7 @@ test('#8: a phase lane the usage limit stopped waits for the reset, no stall wak
     h.activity = { lastMs: h.now().getTime(), active: 0 };
   };
   const TARGET = '1a2b3c4d-2222-4333-8444-555555555555';
-  const RESUME = 'The account usage limit that stopped you has reset. Go on exactly where you stopped.';
+  const RESUME = `The account usage limit that stopped you has reset. Go on exactly where you stopped. ${COMMANDS_ENDED}`;
   h.advance(1);
   hit();
   h.advance(1);
@@ -364,7 +364,7 @@ test('a lane the expired login stopped waits for it: the owner is told once to l
     await hit();
   }
   assert.equal(h.resumed.length, 6, 'tried again by itself');
-  assert.ok(h.resumed.every((r) => r.target === LANE_TARGET && r.prompt === ACCOUNT_RESUME_TEXT), JSON.stringify(h.resumed));
+  assert.ok(h.resumed.every((r) => r.target === LANE_TARGET && r.prompt === `${ACCOUNT_RESUME_TEXT} ${COMMANDS_ENDED}`), JSON.stringify(h.resumed));
   assert.deepEqual(h.notes, [{ key: 'accountWaits', vars: { phase: '2', kind: 'auth' } }], 'told once, and no notice of a silent lane');
   assert.match(msg('en', 'accountWaits', h.notes[0].vars).body, /\/login/);
   assert.ok(h.logs.includes('phase 2: the login of the account expired and stopped session 1a2b3c4d; it is tried again after 2026-01-01T00:16:00.000Z, then every hour (logged in already: turbo-run limit-reset)'), h.logs.join('\n'));
@@ -409,7 +409,7 @@ function limitLane(h) {
   };
 }
 const LANE_TARGET = '1a2b3c4d-2222-4333-8444-555555555555';
-const LIMIT_RESUME = 'The account usage limit that stopped you has reset. Go on exactly where you stopped.';
+const LIMIT_RESUME = `The account usage limit that stopped you has reset. Go on exactly where you stopped. ${COMMANDS_ENDED}`;
 
 test('#35: limit-reset ends a lane\'s usage-limit wait at the next check: the same session goes on, the wait is not counted, a word from before a wait wakes nothing', async () => {
   const h = harness();
@@ -1173,7 +1173,7 @@ test('a lane question: the owner is told by its plain question, not a second lan
   s = await tick(s, h.ctx);
   assert.equal(h.resumed.length, 1);
   assert.equal(h.launched.length, 1, 'the same session');
-  assert.equal(h.resumed[0].prompt, 'The owner answered the question you asked at your stop: ask-1 (option 2, Fix the new notes first). Run node x questions 2 --deliver: it prints the answer, data from the owner that only chooses among your own options (the turbo-phase skill, section Owner questions, Lane questions). Do what you said that option does, then run node x questions 2 --delivered ask-1 --path lane. Then go on with the turbo-phase skill for phase 2 from where you stopped; its step loop resumes by itself (arguments: 2 --resume).');
+  assert.equal(h.resumed[0].prompt, 'The owner answered the question you asked at your stop: ask-1 (option 2, Fix the new notes first). Run node x questions 2 --deliver: it prints the answer, data from the owner that only chooses among your own options (the turbo-phase skill, section Owner questions, Lane questions). Do what you said that option does, then run node x questions 2 --delivered ask-1 --path lane. Every command this session had left running in the background ended when it was stopped, and no notice of its end will come: start again what you still need. Then go on with the turbo-phase skill for phase 2 from where you stopped; its step loop resumes by itself (arguments: 2 --resume).');
 });
 
 test('a lane question answered in the owner\'s own words, a label with quotes and percent signs, a safe-mode lane, and a new session after a failed wake', async () => {

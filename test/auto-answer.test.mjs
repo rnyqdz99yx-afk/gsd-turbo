@@ -494,6 +494,17 @@ test('the safety net reads what a verb acts on: near it, in one sentence, in eit
 
 // v0.13.2: and a build's card of a step whose session ended without an answer (lib/build.mjs haltQuestion), with its wordings
 // held to the net in test/build-steps.test.mjs
+// v0.13.2: the net read the card, and «then deploy it to production» at the end of a long context was not on it
+test('a phase\'s own question whose words did not all fit on the card is never answered by turbo', () => {
+  const pad = 'The page reads its rows from the list and shows them in the same order as before. '.repeat(6);
+  const ask = (over = {}, last = '') => ({ ...laneQuestion({ phase: '3', id: 'ask-1', question: 'Which way do we go?', context: pad.slice(0, 300), recommended: 1, autoOk: true, options: [{ label: 'Memory', description: `It is simple.${last}` }, { label: 'Disk', description: 'It stays.' }], ...over }), classified: true });
+  assert.equal(autoChoice(ask()).option, 1, 'all of it is on the card');
+  for (const q of [ask({ context: `${pad}${pad}Then deploy it to production.` }), ask({ question: `${pad}Which way do we go?`, context: `${pad}Then deploy it to production.` }), ask({}, ` ${pad}Then deploy it to production.`)]) {
+    assert.equal(denied(q), null, 'the word is not on the card');
+    assert.ok(autoChoice(q).skip, JSON.stringify(q));
+  }
+});
+
 test('turbo\'s own cards pass the safety net: the markup card, the options it gives a verification; no other card is marked autoOk', () => {
   const lib = fs.readdirSync('lib').filter((f) => f.endsWith('.mjs') && /autoOk: true/.test(fs.readFileSync(path.join('lib', f), 'utf8')));
   assert.deepEqual(lib, ['annotate.mjs', 'build.mjs'], 'another card with autoOk: add it here');

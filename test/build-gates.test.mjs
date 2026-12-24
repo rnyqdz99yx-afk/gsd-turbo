@@ -310,6 +310,33 @@ test('a note to the phase is in the prompt of every step\'s session, once, and g
   assert.ok(taken.stdin.includes(NOTE), taken.stdin);
 });
 
+// v0.13.2: a fixer ended in the middle of its edits; nobody told the next one, and its leftovers became the owner's card
+test('a fixer that takes the place of an ended one is told what that one left uncommitted, never what was changed before it (v0.13.2)', async (t) => {
+  const fix = { files: { 'src/b.js': 'module.exports = 3;\n' }, message: 'fix(05): CR-01 null', result: 'CR-01 — fixed abc1234' };
+  const r = await gatesRig(t, {
+    script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [fix] },
+    setup: (x) => {
+      x.write('src/mine.js', 'module.exports = 0;\n');
+      x.write('src/b.js', 'module.exports = 1;\n');
+      x.commit('feat: b');
+    },
+  });
+  r.write('src/mine.js', 'module.exports = "a change that was there";\n');
+  const run = r.ctx.deps.runSession;
+  let ended = 0;
+  r.ctx.deps.runSession = async (o) => {
+    if (o.role !== 'fixer' || ended++) return run(o);
+    r.write('src/b.js', 'module.exports = 2; // half\n');
+    o.onStart({ sessionId: 'b4000000-0000-4000-8000-00000000ffff', pid: null, transcript: null });
+    return { sessionId: 'b4000000-0000-4000-8000-00000000ffff', result: '', messages: [], usage: {}, wallMs: 1, timedOut: true, exitCode: null, stderrTail: '' };
+  };
+  assert.equal(await runStep(r.ctx, 'review'), 'done', r.lines.join('\n'));
+  const [second] = fixers(r);
+  assert.match(second.stdin, /## Left by the pass before you\n.*did not commit them: src\/b\.js\./);
+  assert.equal(second.stdin.includes('src/mine.js'), false);
+  assert.equal(r.ctx.state.steps.review.dirty, undefined);
+});
+
 test('review: an old critical still open goes to the owner, never a second round', async (t) => {
   const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hi, ${n}`;\n' }, message: 'fix(05): CR-01 try', result: 'CR-01 — fixed abc1234' };
   const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), reviewOf(finding('CR-01', 'greet crashes on null'))], fixes: [fix] } });

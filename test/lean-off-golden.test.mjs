@@ -91,6 +91,10 @@ const SINCE_STAGE5 = {
     " A card signs only the rows it shows whole: `not on this card: …` names the others, which wait in `sign` again when this step starts again; exit 1 saying that no card can show a row whole → `turbo-run lane-status N needs-owner --reason \"<that some items are too long for a card, and the owner request file that has them>\"`. The owner's Accept signs exactly the card's rows",
     " The owner's Accept signs exactly those rows",
   ], [
+    // v0.13.3: a change of the owner's answers or of turbo's own files is put back on the branch
+    " A line `put back: <file>: …` names a change of the owner's answers or of turbo's own files under `.planning/turbo/` (its `config.json` outside `test.*`, `lanes.install`, `lanes.env`, `lanes.preflight`, `lanes.gates`, `uat.boot`, `uat.base_url` and `uat.seed`), which only the main folder changes: never make it again; when the phase needs it, ask the owner.",
+    '',
+  ], [
     ', then `turbo-run uat retest N`, and commit the UAT file as in point 0: a gap plan\'s SUMMARY alone proves no fix, and only a `[pending]` row is checked again. Then repeat points 1–5;',
     ', then repeat points 1–5;',
   ], [WINDOW_LINE, '']],

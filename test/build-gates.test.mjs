@@ -247,6 +247,18 @@ test('review: a second round only for a new critical', async (t) => {
   assert.equal(r.ctx.state.steps.review.rounds, 2);
 });
 
+// v0.13.2: the warnings of the look after the fixes reached nobody: no fixer, and «step review done» with no word of them
+test('review: a round for a new critical takes that look\'s warnings along, and the step names the warnings its last look leaves (v0.13.2)', async (t) => {
+  const fix = (n, code) => ({ files: { 'src/a.js': `module.exports = (n) => n ?? ${n};\n` }, message: `fix(05): ${code} fix`, result: `${code} — fixed abc1234` });
+  const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), reviewOf(finding('CR-02', 'race on save'), finding('WR-03', 'the name is not trimmed')), reviewOf(finding('WR-04', 'a room stays on air with no feed'))], fixes: [fix(1, 'CR-01'), fix(2, 'CR-02')] } });
+  assert.equal(await runStep(r.ctx, 'review'), 'done');
+  assert.match(fixers(r)[1].stdin, /Fix exactly these: CR-02, WR-03;/);
+  assert.equal(fixers(r).length, 2, 'a warning starts no round by itself');
+  assert.equal(r.ctx.state.steps.review.why, '1 warning stays open: WR-04 a room stays on air with no feed');
+  assert.ok(r.lines.some((l) => l.endsWith('step review done: 1 warning stays open: WR-04 a room stays on air with no feed')));
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+});
+
 test('review: an old critical still open goes to the owner, never a second round', async (t) => {
   const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hi, ${n}`;\n' }, message: 'fix(05): CR-01 try', result: 'CR-01 — fixed abc1234' };
   const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), reviewOf(finding('CR-01', 'greet crashes on null'))], fixes: [fix] } });

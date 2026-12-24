@@ -146,8 +146,11 @@ test('v0.11.5: mergeSettled: released, merged with its complete commit, or held 
   assert.equal(merge.mergeSettled({ state: 'needs-owner', afterMerge: true }, finished(true)), true);
   assert.equal(merge.mergeSettled({ state: 'needs-owner', afterMerge: false }, finished(true)), false, 'nothing was merged');
   assert.equal(merge.mergeSettled({ state: 'reintegrate' }, finished(true)), false);
-  assert.equal(merge.mergeSettled(null, finished(true)), false);
   assert.deepEqual(asked, [true], 'GSD is asked only for a held merge');
+  // v0.13.2: closed outside turbo, no merge record: GSD's word decides, or its salvage branches block the slot for good
+  assert.equal(merge.mergeSettled(null, finished(true)), true);
+  assert.equal(merge.mergeSettled(null, finished(false)), false);
+  assert.deepEqual(asked, [true, true, false]);
 });
 
 // v0.13.2 (the hunt of 2026-12-24), #12's loop on the other side of the merge: git refused the merge itself (a file of

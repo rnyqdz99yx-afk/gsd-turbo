@@ -212,20 +212,31 @@ test('more than merge_rounds in a row: a card for the owner instead; the owner\'
   assert.match(after.reason, /\(round 1 of 1\)$/);
 });
 
-test('the main checkout dirty or on another branch: wait, the owner told once per reason; nothing merged', async () => {
-  const p = laneProject();
+test('the main checkout dirty or on another branch: wait, the owner told once per kind of reason, when it lasts; nothing merged', async () => {
+  const p = laneProject({ files: { 'src/b.js': 'b\n' } });
   finishPhase(p);
   reportReady(p);
   const m = mergeCtx(p);
+  let min = 0;
+  m.ctx.deps.now = () => new Date(Date.parse('2026-10-13T13:00:00.000Z') + min * 60000);
   p.writeMain('src/app.js', 'export const app = 5;\n');
   let r = await mergeReady(m.ctx, laneOf(p));
   assert.deepEqual([r.outcome, r.reason], ['wait', 'the main checkout has uncommitted changes: src/app.js']);
+  min = 2;
   await mergeReady(m.ctx, laneOf(p));
-  assert.deepEqual(m.notes, [['mergeWaiting', { phase: '3', why: 'the main checkout has uncommitted changes: src/app.js' }]]);
-  p.inMain('checkout', '--', 'src/app.js');
+  assert.deepEqual(m.notes, [], 'a change committed after two minutes is nobody\'s business');
+  // v0.13.2: the owner works on: another file is no new reason
+  p.writeMain('src/b.js', 'b2\n');
+  for (min of [3, 4, 30]) await mergeReady(m.ctx, laneOf(p));
+  const why = 'the main checkout has uncommitted changes: src/app.js, src/b.js';
+  assert.deepEqual(m.notes, [['mergeWaiting', { phase: '3', why }]]);
+  assert.equal(mergeState(p.root, '3').waitNotified, why, 'status names the files as they are now');
+  p.inMain('checkout', '--', 'src/app.js', 'src/b.js');
   p.inMain('checkout', '-q', '-b', 'side');
   r = await mergeReady(m.ctx, laneOf(p));
   assert.deepEqual([r.outcome, r.reason], ['wait', 'the main checkout is on side, not on main']);
+  min = 40;
+  await mergeReady(m.ctx, laneOf(p));
   assert.equal(m.notes.length, 2);
   p.inMain('checkout', '-q', 'main');
   assert.equal(p.inMain('rev-list', '--merges', '--count', 'HEAD'), '0');

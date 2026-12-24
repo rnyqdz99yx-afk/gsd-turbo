@@ -277,7 +277,9 @@ test('a session that resumes in a terminal reads the run and opens the pane by i
   await start($)
   await $.classic.SessionStart({ source: 'resume' })
   await clock.settle()
-  expect(calls[0]).toEqual([NODE, BIN, 'view', '--project', '/work', '--json', '--watchdog'])
+  // (v0.10.0: beside the read, the session's model gets turbo's page, sessionBrief; which of the two starts first is nobody's concern)
+  expect(calls.find((c) => c[2] === 'view')).toEqual([NODE, BIN, 'view', '--project', '/work', '--json', '--watchdog'])
+  expect(calls.filter((c) => c[2] === 'brief')).toEqual([[NODE, BIN, 'brief', '--session-start', '--project', '/work']])
   expect(opens).toHaveLength(1)
 })
 

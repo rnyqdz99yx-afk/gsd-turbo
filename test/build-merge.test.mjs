@@ -545,8 +545,8 @@ test('#38 a node test named like a pytest node id is read by the node reader onl
   assert.deepEqual(ids, ['keeps the parts', 'test/names.test.mjs > keeps the parts', 'test/names.test.mjs > utils.py::parse', 'utils.py::parse']);
   assert.equal(distinctTests(ids).length, 2);
   assert.deepEqual(failingFiles(NODE_PY_NAMED, ids, { root }), ['test/names.test.mjs']);
-  // TAP closes the suite with a not ok and its location of its own: three, as before
-  assert.equal(distinctTests(failingTests(NODE_PY_NAMED_TAP, { roots: [root] })).length, 3);
+  // TAP closes the suite with a not ok and its location of its own, and says why (v0.13.2: before, it counted as a third)
+  assert.equal(distinctTests(failingTests(NODE_PY_NAMED_TAP, { roots: [root] })).length, 2);
 });
 
 test('#38 pytest: a red test\'s file is read in the directory its entry ran in, and never outside it', () => {
@@ -557,7 +557,7 @@ test('#38 pytest: a red test\'s file is read in the directory its entry ran in, 
   // recorded (pytest 9.2.0 in an entry directory pkg, a test of ../shared): pytest names a file outside its rootdir with
   // the system's separators. Such a file is another entry's, whose runner and configuration are not the ones it failed in
   const outside = part("FAILED ..\\shared\\tests\\test_s.py::test_s - AssertionError: assert 'shared' ==...");
-  assert.deepEqual(failingTests(outside), ['..\\shared\\tests\\test_s.py::test_s']);
+  assert.deepEqual(failingTests(outside), ['shared/tests/test_s.py::test_s']);
   assert.equal(failingFiles(outside, failingTests(outside), { root }), null);
 });
 
@@ -732,7 +732,7 @@ test('#38 round 6: every SUBFAILED line is one turbo cannot read: a run with a r
   // the same relative id red in another test.full entry, in either order (as lib/test-changed.mjs writes two entries)
   const entries = (list) => [...list.map(([label]) => `[turbo-test] ${label}: full: test.full`), ...list.flatMap(([label, out]) => [out.replace(/\r?\n$/, ''), `[turbo-test] ${label}: failed (exit code 1)`])].join('\n');
   for (const run of [entries([['b', PYTEST_SAME_ID_RED_Q], ['a', PYTEST_SAME_ID_SUB_Q]]), entries([['a', PYTEST_SAME_ID_SUB_Q], ['b', PYTEST_SAME_ID_RED_Q]])]) {
-    assert.deepEqual(failingTests(run), ['tests/test_x.py::TestX::test_m', 'tests/test_y.py::test_z']);
+    assert.deepEqual(failingTests(run), ['a/tests/test_y.py::test_z', 'b/tests/test_x.py::TestX::test_m']);
     assert.equal(wholeRed(run, 1), 'pytest counted 3 failed tests and errors, and its output names 2 of them');
   }
 });
@@ -780,8 +780,89 @@ test('#38 round 7: pytest-subtests\' SUBFAIL line, and a second red line of one 
   // no second line of one test
   const entries = (list) => [...list.map(([label]) => `[turbo-test] ${label}: full: test.full`), ...list.flatMap(([label, out]) => [out.replace(/\r?\n$/, ''), `[turbo-test] ${label}: failed (exit code 1)`])].join('\n');
   const two = entries([['a', PYTEST_SAME_ID_RED_Q], ['b', PYTEST_SAME_ID_RED_Q]]);
-  assert.deepEqual(failingTests(two), ['tests/test_x.py::TestX::test_m']);
+  assert.deepEqual(failingTests(two), ['a/tests/test_x.py::TestX::test_m', 'b/tests/test_x.py::TestX::test_m']);
   assert.equal(wholeRed(two, 1), null);
+});
+
+// v0.13.2: two packages of one layout, each with its own test/config.test.js > reads the settings. The first is red before
+// the phase, the phase breaks the second: read as one test, the new red was excused as the old one's
+test('a red test of one package is never taken for the test of the same name in another', () => {
+  const root = path.resolve('two-root');
+  const E = (dir) => `[turbo-test] ${dir}: failed (exit code 1)`;
+  const node = (err, file = 'test/config.test.js') => ['✖ reads the settings (3.1ms)', '✖ failing tests:', '', `test at ${file}:3:1`, '✖ reads the settings (3.1ms)', `  ${err}`, '      at x (y.js:1:1)', ''].join('\n');
+  const old = 'AssertionError [ERR_ASSERTION]: port is 80';
+  const both = [node(old), E('backend'), node('TypeError: cfg.load is not a function', path.join(root, 'agent', 'test', 'config.test.js')), E('agent')].join('\n');
+  const [a, b] = ['agent/test/config.test.js > reads the settings', 'backend/test/config.test.js > reads the settings'];
+  assert.deepEqual(failingTests(both, { roots: [root] }), [a, b, 'reads the settings']);
+  assert.deepEqual(distinctTests(failingTests(both, { roots: [root] })), [a, b]);
+  const base = failingTests([node(old), E('backend')].join('\n'), { roots: [root] });
+  assert.deepEqual(failingTests(both, { roots: [root] }).filter((x) => !base.includes(x)), [a], 'the new red');
+  const signs = failureSigns(both, { roots: [root] });
+  assert.deepEqual([signs[a].line, signs[b].line], ['TypeError: cfg.load is not a function', old]);
+  assert.deepEqual(failingFiles(both, failingTests(both, { roots: [root] }), { root }), ['agent/test/config.test.js', 'backend/test/config.test.js']);
+  // pytest: the whole id has the directory, so its file is still found
+  const py = (id, err) => ['=========================== short test summary info ============================', `FAILED ${id} - ${err}`, '1 failed in 0.12s'].join('\n');
+  const two = [py('tests/test_cfg.py::test_load', 'AssertionError: port'), E('api'), py('tests/test_cfg.py::test_load', 'KeyError: x'), E('bot')].join('\n');
+  const ids = new Set();
+  assert.deepEqual(failingTests(two, { roots: [root], py: ids }), ['api/tests/test_cfg.py::test_load', 'bot/tests/test_cfg.py::test_load']);
+  assert.equal(ids.size, 2);
+  assert.deepEqual(failingFiles(two, ['bot/tests/test_cfg.py::test_load'], { root }), ['bot/tests/test_cfg.py']);
+  assert.equal(failureSigns(two)['bot/tests/test_cfg.py::test_load'].line, 'KeyError: x');
+  // one entry, or the project's own root: as before
+  assert.deepEqual(failingTests(node(old), { roots: [root] }), ['reads the settings', 'test/config.test.js > reads the settings']);
+  assert.deepEqual(failingTests([node(old), E('(root)')].join('\n'), { roots: [root] }), ['reads the settings', 'test/config.test.js > reads the settings']);
+});
+
+test('a test that breaks in its setup where it failed before has another failure line (pytest ERROR)', () => {
+  const run = (word, err) => `${word} tests/test_cfg.py::test_load - ${err}\n1 ${word === 'ERROR' ? 'error' : 'failed'} in 0.10s\n`;
+  const [was, now] = [failureSigns(run('FAILED', 'AssertionError: port')), failureSigns(run('ERROR', 'RuntimeError: no database'))];
+  const id = 'tests/test_cfg.py::test_load';
+  assert.deepEqual([was[id].line, now[id].line], ['AssertionError: port', 'RuntimeError: no database']);
+});
+
+// v0.13.2: the time a runner prints after a name is no part of it; a time in the name is
+test('a time at the end of a test\'s own name stays: two tests are two, and vitest\'s tree and summary name one', () => {
+  const py = 'FAILED t/test_a.py::test_retry_3s - AssertionError: a\nFAILED t/test_a.py::test_retry_5s - AssertionError: a\n2 failed in 0.10s\n';
+  assert.deepEqual(failingTests(py), ['t/test_a.py::test_retry_3s', 't/test_a.py::test_retry_5s']);
+  assert.deepEqual(failingTests('not ok 1 - waits 5s\nnot ok 2 - waits 30s\n'), ['waits 30s', 'waits 5s']);
+  const root = path.resolve('time-root');
+  const vitest = ' ❯ test/a.test.ts (2 tests | 1 failed) 20ms\n   × retry > waits 5s 12ms\n\n⎯⎯ Failed Tests 1 ⎯⎯\n\n FAIL  test/a.test.ts > retry > waits 5s\nAssertionError: x\n';
+  assert.deepEqual(failingTests(vitest, { roots: [root] }), ['test/a.test.ts > retry > waits 5s']);
+  // (in a named project and in an entry with a directory: the same readers)
+  assert.deepEqual(failingTests(`${vitest.replace(/ test\/a/g, ' |web| test/a')}[turbo-test] web: failed (exit code 1)\n`, { roots: [root] }), ['web/test/a.test.ts > retry > waits 5s |web|']);
+  assert.deepEqual(failingFiles(vitest, failingTests(vitest, { roots: [root] }), { root }), ['test/a.test.ts']);
+  // what the runners do print goes: node, jest's file and its tree
+  assert.deepEqual(failingTests('✖ gives up after 5s (5003.214ms)\nFAIL test/a.test.js (5.123 s)\n'), ['gives up after 5s', 'test/a.test.js']);
+  assert.deepEqual([...passingTests('✔ waits 5s (5001.2ms)\n  ✓ waits 30 ms (31 ms)\n ✓ holds 2s 2001ms\nok 4 - gives up after 5s\n')], ['waits 5s', 'waits 30 ms', 'holds 2s', 'gives up after 5s']);
+});
+
+// a node that prints a red suite marked todo as «not ok … # TODO» (subtestsFailed): no red test, and its block says nothing of
+// the red test before it, which went for a suite and was lost
+test('TAP: the block of a red todo suite never takes the red test before it away', () => {
+  const block = (at, type) => ['  ---', `  location: '/r/test/a.test.js:${at}:1'`, `  failureType: '${type}'`, '  ...'];
+  const tap = ['not ok 1 - opens', ...block(3, 'testCodeFailure'), 'not ok 2 - later # TODO', ...block(5, 'subtestsFailed'), 'not ok 3 - closes', ...block(9, 'testCodeFailure')].join('\n');
+  assert.deepEqual(failingTests(tap, { roots: ['/r'] }).filter((x) => !x.includes(' > ')), ['closes', 'opens']);
+});
+
+// v0.13.2: the card and the log counted two red tests for one («Red tests now: 2»)
+test('TAP: a suite closed by the failure of a test in it is no red test of its own; one that failed itself is', () => {
+  const at = (n, type) => ['  ---', `  type: '${type}'`, `  location: 'test/a.test.mjs:${n}:3'`];
+  const out = ['TAP version 13', '    # Subtest: adds', '    not ok 1 - adds', ...at(4, 'test'), "  failureType: 'testCodeFailure'", '  ...', 'not ok 1 - group', ...at(3, 'suite'), "  failureType: 'subtestsFailed'", "  error: '1 subtest failed'", '  ...', 'not ok 2 - broken hook', ...at(9, 'suite'), "  failureType: 'hookFailed'", '  ...'].join('\n');
+  assert.deepEqual(distinctTests(failingTests(out)), ['test/a.test.mjs > adds', 'test/a.test.mjs > broken hook']);
+  assert.deepEqual(failingTests(`${out}\nnot ok 3 - group\n${at(20, 'test').join('\n')}\n  failureType: 'testCodeFailure'\n  ...\n`).filter((x) => x.includes('group')), ['group', 'test/a.test.mjs > group'], 'a test of the same name');
+});
+
+// v0.13.2: a new red in such a file was put off with the listed one
+test('filesByTest heads: a file with a space in its path, or a long extension, is read as one; a path that names no file here tells nothing of its entry', () => {
+  const root = tmpDir('heads');
+  for (const f of ['src/a.test.js', 'src/my part/b.test.js', 'src/c.test.svelte']) {
+    fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    fs.writeFileSync(path.join(root, f), '');
+  }
+  const run = (other) => `FAIL src/a.test.js\n  ● guard › compares\n\nFAIL ${other}\n  ● b › new bug\n`;
+  const of = (text) => Object.fromEntries([...filesByTest(text, { root, heads: true })].map(([k, v]) => [k, [...v].sort()]));
+  for (const other of ['src/my part/b.test.js', 'src/c.test.svelte']) assert.deepEqual(of(run(other))['b › new bug'], ['src/a.test.js', other], other);
+  assert.deepEqual(of(run('src/my part/gone.test.js')), {});
 });
 
 // Round 5 of #38 (the read of round 4, findings 2 and 3). With CI or BUILD_NUMBER set pytest writes a summary entry's

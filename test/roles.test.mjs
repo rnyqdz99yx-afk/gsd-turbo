@@ -82,11 +82,12 @@ test('ROLES names the three build-path roles', () => {
 
 // 2026-12-04: 6656 (the no-window rule, 475 bytes; the builder had 4 bytes left)
 // v0.11.19: 7296 (the owner's product-decision rule in the owner-question section); v0.13.1: 144 more here and in every
-// budget below (the rule on deletes, 176 bytes)
-test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 7440 bytes', () => {
+// budget below (the rule on deletes, 176 bytes); v0.13.2: 7808 (the packages behind the link, 366 bytes)
+test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 7808 bytes', () => {
   const p = rolePrompt('builder', builderCtx());
-  assert.ok(Buffer.byteLength(p) <= 7440, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 7808, `${Buffer.byteLength(p)} bytes`);
   for (const s of [
+    'node_modules here is a link to the folder every builder and test run of this phase uses. Never install through it',
     `.planning/phases/05-${SLUG}/05-02-PLAN.md`,
     `.planning/phases/05-${SLUG}/05-02-SUMMARY.md`,
     'You may create, change or delete only: lib/notify-telegram.mjs, lib/owner-cards.mjs, test/notify-telegram.test.mjs, test/owner-cards.test.mjs, docs/reference.md;',
@@ -182,11 +183,12 @@ test('builder prompt carries the rules the spec fixes', () => {
 
 // 2026-12-04: 512 bytes more for the no-window rule
 // v0.11.19: 9024 for en and 10048 with Russian instructions (the owner's product-decision rule); v0.13.1: 256 more (expected_red)
-test('slicer prompt: the phase, the plan files to write, within 9424 bytes (en; 10448 with Russian instructions)', () => {
+// v0.13.2: 112 more here and in the worst case below (no task writes a file into the phase's directory)
+test('slicer prompt: the phase, the plan files to write, within 9536 bytes (en; 10560 with Russian instructions)', () => {
   const p = rolePrompt('slicer', slicerCtx());
-  assert.ok(Buffer.byteLength(p) <= 10448, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 10560, `${Buffer.byteLength(p)} bytes`);
   const en = rolePrompt('slicer', slicerCtx({ lang: 'en' }));
-  assert.ok(Buffer.byteLength(en) <= 9424, `${Buffer.byteLength(en)} bytes`);
+  assert.ok(Buffer.byteLength(en) <= 9536, `${Buffer.byteLength(en)} bytes`);
   for (const s of [
     'Goal: Owner questions from',
     `1. ${INFO6.successCriteria[0]}`,
@@ -266,7 +268,7 @@ test('slicer prompt: signals in L1\'s words are not repeated, and stay short', (
 // v0.8.1: 9472 for en (two rules more: the pinned files, the owner's live steps)
 // 2026-12-04: 9984 for en and 10752 for ru (the no-window rule)
 // v0.11.19: 10368 for en and 11392 for ru (the owner's product-decision rule); v0.13.1: 256 more (expected_red)
-test('slicer prompt: the worst case stays within 10768 bytes (en) and 11792 (ru)', () => {
+test('slicer prompt: the worst case stays within 10880 bytes (en) and 11904 (ru)', () => {
   const ctx = slicerCtx({
     info: { ...INFO6, needsResearchItems: TOPICS },
     researchPath: undefined,
@@ -279,7 +281,7 @@ test('slicer prompt: the worst case stays within 10768 bytes (en) and 11792 (ru)
   const p = rolePrompt('slicer', { ...ctx, info: { ...ctx.info, needsResearchItems: [] }, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const q = rolePrompt('slicer', { ...ctx, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const e = rolePrompt('slicer', { ...ctx, lang: 'en', findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
-  for (const [x, cap] of [[p, 11792], [q, 11792], [e, 10768]]) {
+  for (const [x, cap] of [[p, 11904], [q, 11904], [e, 10880]]) {
     assert.ok(x.includes('## Gap round') && x.includes('Security: ') && x.includes('## Owner answers given ahead') && x.includes('"(accepts)"'));
     assert.ok(Buffer.byteLength(x) <= cap, `${Buffer.byteLength(x)} bytes`);
   }

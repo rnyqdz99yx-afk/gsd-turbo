@@ -7,7 +7,7 @@ import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 import { readProgress } from '../lib/phase-progress.mjs';
 import { PHASE_COMMANDS, VALUE_FLAGS as PHASE_VALUE_FLAGS } from '../lib/cli-phase.mjs';
-import { FLAGS, projectNamed, valueFlags } from '../lib/cli-flags.mjs';
+import { FLAGS, positional, projectNamed, valueFlags } from '../lib/cli-flags.mjs';
 import { readAnswers } from '../lib/questions.mjs';
 import { DECISION_PLAN, writePhase } from './helpers/plans.mjs';
 import { fakeGsdCore } from './helpers/fake-gsd.mjs';
@@ -42,7 +42,10 @@ test('every value flag of every command keeps a --project text as its value; the
   }
   const phase = new Set([...PHASE_COMMANDS].flatMap((cmd) => [...valueFlags(cmd)]));
   assert.deepEqual([...phase].sort(), [...PHASE_VALUE_FLAGS].sort());
-  for (const cmd of PHASE_COMMANDS) assert.deepEqual(FLAGS[cmd].filter((f) => f.endsWith('=') !== PHASE_VALUE_FLAGS.has(f.replace(/=$/, ''))), [], cmd);
+  // (note --gap says what the note is, owner-gaps --gap <n> names one: note reads its own arguments, lib/cli-phase.mjs noteCommand)
+  const own = { note: ['--gap'] };
+  for (const cmd of PHASE_COMMANDS) assert.deepEqual(FLAGS[cmd].filter((f) => f.endsWith('=') !== PHASE_VALUE_FLAGS.has(f.replace(/=$/, ''))), own[cmd] ?? [], cmd);
+  assert.deepEqual(positional('note', ['3', '--gap', 'a fault', '--project', named]), ['3', 'a fault']);
   run(['phase-step', '3', '--done', 'freshness', '--note', '--project', '--project', named], here);
   const progress = readProgress(named, '3');
   assert.deepEqual([progress.done, progress.notes.freshness], [['freshness'], '--project']);

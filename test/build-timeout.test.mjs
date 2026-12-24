@@ -52,6 +52,8 @@ const TIMEOUT_CONTEXT = {
   ru: 'Прогон тестов остановлен по лимиту времени (30 мин), не дойдя до конца, поэтому он не называет ни одного красного теста: так бывает, когда тест зависает или компьютер слишком загружен, чтобы успеть.',
 };
 
+const FULL_TIMEOUT_CONTEXT = TIMEOUT_CONTEXT.en.replace('(30 min)', '(120 min)');
+
 test('lib/tree-timeout.mjs ends a run at its limit with exit 124 and its line last, which treeTimedOut reads', LIMIT, () => {
   const tt = fileURLToPath(new URL('../lib/tree-timeout.mjs', import.meta.url));
   const r = spawnSync(process.execPath, [tt, '1500', process.execPath, '-e', "process.stdout.write('....'); setTimeout(() => {}, 60000)"], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
@@ -162,11 +164,59 @@ test('a merge whose test run the time limit ended twice: no fixer, the card name
   assert.equal(runs(), 2);
   assert.equal(seen.length, 1);
   assert.equal(seen[0].question, TIMEOUT_Q.en);
-  assert.equal(seen[0].context, TIMEOUT_CONTEXT.en);
+  // v0.13.2: the project's whole suite runs after its merges, so the run after the first one has the limit of a full run
+  assert.equal(seen[0].context, FULL_TIMEOUT_CONTEXT);
+  assert.ok(seen[0].details.includes('time limit: 120 min (build.timeout_min)'), seen[0].details.join('\n'));
   assert.ok(seen[0].details.includes('the test running when the run was ended: tests/test_slow.py::test_waits'), seen[0].details.join('\n'));
   assert.match(r.lines.join('\n'), /: the tests after 05-01 ran out of time: .*; the test running then: tests\/test_slow\.py::test_waits$/m);
-  assert.match(r.lines.join('\n'), /: the tests ran again and ran out of time: turbo-run test-changed was ended at its limit of 30 min; it names no red test; the test running then: tests\/test_slow\.py::test_waits$/m);
+  assert.match(r.lines.join('\n'), /: the tests ran again and ran out of time: turbo-run test-changed was ended at its limit of 120 min; it names no red test; the test running then: tests\/test_slow\.py::test_waits$/m);
   assert.equal(readLaneStatus(r.root, '5').reason, 'phase 5 build stopped at step build: the test run did not finish within its time limit, so it says nothing about the code');
+});
+
+// v0.13.2 (a suite longer than the 30 minutes of a merge's run, whatever build.timeout_min said: no slice was ever merged)
+test('a merge\'s run that is the whole suite and longer than 30 minutes: from its second run on the phase has build.timeout_min', LIMIT, async (t) => {
+  const { r, ctx, runs } = await slowSlice(t, { hangs: 1, config: { build: { timeout_min: 45 } } });
+  assert.equal(await runStep(ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.equal(runs(), 2);
+  const text = r.lines.join('\n');
+  assert.match(text, /was ended at its limit of 30 min/);
+  assert.match(text, /: that was a full run of the tests: from now on the test runs of this phase have 45 min \(build\.timeout_min\)$/m);
+  assert.equal(queue.loadBuildState(ctx.runDir, '5').longTests, true, 'kept for a restart');
+
+  // a limit no longer than the 30 minutes changes nothing
+  const short = await slowSlice(t, { hangs: 2, config: { build: { timeout_min: 20 } } });
+  const seen = answerAll(t, short.r.root, 2);
+  assert.equal(await runStep(short.ctx, 'build'), 'stopped');
+  assert.equal(seen[0].context, TIMEOUT_CONTEXT.en);
+  assert.ok(seen[0].details.includes('time limit: 30 min'), seen[0].details.join('\n'));
+});
+
+// (0.13.2) a run of chosen tests keeps the 30 minutes, so that one that hangs is soon over
+test('a run of the tests a merge can reach keeps its 30 minutes: the card says so', LIMIT, async (t) => {
+  // the run that `node --test <files>` starts ends as lib/tree-timeout.mjs ends one: its line last, exit 124
+  const preload = path.join(tmpDir('preload'), 'end.cjs').replace(/\\/g, '/');
+  fs.writeFileSync(preload, `if (process.execArgv.includes('--test') && !process.env.NODE_TEST_CONTEXT) {\n  require('fs').writeSync(2, ${JSON.stringify(`${TREE_MARK}\n`)});\n  process.exit(124);\n}\n`);
+  const r = await buildRig({ project: { config: { build: { timeout_min: 45 } } }, script: { slices: { '05-01': { files: { 'src/a.js': 'module.exports = () => 1;\n', 'test/a.test.js': "require('../src/a.js');\n" } } } } });
+  r.write('test/base.test.js', "require('node:test')('base', () => {});\n");
+  r.write(`${REL}/05-01-PLAN.md`, compactPlan({ id: '05-01', files: ['src/a.js', 'test/a.test.js'] }));
+  r.commit('docs: plans');
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => end(ctx));
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  adoptRound(ctx, { round: 0 });
+  const marker = path.join(r.root, '.git', 'turbo-last-green');
+  fs.writeFileSync(marker, JSON.stringify({ fullSha: ctx.state.base, targetedSince: 0, command: 'node --test' }));
+  const seen = answerAll(t, r.root, 2);
+  const saved = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `--require ${preload}`;
+  t.after(() => {
+    if (saved === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = saved;
+  });
+  assert.equal(await runStep(ctx, 'build'), 'stopped', r.lines.join('\n'));
+  assert.equal(ctx.state.longTests, undefined, r.lines.join('\n'));
+  assert.equal(seen[0].context, TIMEOUT_CONTEXT.en);
+  assert.match(fs.readFileSync(ctx.state.red.log, 'utf8'), /^\[turbo-test\] .*targeted: /m);
 });
 
 test('Try again at the time limit\'s card runs the tests again, never a fixer; green then, the build goes on', LIMIT, async (t) => {
@@ -197,7 +247,8 @@ test('a run the time limit ended, then a run that finishes red: that red gets it
 // a red test, its fixer (which changed the slice's file), and the retest after it ended by the time limit: the time
 // limit's card at once, no second fixer and no run more
 test('a retest after a fixer, ended by the time limit: the time limit\'s card at once, no second fixer', LIMIT, async (t) => {
-  const { r, ctx, runs } = await slowSlice(t, { runs: ['red', 'hang'], shape: 'tests/test_slow.py::test_waits ' });
+  // (0.13.2: with a build.timeout_min above the 30 minutes that full run would run once more under it, below)
+  const { r, ctx, runs } = await slowSlice(t, { runs: ['red', 'hang'], shape: 'tests/test_slow.py::test_waits ', config: { build: { timeout_min: 30 } } });
   const seen = answerAll(t, r.root, 2);
   assert.equal(await runStep(ctx, 'build'), 'stopped', r.lines.join('\n'));
   assert.equal(fixers(r).length, 1);
@@ -206,6 +257,14 @@ test('a retest after a fixer, ended by the time limit: the time limit\'s card at
   assert.ok(seen[0].details.includes('the test running when the run was ended: tests/test_slow.py::test_waits'), seen[0].details.join('\n'));
   assert.match(r.lines.join('\n'), /: the tests ran again and ran out of time: turbo-run test-changed was ended at its limit of 30 min; it names no red test; the test running then: tests\/test_slow\.py::test_waits$/m);
   assert.equal(readLaneStatus(r.root, '5').reason, 'phase 5 build stopped at step build: the test run did not finish within its time limit, so it says nothing about the code');
+});
+
+test('a retest after a fixer that is the whole suite and just longer than 30 minutes: once more under build.timeout_min, no card', LIMIT, async (t) => {
+  const { r, ctx, runs } = await slowSlice(t, { runs: ['red', 'hang'] });
+  const seen = answerAll(t, r.root, 2);
+  assert.equal(await runStep(ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([seen.length, fixers(r).length, runs()], [0, 1, 3]);
+  assert.match(r.lines.join('\n'), /: the tests run once more, under the limit of a full run, before the owner is asked$/m);
 });
 
 // the same after a fixer that changed nothing (HEAD and the tree as before it): one tree gave a red test, then a run the
@@ -235,7 +294,7 @@ test('a retest ended by the time limit, then one run more that finishes red: the
 // limit's card at once, no run more (docs/reference.md says so)
 test('a retest after a fixer that changed nothing, ended by the time limit, after a red as a whole that named no test: the time limit\'s card at once', LIMIT, async (t) => {
   const sandbox = sandboxTmp();
-  const { r, ctx, runs } = await slowSlice(t, { runs: ['whole', 'hang'], fixes: [{ files: {}, result: 'nothing to change' }], sandbox });
+  const { r, ctx, runs } = await slowSlice(t, { config: { build: { timeout_min: 30 } }, runs: ['whole', 'hang'], fixes: [{ files: {}, result: 'nothing to change' }], sandbox });
   const seen = answerAll(t, r.root, 2);
   assert.equal(await runStep(ctx, 'build'), 'stopped', r.lines.join('\n'));
   assert.equal(fixers(r).length, 1);
@@ -270,7 +329,7 @@ test('the run of the phase as it stands, for a red put off, ended by the time li
 const FULL_LIMIT_Q = { code: 124, out: `[turbo-test] full: TURBO_FULL=1\n✖ a returns 1 (2.1ms)\n............................${TREE_MARK}\n` };
 const FULL_LIMIT_V = { code: 124, out: `[turbo-test] full: TURBO_FULL=1\ntests/test_fast.py::test_ok PASSED\ntests/test_slow.py::test_waits ${TREE_MARK}\n` };
 const FULL_RED = { code: 1, out: 'red\n' };
-const FULL_TIMEOUT_CONTEXT = TIMEOUT_CONTEXT.en.replace('(30 min)', '(120 min)');
+
 async function fullRig(t, runs, { fixes = [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] } = {}) {
   const calls = [];
   const turbo = async (args, o = {}) => {
@@ -320,7 +379,7 @@ test('the full run ended by its time limit twice: no fixer, the card names the t
   assert.equal(full().length, 2);
   assert.deepEqual(seen.map((q) => q.question), [TIMEOUT_Q.en]);
   assert.equal(seen[0].context, FULL_TIMEOUT_CONTEXT);
-  for (const line of ['time limit: 120 min', 'the test running when the run was ended: tests/test_slow.py::test_waits', 'step: tests']) assert.ok(seen[0].details.includes(line), seen[0].details.join('\n'));
+  for (const line of ['time limit: 120 min (build.timeout_min)', 'the test running when the run was ended: tests/test_slow.py::test_waits', 'step: tests']) assert.ok(seen[0].details.includes(line), seen[0].details.join('\n'));
   assert.match(r.lines.join('\n'), /: the full test run ran out of time: TURBO_FULL=1 turbo-run test-changed was ended at its limit of 120 min; it names no red test; the test running then: tests\/test_slow\.py::test_waits$/m);
   assert.equal(readLaneStatus(r.root, '5').reason, 'phase 5 build stopped at step tests: the test run did not finish within its time limit, so it says nothing about the code');
 });

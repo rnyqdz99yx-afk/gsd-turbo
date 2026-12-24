@@ -1,0 +1,381 @@
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { buildRig, claudeHome, sliceFiles, summaryText } from './helpers/build-fake.mjs';
+import { compactPlan } from './helpers/slices.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
+import { adoptRound, openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
+import { readQuestions } from '../lib/questions.mjs';
+import { answerQuestion } from '../lib/answers.mjs';
+import { clearCutGit, loadBuildState, setSlice } from '../lib/build-queue.mjs';
+import { runDir, slotRecordFile } from '../lib/paths.mjs';
+import { lintSlices } from '../lib/slice-lint.mjs';
+import { pidAlive } from '../lib/merge-lock.mjs';
+
+// What a build that was ended at a bad moment leaves behind (0.13.2, a reader of the live runs, 2026-12-24): the next run of
+// it loses no finished work and no answer of the owner, and asks nothing about its own leftovers.
+const H = claudeHome();
+after(() => H.restore());
+const REL = '.planning/phases/05-demo';
+const plan = (id, name, o = {}) => compactPlan({ id, files: [`src/${name}.js`, `test/${name}.test.js`], ...o });
+const ONE = { '05-01': plan('05-01', 'a') };
+const openCard = (root) => readQuestions(root, '5').find((q) => q.state === 'open');
+const answer = (root, id, option) => answerQuestion({ root, phase: '5', id, option, by: 'pane', laneRunning: true });
+const pick = (r, q, label) => answer(r.root, q.id, q.options.findIndex((o) => o.label === label) + 1);
+const builders = (r) => r.a.acts().filter((x) => x.role === 'builder').length;
+const slices = (r) => loadBuildState(runDir(r.root), '5').slices;
+
+// A build in its build step, its plans committed and adopted; released, as a run that ended leaves it. slot: the checkout is
+// a lane slot (its own control root here).
+async function rig({ plans = ONE, script = {}, config = {}, slot = true } = {}) {
+  const r = await buildRig({ project: { config }, script });
+  for (const [id, text] of Object.entries(plans)) r.write(`${REL}/${id}-PLAN.md`, text);
+  r.commit('docs: plans');
+  if (slot) {
+    r.git('remote', 'add', 'origin', r.root);
+    fs.writeFileSync(slotRecordFile(r.root), JSON.stringify({ v: 1, k: 1, path: r.root, control: r.root }));
+  }
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  ctx.state.base = r.git('rev-parse', 'HEAD');
+  adoptRound(ctx, { round: 0 });
+  for (const s of ['begin', 'discuss', 'research', 'slice']) setStep(ctx.state, s, { state: 'done' });
+  setStep(ctx.state, 'build', { state: 'running' });
+  ctx.save();
+  ctx.release();
+  return { ...r, ctx };
+}
+// Slice <id> as its builder left it when the run ended: a branch in its worktree with these files and its SUMMARY.
+function built(r, id, files, { summary = summaryText({ phaseSlug: '05-demo', plan: id }), fields = {} } = {}) {
+  const wt = path.join(tmpDir('wt'), id);
+  const base = r.git('rev-parse', 'HEAD');
+  const branch = `turbo-build/${id}`;
+  r.git('worktree', 'add', '-q', '-b', branch, wt, base);
+  for (const [f, text] of Object.entries({ ...files, ...(summary ? { [`${REL}/${id}-SUMMARY.md`]: summary } : {}) })) {
+    fs.mkdirSync(path.dirname(path.join(wt, ...f.split('/'))), { recursive: true });
+    fs.writeFileSync(path.join(wt, ...f.split('/')), text);
+  }
+  execFileSync('git', ['add', '-A'], { cwd: wt });
+  execFileSync('git', ['commit', '-q', '-m', `feat(${id}): build`], { cwd: wt });
+  setSlice(r.ctx.state, id, 'dispatched', { worktree: wt, branch, base });
+  setSlice(r.ctx.state, id, 'running', { pid: null, ...fields });
+  r.ctx.dead = false;
+  r.ctx.save();
+  return { wt, branch };
+}
+// The next run of the build, up to the end of its build step. onCard: what is done with an open card (none is expected
+// without it: the first one ends the build)
+async function resume(t, r, { onCard = (q) => pick(r, q, 'Stop here') } = {}) {
+  const seen = [];
+  const timer = setInterval(() => {
+    try {
+      const q = openCard(r.root);
+      if (!q || seen.some((x) => x.id === q.id)) return;
+      onCard(q);
+      seen.push(q);
+    } catch { /* a file being written: again */ }
+  }, 15);
+  t.after(() => clearInterval(timer));
+  let done = false;
+  const out = await runBuild({ root: r.root, phase: '5', resume: true, deps: { ...r.deps, checkpoint: (n) => {
+    if (n !== 'step:build') return;
+    done = true;
+    throw new Error('the build step is done');
+  } } }).catch((err) => {
+    if (!done) throw err;
+    return { outcome: 'done' };
+  });
+  clearInterval(timer);
+  return { ...out, cards: seen };
+}
+const gitPath = (r, name) => path.resolve(r.root, r.git('rev-parse', '--git-path', name));
+
+test('an index.lock a killed git left in the lane\'s checkout: the finished slice is merged, not asked about and not built again', { timeout: 120000 }, async (t) => {
+  const r = await rig();
+  built(r, '05-01', sliceFiles('a'));
+  fs.writeFileSync(gitPath(r, 'index.lock'), '');
+  const out = await resume(t, r);
+  assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
+  assert.deepEqual([slices(r)['05-01'].state, slices(r)['05-01'].tests, builders(r)], ['merged', 'green', 0]);
+  assert.ok(r.lines.some((l) => /index\.lock/.test(l)), r.lines.join('\n'));
+});
+
+test('a slice merge that was ended before its commit is taken back and made again', { timeout: 120000 }, async (t) => {
+  const r = await rig();
+  r.write('src/a.js', 'module.exports = () => 0;\n');
+  r.write('gone.txt', 'x\n');
+  r.commit('feat: an older a');
+  const { branch, wt } = built(r, '05-01', sliceFiles('a'));
+  fs.unlinkSync(path.join(wt, 'gone.txt'));
+  execFileSync('git', ['commit', '-q', '-am', 'chore: drop'], { cwd: wt });
+  r.write('other.txt', 'main went on\n');
+  r.commit('docs: other');
+  r.git('merge', '--no-ff', '--no-commit', branch);
+  assert.ok(fs.existsSync(gitPath(r, 'MERGE_HEAD')));
+  const out = await resume(t, r);
+  assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
+  assert.deepEqual([slices(r)['05-01'].state, slices(r)['05-01'].tests, builders(r)], ['merged', 'green', 0]);
+  assert.equal(r.git('log', '-1', '--format=%s', slices(r)['05-01'].merge), 'chore(phase-5): merge slice 05-01');
+});
+
+test('a slice merge that was ended while git wrote the files is taken back; a change of somebody else stays and is asked about', { timeout: 120000 }, async (t) => {
+  const half = async (more = () => {}) => {
+    const r = await rig();
+    r.write('src/a.js', 'module.exports = () => 0;\n');
+    r.write('gone.txt', 'x\n');
+    r.commit('feat: an older a');
+    const { branch, wt } = built(r, '05-01', sliceFiles('a'));
+    fs.unlinkSync(path.join(wt, 'gone.txt'));
+    execFileSync('git', ['commit', '-q', '-am', 'chore: drop'], { cwd: wt });
+    // the merged files are there, git's index is the old one and still locked, no MERGE_HEAD yet
+    r.git('merge', '--no-ff', '--no-commit', branch);
+    fs.unlinkSync(gitPath(r, 'MERGE_HEAD'));
+    r.git('read-tree', 'HEAD');
+    fs.writeFileSync(gitPath(r, 'index.lock'), '');
+    more(r);
+    return r;
+  };
+  const r = await half();
+  const out = await resume(t, r);
+  assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
+  assert.deepEqual([slices(r)['05-01'].state, builders(r), fs.existsSync(path.join(r.root, 'gone.txt'))], ['merged', 0, false]);
+
+  const o = await half((x) => x.write('package.json', '{"name":"mine"}\n'));
+  const res = await resume(t, o);
+  assert.equal(res.outcome, 'failed');
+  assert.match(res.cards[0]?.question ?? '', /cannot be merged/);
+  assert.equal(fs.readFileSync(path.join(o.root, 'package.json'), 'utf8'), '{"name":"mine"}\n');
+});
+
+// a sitting in the slot, or the user in their own checkout: a conflict of a slice solved by hand and not committed yet. Taking
+// that merge back would throw the solution away, and git keeps no copy of it
+test('a merge of a slice in which somebody solved a conflict by hand is never taken back; one that is git\'s own work is', async () => {
+  const r = await rig();
+  r.write('src/a.js', 'module.exports = () => 0;\n');
+  r.write('src/keep.js', 'module.exports = 0;\n');
+  r.commit('feat: an older a');
+  const { branch } = built(r, '05-01', { ...sliceFiles('a'), 'src/keep.js': 'module.exports = 1;\n' });
+  r.write('src/a.js', 'module.exports = () => 7;\n');
+  r.write('src/keep.js', 'module.exports = 2;\n');
+  r.commit('feat: another a');
+  const tip = r.git('rev-parse', branch);
+  const merge = (what) => assert.throws(() => r.git('merge', '--no-ff', '-m', 'x', what));
+  const inMerge = () => fs.existsSync(gitPath(r, 'MERGE_HEAD'));
+  const clear = (slot) => clearCutGit(r.root, { slot }, { sleep() {} });
+  const solutions = [
+    // solved in one file, the marks still in the other; both taken as this side has them; staged or not
+    () => r.write('src/a.js', 'module.exports = () => [0, 7];\n'),
+    () => r.git('checkout', '-q', '--ours', '--', 'src/a.js', 'src/keep.js'),
+    () => { r.write('src/a.js', 'module.exports = () => [0, 7];\n'); r.write('src/keep.js', 'module.exports = 3;\n'); r.git('add', '-A'); },
+  ];
+  for (const solve of solutions) {
+    for (const slot of [true, false]) {
+      merge(tip);
+      solve();
+      const was = ['src/a.js', 'src/keep.js'].map((x) => fs.readFileSync(path.join(r.root, x), 'utf8'));
+      assert.deepEqual([clear(slot), inMerge()], [[], true], String(solve));
+      assert.deepEqual(['src/a.js', 'src/keep.js'].map((x) => fs.readFileSync(path.join(r.root, x), 'utf8')), was);
+      r.git('merge', '--abort');
+    }
+  }
+  // the build's own, ended before it could take the conflict back itself
+  merge(tip);
+  assert.match(clear(true).join('\n'), /took back the merge of turbo-build\/05-01, ended before its commit/);
+  assert.deepEqual([inMerge(), r.git('status', '--porcelain', '--untracked-files=no')], [false, '']);
+});
+
+test('a finished slice whose merge a held lock blocked is merged after Try again, never built a second time; in a checkout of the user\'s own the lock stays', { timeout: 180000 }, async (t) => {
+  const r = await rig({ slot: false });
+  built(r, '05-01', sliceFiles('a'));
+  const lock = gitPath(r, 'index.lock');
+  fs.writeFileSync(lock, '');
+  const out = await resume(t, r, { onCard: (q) => {
+    fs.unlinkSync(lock);
+    pick(r, q, 'Try again');
+  } });
+  assert.equal(out.outcome, 'done', r.lines.join('\n'));
+  assert.equal(out.cards.length, 1);
+  assert.match(out.cards[0].context, /another git command held/);
+  assert.match(out.cards[0].context, /not built again/);
+  assert.ok(out.cards[0].details.some((l) => /index\.lock/.test(l)), JSON.stringify(out.cards[0].details));
+  assert.deepEqual([slices(r)['05-01'].state, slices(r)['05-01'].tests, builders(r)], ['merged', 'green', 0]);
+});
+
+const QUESTION = 'Need you.\n## OWNER QUESTION\nQuestion: Which greeting should the bot use?\nContext: Two styles fit.\nOptions:\n1. Formal: Hello, Ann (recommended)\n2. Casual: Hi, Ann';
+// The first two plans alone pass the check of the work plan: they cite every requirement and decision of the phase.
+const PART = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'], decisions: ['D-02'] }) };
+const WHOLE = { ...PART, '05-03': plan('05-03', 'c'), '05-04': plan('05-04', 'd') };
+const planFiles = (plans) => Object.fromEntries(Object.entries(plans).map(([id, text]) => [`${REL}/${id}-PLAN.md`, text]));
+const BUILT = Object.fromEntries(Object.keys(WHOLE).map((id, i) => [id, { files: sliceFiles('abcd'[i]) }]));
+const slicers = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the slicer') || c.argv.includes('--resume'));
+const planned = (r) => r.git('show', '--format=', '--name-only', r.git('log', '-1', '--format=%H', '--grep=slice plans')).split('\n').filter(Boolean).map((f) => path.basename(f).slice(0, 5));
+const endAt = (name) => (n) => {
+  if (n === name) throw new Error('the run ends here');
+};
+const goesOn = (r, deps = {}) => assert.rejects(runBuild({ root: r.root, phase: '5', resume: true, deps: { ...r.deps, ...deps, checkpoint: endAt('step:slice') } }), /the run ends here/);
+
+test('a build that ended while its slicer took the owner\'s answer: the answer goes to that session first, its first plans are not the whole plan', { timeout: 120000 }, async () => {
+  const r = await buildRig({ script: { plans: planFiles(WHOLE), slices: BUILT, slicers: [{ answer: { result: QUESTION } }] } });
+  // the plans that are done are written before it asks (roles/slicer.md); the run ends as the answer is on its way
+  const deps = { ...r.deps, resumeSession: async () => { throw new Error('the run ends here'); }, checkpoint: (n) => {
+    if (n !== 'owner:ask-1') return;
+    for (const [f, text] of Object.entries(planFiles(PART))) r.write(f, text);
+    answer(r.root, 'ask-1', 2);
+  } };
+  await assert.rejects(runBuild({ root: r.root, phase: '5', deps }), /the run ends here/);
+  assert.equal(loadBuildState(runDir(r.root), '5').steps.slice.answering, 'ask-1');
+  await goesOn(r);
+  const calls = slicers(r);
+  assert.equal(calls.length, 2, r.lines.join('\n'));
+  assert.match(calls[1].stdin, /Casual: Hi, Ann/);
+  assert.deepEqual(planned(r), Object.keys(WHOLE));
+});
+
+test('a build that ended in the middle of its slicer\'s work slices again: half a plan is never committed as the whole', { timeout: 120000 }, async () => {
+  const r = await buildRig({ script: { plans: planFiles(WHOLE), slices: BUILT } });
+  const deps = { ...r.deps, runSession: async (o) => {
+    o.onStart({ sessionId: 'b4000000-0000-4000-8000-000000000099', pid: spawnSync(process.execPath, ['-e', '']).pid, transcript: null });
+    for (const [f, text] of Object.entries(planFiles(PART))) r.write(f, text);
+    throw new Error('the run ends here');
+  } };
+  await assert.rejects(runBuild({ root: r.root, phase: '5', deps }), /the run ends here/);
+  await goesOn(r);
+  assert.equal(slicers(r).length, 1, r.lines.join('\n'));
+  assert.deepEqual(planned(r), Object.keys(WHOLE));
+});
+
+test('plans of a slicer session that had ended are taken by the next run as they are, no second session', { timeout: 120000 }, async () => {
+  const r = await buildRig({ script: { plans: planFiles(WHOLE), slices: BUILT } });
+  await assert.rejects(runBuild({ root: r.root, phase: '5', deps: { ...r.deps, lint: () => { throw new Error('the run ends here'); } } }), /the run ends here/);
+  await goesOn(r, { lint: lintSlices });
+  assert.equal(slicers(r).length, 1, r.lines.join('\n'));
+  assert.deepEqual(planned(r), Object.keys(WHOLE));
+});
+
+test('after a restart of the computer a resumed build ends no process that has the pid of a session of the run before', { timeout: 180000 }, async (t) => {
+  // a process of the user's that got the pid, and one that really is the session (its settings file on its command line)
+  const run = (...args) => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', ...args], { stdio: 'ignore', windowsHide: true });
+    t.after(() => child.kill());
+    return child;
+  };
+  const left = async (child, { ago, settings = path.join(tmpDir('settings'), 'p5-fix-red.settings.json'), uptime = null, table }) => {
+    const r = await rig();
+    r.ctx.dead = false;
+    const at = new Date(Date.now() - ago * 60000).toISOString();
+    setStep(r.ctx.state, 'build', { session: { id: 'b4000000-0000-4000-8000-000000000077', role: 'fixer', key: '5-fix-red', pid: child.pid, at, settings, transcript: null, cwd: r.root } });
+    built(r, '05-01', sliceFiles('a'), { fields: { pid: child.pid } });
+    Object.assign(r.ctx.state.slices['05-01'].sessions, [{ id: 'b4000000-0000-4000-8000-000000000078', role: 'builder', at, settings }]);
+    r.ctx.save();
+    const saved = process.env.TURBO_UPTIME_SECONDS;
+    if (uptime) process.env.TURBO_UPTIME_SECONDS = String(uptime);
+    try {
+      assert.equal((await resume(t, { ...r, deps: { ...r.deps, ...(table !== undefined ? { processTable: () => table } : {}) } })).outcome, 'done', r.lines.join('\n'));
+    } finally {
+      if (saved === undefined) delete process.env.TURBO_UPTIME_SECONDS;
+      else process.env.TURBO_UPTIME_SECONDS = saved;
+    }
+    return r;
+  };
+  // the machine started five minutes ago, the record is ten minutes old: the boot alone tells (no process table)
+  const stranger = run();
+  let r = await left(stranger, { ago: 10, uptime: 300, table: null });
+  assert.equal(pidAlive(stranger.pid), true, r.lines.join('\n'));
+  if (process.platform === 'win32') {
+    // a shutdown with fast startup: the uptime goes on, the command line tells
+    r = await left(stranger, { ago: 10 });
+    assert.equal(pidAlive(stranger.pid), true, r.lines.join('\n'));
+  }
+  const settings = path.join(tmpDir('settings'), 'p5-fix-red.settings.json');
+  const own = run('--settings', settings);
+  r = await left(own, { ago: 1, settings });
+  assert.equal(pidAlive(own.pid), false, r.lines.join('\n'));
+});
+
+const blockedSummary = (id, needs) => summaryText({ phaseSlug: '05-demo', plan: id, status: 'blocked', check: 'FAILED' }).replace('## Task Commits', `Blocked: needs \`${needs}\` because the slice cannot pass without it\n\n## Task Commits`);
+const resumes = (r) => r.f.calls().filter((c) => c.argv.includes('--resume'));
+
+test('a build that ended before it took a blocked builder\'s word: the next run gives the slice its file by itself, no card', { timeout: 120000 }, async (t) => {
+  const r = await rig({ script: { slices: { '05-01': { files: { ...sliceFiles('a'), 'src/more.js': 'module.exports = 1;\n' } } } } });
+  built(r, '05-01', sliceFiles('a'), { summary: blockedSummary('05-01', 'src/more.js') });
+  const out = await resume(t, r);
+  assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
+  assert.match(fs.readFileSync(path.join(r.root, ...`${REL}/05-01-PLAN.md`.split('/')), 'utf8'), /^files_modified: \[.*src\/more\.js\]$/m);
+  assert.deepEqual([slices(r)['05-01'].state, builders(r)], ['merged', 1]);
+});
+
+test('a build that ended before it told a builder what its slice lacks: the next run tells that session, no card', { timeout: 120000 }, async (t) => {
+  const r = await rig();
+  const id = 'b4000000-0000-4000-8000-000000000088';
+  const { wt } = built(r, '05-01', sliceFiles('a'), { fields: { session: { id, role: 'builder' } } });
+  Object.assign(r.ctx.state.slices['05-01'].sessions.at(-1), { key: '5-05-01', cwd: wt, effortKey: 'builder' });
+  r.ctx.save();
+  fs.writeFileSync(path.join(wt, 'src', 'left.js'), 'module.exports = 2;\n');
+  // that session commits what it left
+  const deps = { ...r.deps, resumeSession: async (sid, text, o) => {
+    execFileSync('git', ['add', '-A'], { cwd: o.cwd });
+    execFileSync('git', ['commit', '-q', '-m', 'feat(05-01): the rest'], { cwd: o.cwd });
+    r.lines.push(`told ${sid}: ${text}`);
+    return { sessionId: sid, result: 'done', exitCode: 0, isError: false, usage: {} };
+  } };
+  const out = await resume(t, { ...r, deps });
+  assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => l.startsWith(`told ${id}: The merge found: uncommitted files in the worktree of slice 05-01: src/left.js.`)), r.lines.join('\n'));
+  assert.deepEqual([slices(r)['05-01'].state, builders(r), resumes(r).length], ['merged', 0, 0]);
+  assert.ok(fs.existsSync(path.join(r.root, 'src', 'left.js')));
+});
+
+test('planning files the build had written and not committed when it ended are committed; another change beside them is asked about', { timeout: 120000 }, async (t) => {
+  const left = async (more = () => {}) => {
+    const r = await rig({ plans: { ...ONE, '05-02': plan('05-02', 'b') }, script: { slices: { '05-02': { files: sliceFiles('b') } } } });
+    built(r, '05-01', sliceFiles('a'));
+    fs.appendFileSync(path.join(r.root, '.planning', 'ROADMAP.md'), '\n<!-- 1 of 2 plans done -->\n');
+    const file = path.join(r.root, ...`${REL}/05-02-PLAN.md`.split('/'));
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('test/b.test.js]', 'test/b.test.js, src/more.js]'));
+    more(r);
+    return r;
+  };
+  const r = await left();
+  const out = await resume(t, r);
+  assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
+  assert.deepEqual(Object.values(slices(r)).map((s) => s.state), ['merged', 'merged']);
+  assert.match(r.git('show', 'HEAD:.planning/ROADMAP.md'), /1 of 2 plans done/);
+  assert.match(r.git('show', `HEAD:${REL}/05-02-PLAN.md`), /src\/more\.js\]/);
+
+  const o = await left((x) => x.write('package.json', '{"name":"mine"}\n'));
+  const res = await resume(t, o);
+  assert.equal(res.outcome, 'failed');
+  assert.match(res.cards[0]?.question ?? '', /cannot be merged/);
+  assert.match(o.git('status', '--porcelain'), /^ M \.planning\/ROADMAP\.md$/m, 'nothing is committed beside it');
+});
+
+test('a card that is in no file any more is asked again, never waited for without end', { timeout: 60000 }, async (t) => {
+  const r = await rig();
+  const s = r.ctx.state;
+  r.ctx.dead = false;
+  setSlice(s, '05-01', 'dispatched', {});
+  setSlice(s, '05-01', 'running', {});
+  setSlice(s, '05-01', 'failed', { reason: 'the builder timed out' });
+  s.slices['05-01'].halt = { kind: 'slice', question: 'ask-7' };
+  r.ctx.save();
+  const out = await resume(t, r);
+  assert.equal(out.outcome, 'failed');
+  assert.match(out.cards[0]?.question ?? '', /one part of the work did not get built/);
+  assert.ok(r.lines.some((l) => /card ask-7 \(slice 05-01\) is in no file any more: it is asked again/.test(l)), r.lines.join('\n'));
+});
+
+test('a gap round whose plans were committed when the build ended is taken as it is, no second slicer for the same gaps', { timeout: 60000 }, async (t) => {
+  const r = await rig();
+  r.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+  r.write(`${REL}/05-02-PLAN.md`, compactPlan({ id: '05-02', files: ['src/b.js'], reqs: ['DEMO-02'], decisions: ['D-02'] }));
+  r.write(`${REL}/05-02-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-02' }));
+  r.write(`${REL}/05-VERIFICATION.md`, '---\nphase: 05-demo\nstatus: gaps_found\ngaps:\n  - truth: "the size limit holds"\n    status: failed\n---\n');
+  r.write(`${REL}/05-03-PLAN.md`, compactPlan({ id: '05-03', files: ['src/c.js'], extra: ['gap_closure: true'] }));
+  r.commit('docs(phase-5): gap slices (round 1)');
+  const ctx = await openBuild(r.root, '5', { resume: true, deps: r.deps });
+  t.after(() => ctx.release());
+  setStep(ctx.state, 'verify', { state: 'running', phase: 'slice', gapRound: 1, findingsPath: `${REL}/05-VERIFICATION.md`, wrote: '5-slice-r1', session: { id: 'b4000000-0000-4000-8000-000000000066', role: 'slicer', key: '5-slice-r1', pid: null, cwd: r.root } });
+  assert.equal(await runStep(ctx, 'verify'), 'gap', r.lines.join('\n'));
+  assert.deepEqual([slicers(r).length, ctx.state.round, Object.keys(ctx.state.slices)], [0, 1, ['05-03']]);
+});

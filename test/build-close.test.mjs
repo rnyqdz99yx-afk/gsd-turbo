@@ -812,6 +812,19 @@ test('push: off by default; on, push-request --wait until it ends; CI red → on
   assert.equal(fs.readFileSync(file, 'utf8').trim(), formatInboxMessage({ kind: 'ci-red', sha: 'a'.repeat(40), run: 7, job: 'test', step: 'npm test', tail: ['boom'], seq: 1 }, { phase: '5', ciFixRounds: 2 }));
   assert.equal(b.turbo.calls.filter((c) => c.args[0] === 'test-changed').length, 2, 'full tests again after the fix');
 
+  // v0.13.2: two workflows red on one commit are one round, with both logs; the red of a commit before it is past
+  const two = {};
+  const both = () => {
+    for (const [sha, run, line] of [['9', 5, 'long ago'], ['a', 7, 'boom'], ['a', 8, 'lint says no']]) appendInbox(two.root, '5', { kind: 'ci-red', sha: sha.repeat(40), run, workflow: `w${run}`, tail: [line] });
+    return { code: 1, out: 'ci red\n' };
+  };
+  const w = await closeRig(t, { config: on, turbo: { 'push-request 5': [both, { code: 0 }] }, setup: (x) => { two.root = x.root; } });
+  assert.equal(await runStep(w.ctx, 'tests'), 'done');
+  assert.equal(w.f.calls().filter((c) => c.stdin.startsWith('You are the fixer')).length, 1);
+  const logs = fs.readFileSync(path.join(runDir(w.root), 'build-p5', 'ci-red-3.md'), 'utf8');
+  assert.match(logs, /run 7 \(w7\)[\s\S]*boom[\s\S]*run 8 \(w8\)[\s\S]*lint says no/);
+  assert.doesNotMatch(logs, /long ago/);
+
   const holder2 = {};
   const red2 = () => {
     appendInbox(holder2.root, '5', { kind: 'ci-red', sha: 'b'.repeat(40), run: 8, tail: [] });
@@ -2529,6 +2542,49 @@ test('close: a run that ends after the verifier ran again on the owner\'s accept
   assert.equal(seen[0].question, `Phase 5: ${UNHONOURED}. What should the build do?`);
   assert.equal(sessionsOf(s.r.f, 'gsd-verifier'), 1);
   assert.notEqual(readLaneStatus(s.p.root, '5')?.status, 'ready');
+});
+
+// v0.13.2: the card's sentence for this was written in 0.9.2, after the first of four live runs, and nothing ever set it
+test('tests: a full run red only in a test of the planning files gets no fixer; the card says why, and a red that stays gets one', async (t) => {
+  const guard = "const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('PROJECT.md stays small', () => assert.ok(fs.readFileSync('.planning/PROJECT.md', 'utf8').length < 100));\n";
+  const rig = async (files) => {
+    const r = await buildRig({ project: { config: { build: { flake_rerun: false } } }, script: { fixes: [{ files: {}, result: 'not fixed' }] } });
+    r.write('test/planning-size.test.js', guard);
+    r.write('.planning/PROJECT.md', 'small\n');
+    r.commit('test: the planning files stay small');
+    const ctx = await openBuild(r.root, '5', { deps: r.deps });
+    t.after(() => ctx.release());
+    ctx.state.base = r.git('rev-parse', 'HEAD');
+    for (const [f, text] of Object.entries({ '.planning/PROJECT.md': 'x'.repeat(200), 'src/a.js': 'module.exports = 1;\n', ...files })) r.write(f, text);
+    r.commit('feat: a');
+    ctx.save();
+    return { ...r, ctx };
+  };
+  const fixers = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer')).length;
+  const go = async (r, labels) => {
+    const seen = [];
+    const timer = setInterval(() => {
+      try {
+        const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+        if (!q) return;
+        seen.push({ context: q.context, fixers: fixers(r) });
+        answerQuestion({ root: r.root, phase: '5', id: q.id, option: q.options.findIndex((o) => o.label === labels[seen.length - 1]) + 1, by: 'pane', laneRunning: true });
+      } catch { /* again */ }
+    }, 15);
+    t.after(() => clearInterval(timer));
+    const out = await runStep(r.ctx, 'tests');
+    clearInterval(timer);
+    return { out, seen };
+  };
+  const a = await rig({});
+  const first = await go(a, ['Try again', 'Stop here']);
+  assert.deepEqual([first.out, first.seen.length, first.seen[0].fixers, first.seen[1].fixers], ['stopped', 2, 0, 1], a.lines.join('\n'));
+  assert.match(first.seen[0].context, /No part of this phase owns the failing check: it guards the planning files, which a fixer may not change\./);
+  assert.doesNotMatch(first.seen[1].context, /No part of this phase owns/);
+  // the phase changed what the test names: its fixer, as ever
+  const b = await rig({ 'src/PROJECT.js': 'module.exports = 2;\n' });
+  const second = await go(b, ['Stop here']);
+  assert.deepEqual([second.out, second.seen.length, second.seen[0].fixers], ['stopped', 1, 1], b.lines.join('\n'));
 });
 
 // v0.8.1 (live runs 2026-11-12/13): the lane's own STATE.md writes pushed the file over the project's size test; the

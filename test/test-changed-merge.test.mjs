@@ -383,15 +383,16 @@ test('--merge: a test that lists a directory runs for a file the merge brought i
 // RR-5 of the read of 0.13.1: scripts test:unit and test:e2e but no `test`, or a Python project with test.full left at its
 // default: every merge of a phase was green with no test run, and the first word of it was the phase's red full run
 test('--merge: tests that exist and no script to run them is no «nothing to run»; nor is a manifest npm or pnpm finds elsewhere', async () => {
-  const code = async (files, { full = 'npm test', change = 'src/b.js' } = {}) => {
+  const code = async (files, { full = 'npm test', change = 'src/b.js', phase = null } = {}) => {
     const repo = tmpGitRepo();
     const git = gitIn(repo);
     const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), s); };
     w('.planning/turbo/config.json', JSON.stringify({ test: { full } }));
     for (const [f, s] of Object.entries(files)) w(f, s);
     git('add', '-A'); git('commit', '-q', '-m', 'c1');
+    const env = phase ? { TURBO_PHASE_BASE: phase(git, () => mergeIn(repo, () => w('test/first.test.js', RED))) } : {};
     const logs = [];
-    const r = await runTestChanged({ root: repo, env: {}, stdio: 'ignore', log: (l) => logs.push(l), merge: mergeIn(repo, () => w(change, 'x\n')) });
+    const r = await runTestChanged({ root: repo, env, stdio: 'ignore', log: (l) => logs.push(l), merge: mergeIn(repo, () => w(change, 'x\n')) });
     return { r, text: logs.join('\n') };
   };
   const RED = 'throw new Error("red");\n';
@@ -400,6 +401,14 @@ test('--merge: tests that exist and no script to run them is no «nothing to run
     assert.notEqual(r, 0, text);
     assert.doesNotMatch(text, /has nothing to run/);
   }
+  // tests an earlier merge of the same phase brought are not the project's own: they wait for the slice that makes the script.
+  // Told no base, or one that is no commit before the merge, turbo goes by the merge's first parent
+  const since = (git, first) => { const base = git('rev-parse', 'HEAD'); first(); return base; };
+  const own = await code({ 'readme.md': 'x\n' }, { phase: since });
+  assert.deepEqual([own.r, /skip: no package\.json yet/.test(own.text)], [0, true], own.text);
+  const had = await code({ 'src/a.test.js': RED }, { phase: since });
+  assert.notEqual(had.r, 0, had.text);
+  for (const phase of [(git, first) => first(), () => 'f'.repeat(40)]) assert.notEqual((await code({ 'src/a.test.js': RED }, { phase })).r, 0);
   // an entry of a folder with no manifest runs the script of the folder above it
   const up = await code({ 'package.json': JSON.stringify({ scripts: { test: 'node -e "process.exit(1)"' } }), 'api/readme.md': 'x\n' }, { full: [{ dir: 'api', command: 'npm test' }], change: 'api/a.js' });
   assert.equal(up.r, 1, up.text);

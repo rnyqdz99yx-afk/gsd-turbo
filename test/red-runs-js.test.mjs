@@ -58,8 +58,8 @@ test('H1-8 a coloured run reads as the plain one: names, files, signatures, the 
   }
   assert.deepEqual(ids(runs.VITEST3_PROJECTS_COLOR), ['unit/a.test.ts > suite > counts |unit|']);
   // node's spec reporter under FORCE_COLOR, an entry's own line behind it, and a fault of the machine
-  const node = ['\x1b[31m✖ parses \x1b[90m(1.2ms)\x1b[39m\x1b[39m', 'test at test/a.test.js:3:1', '\x1b[31m✖ parses \x1b[90m(1.2ms)\x1b[39m\x1b[39m', '  \x1b[31mError: listen EADDRINUSE: address already in use :::3000\x1b[39m', '[turbo-test] api: failed (exit code 1)'].join('\n');
-  assert.deepEqual(ids(node), ['parses', 'test/a.test.js > parses']);
+  const node = ['\x1b[31m✖ parses \x1b[90m(1.2ms)\x1b[39m\x1b[39m', 'test at test/a.test.js:3:1', '\x1b[31m✖ parses \x1b[90m(1.2ms)\x1b[39m\x1b[39m', '  \x1b[31mError: listen EADDRINUSE: address already in use :::3000\x1b[39m', '\x1b[0m[turbo-test] api: failed (exit code 1)'].join('\n');
+  assert.deepEqual(ids(node), ['api/test/a.test.js > parses', 'parses']); // (H1-9: by its entry's directory)
   assert.deepEqual(failingFiles(node, ['parses'], { root }), ['api/test/a.test.js']);
   assert.ok(envSign(node, 1));
   assert.ok(passingTests('\x1b[32m✔ fine \x1b[90m(0.3ms)\x1b[39m\x1b[39m\n').has('fine'));

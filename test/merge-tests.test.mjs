@@ -4,15 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpGitRepo } from './helpers/tmp.mjs';
-import { DEFAULTS, mergeTests } from '../lib/config.mjs';
+import { DEFAULTS, mergeTestSettings } from '../lib/config.mjs';
 import { planEntries, planNotes, runTestChanged } from '../lib/test-changed.mjs';
 
 // GitHub #61: test.merge_skip (long tests a merge leaves to the phase's full run) and test.merge_always (tests every
 // targeted run holds). A project that sets neither: test/test-changed*.test.mjs, unchanged.
 
 test('config: none without them, plain paths, each once; a wrong value is refused with the key named', () => {
-  for (const cfg of [{}, DEFAULTS, { test: {} }, { test: { merge_skip: [], merge_always: [] } }]) assert.deepEqual(mergeTests(cfg), { skip: [], always: [] });
-  assert.deepEqual(mergeTests({ test: { merge_skip: [' ./e2e/** ', 'e2e/**', 'src/**/*.slow.test.ts', 'app/[id]/(shop)/x.test.ts'], merge_always: ['./e2e/smoke.test.ts', 'e2e/smoke.test.ts'] } }), { skip: ['e2e/**', 'src/**/*.slow.test.ts', 'app/[id]/(shop)/x.test.ts'], always: ['e2e/smoke.test.ts'] });
+  for (const cfg of [{}, DEFAULTS, { test: {} }, { test: { merge_skip: [], merge_always: [] } }]) assert.deepEqual(mergeTestSettings(cfg), { skip: [], always: [] });
+  assert.deepEqual(mergeTestSettings({ test: { merge_skip: [' ./e2e/** ', 'e2e/**', 'src/**/*.slow.test.ts', 'app/[id]/(shop)/x.test.ts'], merge_always: ['./e2e/smoke.test.ts', 'e2e/smoke.test.ts'] } }), { skip: ['e2e/**', 'src/**/*.slow.test.ts', 'app/[id]/(shop)/x.test.ts'], always: ['e2e/smoke.test.ts'] });
   const bad = [
     ['merge_skip', 'e2e/**', /must be a list of path masks, for example \["e2e\/\*\*"\]/], ['merge_skip', [7], /must be a list of path masks/], ['merge_skip', [' '], /must be a list of path masks/], ['merge_skip', null, /must be a list/],
     ['merge_skip', ['e2e\\**'], /must use forward slashes/], ['merge_skip', ['/e2e/**'], /relative to the project root/], ['merge_skip', ['C:/e2e/**'], /relative to the project root/], ['merge_skip', ['../e2e/**'], /stay inside the project/],
@@ -20,7 +20,7 @@ test('config: none without them, plain paths, each once; a wrong value is refuse
     ['merge_skip', ['!e2e/smoke.test.ts'], /! and \{a,b\} have no meaning here/], ['merge_skip', ['e2e/*.{spec,test}.ts'], /! and \{a,b\} have no meaning here/],
     ['merge_always', 'e2e/a.test.ts', /must be a list of test files/], ['merge_always', ['e2e/*.test.ts'], /must be one exact file, not a pattern/], ['merge_always', ['e2e/'], /must be one exact file/], ['merge_always', ['../a.test.ts'], /stay inside the project/],
   ];
-  for (const [key, v, re] of bad) assert.throws(() => mergeTests({ test: { [key]: v } }), (e) => e.message.startsWith(`invalid turbo config test.${key}: `) && re.test(e.message), `${key} ${JSON.stringify(v)}`);
+  for (const [key, v, re] of bad) assert.throws(() => mergeTestSettings({ test: { [key]: v } }), (e) => e.message.startsWith(`invalid turbo config test.${key}: `) && re.test(e.message), `${key} ${JSON.stringify(v)}`);
 });
 
 // A repository whose shared file every test reaches, two long tests among them, green in full once. set: the test settings.

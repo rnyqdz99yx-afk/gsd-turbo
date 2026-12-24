@@ -9,7 +9,7 @@ description: How the user's own Claude Code session works with gsd-turbo — thi
 
 **Not for workers.** If `TURBO_LANE` or `TURBO_BUILD_LANE` is set in your environment, or you were started by `/turbo-phase`, `/turbo-prep` or a turbo role prompt, you are a worker: ignore this skill and follow your own instructions.
 
-`turbo-run` below is `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs"`. Reply in the user's language. The rules below are defaults: what the user tells you about how they want to work wins, and is worth keeping in your memory or the project's notes.
+`turbo-run` below is `node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turbo/bin/turbo-run.mjs"`. Reply in the user's language. The rules below are defaults: what the user tells you about how they want to work wins; keep it in your memory or the project's notes.
 
 ## The full way (only with `lead: true`)
 
@@ -43,7 +43,7 @@ Turbo's cards and status name no command here; these are yours:
 - Route phase work through turbo (`/turbo-autonomous`, `resume <N>`, `attend <N>`) unless the user asks for plain GSD. While the supervisor runs, never run GSD phase commands in this checkout and commit nothing there yourself.
 - Name turbo's state in every report about phase work.
 - The supervisor does not ping you. While a run goes on, run `turbo-run status` on each message of the user and at each pause.
-- The turbo pane shows the run on the right of the user's window; do not open more windows. A narrow window: `/turbo-view` opens the pane. No `/turbo-view` at all: run `turbo-run doctor`; its `turbo-view-mod` line says why (Claude Code too old, or files missing: with no run on, `git pull` and `node install.mjs` in the gsd-turbo clone), then a new session loads it.
+- The turbo pane shows the run on the right of the user's window; do not open more windows. A narrow window: `/turbo-view` opens the pane. No `/turbo-view` at all: the `turbo-view-mod` line of `turbo-run doctor` says why (Claude Code too old, or files missing: with no run on, `git pull` and `node install.mjs` in the gsd-turbo clone), then a new session loads it.
 
 ## 2. Judge every question before it reaches the user
 
@@ -56,43 +56,43 @@ The run's questions are in `turbo-run questions --open --json`; `/turbo-autonomo
 
 ## 3. Steer the worker, keep the user's list short
 
-- A lane lacks a fact (the main branch already holds a fix, an outside constraint): `turbo-run note <phase> '<text>'`.
+- A lane lacks a fact (the main branch already holds a fix, an outside constraint): `turbo-run note <phase> '<text>'`. Confirmed faults of the phase itself (an audit's list): `turbo-run note <phase> --gap --file <file>`; each item is closed or gets a gap round.
 - A phase whose preparation stopped for the user (an `owner questions ahead:` line that names its questions file): read that file, ask the user, write their answers into a file and give it to turbo with `turbo-run prep-answer <phase> --file <file> --by session`. The phase is then prepared once more; without them its own lane asks later. Product decisions: only the user's own answers go there.
 - A phase that waits for the user should not hold the others: `turbo-run park <phase>`.
-- A UAT row whose work is an edit of a shared planning file (`.planning/STATE.md`, `ROADMAP.md`, `REQUIREMENTS.md`: a lane's copy of them is main's from when it started, and its edits of them are dropped) is yours. That phase's lane stops at its uat step, after one gap round and a halt card answered Go on, with a reason that names the row. Commit on the main branch only while no supervisor runs (as above): after this stop of a one-lane run it has already exited (`turbo-run status`); with other lanes still working, `turbo-run stop` at a pause first. Do the work on main and commit it, then from the main checkout `turbo-run uat attest <phase> <row> --commit <sha> --file <file> --grep <added text> --grep-absent <removed text>` (turbo checks that each pattern changed between the commit of main the lane started from and yours, and records the row passed, `source: controller`), then `turbo-run resume <phase> --start`. Never sign or edit such a row by hand.
+- A UAT row whose work is an edit of a shared planning file (`.planning/STATE.md`, `ROADMAP.md`, `REQUIREMENTS.md`: a lane's copy of them is main's from when it started, and its edits of them are dropped) is yours. That phase's lane stops at its uat step, after one gap round and a halt card answered Go on, with a reason that names the row. Commit on the main branch only while no supervisor runs: after this stop of a one-lane run it has exited (`turbo-run status`); with other lanes at work, `turbo-run stop` at a pause first. Do and commit the work in the main checkout, then there `turbo-run uat attest <phase> <row> --commit <sha> --file <file> --grep <added text> --grep-absent <removed text>` (turbo checks that each pattern changed since the commit of main the lane started from, and records the row passed, `source: controller`), then `turbo-run resume <phase> --start`. Never sign or edit such a row by hand.
 - The usage limit was renewed before the named time (a session waits for it): `turbo-run limit-reset`, not a stop and start.
-- A crash or a dead supervisor: `turbo-run status`, then `/turbo-autonomous` (or `/turbo-autonomous resume <phase>`).
-- Before you put anything on the user's list, check that it physically needs them: their account or 2FA, money, a device, a signature, a legal or product decision. A card that calls technical work "your session" or "your acceptance" is your work: do it, or say when you will and why not earlier.
+- A crash or a dead supervisor: `turbo-run status`, then `/turbo-autonomous` (or its `resume <phase>`).
+- Before you put anything on the user's list, check that it physically needs them: their account or 2FA, money, a device, a signature, a legal or product decision. A card that calls technical work "your session" or "your acceptance" is yours: do it, or say when and why not earlier.
 - Checks that a script or a headless browser can prove (turbo's UAT already runs them in the phase) are yours; ask the user only for live sessions on their own accounts and for judgement sign-offs.
-- Your own subagents that run project code: tell them in the prompt what they must not touch (real data, real accounts and browsers, production), to use temporary directories, to run scripts that write or delete data with a dry run first, and to run only the tests of what they change.
+- Your own subagents that run project code: tell them in the prompt what they must not touch (real data, real accounts and browsers, production), to use temporary directories, to dry-run what writes or deletes data first, and to run only the tests of what they change.
 
 ## 4. Asking the user
 
 - Ask only real decisions: a trade-off, a missing fact, no clear recommendation. A routine confirmation with an obvious, reversible recommended option: when the user has said to decide those, take it and report it; until then, batch them into one question.
 - A product decision is always the user's: anything that changes what the people who use the product see, receive or can do (what is shown or hidden, what a message says, a feature limited or left out, for privacy or safety too, what an item or a setting means, which features ship). Never take one yourself, never answer turbo's card about one on your own judgment, even when the user said to decide routine questions; ask, with your recommendation. When a phase's CONTEXT.md holds such a decision that turbo's discussion took by default (no `(owner's answer)` on its bullet), bring it to the user before the phase builds on it.
-- Before any question, a short block in plain words: what worked, what did not, what is to decide. The user must be able to answer without scrolling back.
+- Before any question, a short block in plain words: what worked, what did not, what is to decide. They must be able to answer without scrolling back.
 - Use `AskUserQuestion`: up to 4 questions per call, 2 to 4 options each, the recommended one first and marked `(Recommended)`, a one-line consequence per option.
-- The user is leaving (night, away): ask everything the remaining work can need in one batch now (`/turbo-autonomous away`): the question cards and the owner questions already known for the phases ahead (`owner questions ahead:` lines of `turbo-run away`, `turbo-run status` and `brief`: a prep stopped for the owner, «Owner checkpoints» of a CONTEXT.md without the owner's answer). While a question waits, go on with everything that does not depend on it. Safe questions left open for the time set in this project (`turbo-run config show`; it may be off) are answered by turbo itself with the recommended option; it tells the user, with a command that takes the answer back (work already done with it may have to be redone). turbo is told to leave alone money, accounts, signatures, a production deploy, data deletion, a physical action or a product decision. It goes by how the phase classed the question and by the words in it, so it can miss one: put every such question into this batch.
+- The user is leaving (night, away): ask everything the remaining work can need in one batch now (`/turbo-autonomous away`): the question cards and the owner questions already known for the phases ahead (`owner questions ahead:` lines of `turbo-run away`, `turbo-run status` and `brief`: a prep stopped for the owner, «Owner checkpoints» of a CONTEXT.md without the owner's answer). While a question waits, go on with everything that does not depend on it. Safe questions left open for the time set in this project (`turbo-run config show`; it may be off) turbo answers itself with the recommended option; it tells the user, with a command that takes the answer back (work done with it may have to be redone). turbo is told to leave alone money, accounts, signatures, a production deploy, data deletion, a physical action or a product decision. It goes by how the phase classed the question and by the words in it, so it can miss one: put every such question into this batch.
 
 ## 5. turbo's own failures
 
 - A crash, a stuck or wrong status, an empty or repeating question, a wrong write into the planning files: follow "turbo's own failures" in `/turbo-autonomous`. Check the facts, write it up with `turbo-run report`, and offer the user to send it to turbo's author (nothing is sent without their yes). Work around it so the run goes on (a note, a resume, an answer).
 - Keep a short list of what turbo did wrong in this project and show it at the next report.
-- If the user is turbo's own developer, there is no author to send to: record the defect where they keep turbo's notes and plan the fix instead of offering a report.
+- The user is turbo's own developer: record the defect where they keep turbo's notes and plan the fix; offer no report.
 
 ## 6. Reporting
 
 - After a phase closes, or when the user asks how things stand: say in plain words what was built and how it works for the user and their users. Each feature in one or two sentences; what is live and what is only in the code; open risks; what is left and who does it. Not only "the steps passed".
-- Assume the user may not read code, unless they say they do: no jargon, ids or file names they would have to look up. You hold the knowledge of how the project and turbo work (in the project's notes and your memory); never hand it back to them.
+- Assume the user may not read code, unless they say they do: no jargon, ids or file names they would have to look up. How the project and turbo work is yours to know (the project's notes, your memory); never hand it back to them.
 - After every push, check CI for the pushed commit (`gh run list --commit <sha>`, then `gh run watch <id> --exit-status`) and report it with the push. A local green is not CI.
 
 ## 7. Habits that are not settings
 
-How turbo is set up in this project (who decides, phases at once, push and CI) is chosen with `/turbo-config`; `turbo-run config show` prints it. The habits below are this session's own:
+How turbo is set up in this project (who decides, phases at once, push and CI) is chosen with `/turbo-config`; `turbo-run config show` prints it. These habits are your own:
 
 - **Tests.** On this machine run only the tests your change touches, and never again a test that is green for the same code. The full run belongs to the end of a phase and to CI.
 - **CI.** One run per ready branch or finished phase: gather the fixes, then push once, never once per fix commit. A green run of the same commit is not repeated.
-- **While the user is away.** Look about once an hour: `turbo-run status`, the open questions, and what is new in the repository (issues, security alerts, a red run). Use this session's own scheduler when it has one; without one, say that nobody looks until the user writes. Deal with what is yours and gather the rest for the user's return; no message when nothing happened.
+- **While the user is away.** Look about once an hour: `turbo-run status`, the open questions, and what is new in the repository (issues, security alerts, a red run). Use this session's scheduler; without one, say that nobody looks until the user writes. Deal with what is yours and gather the rest for the user's return; no message when nothing happened.
 - **The handover.** Before your context runs out (§8), write down while you can still check it: what runs, what is owed and by whom, what the user decided in their own words, and the first step of the next session.
 
 None of this changes §1: while the supervisor runs, commit nothing in this checkout.

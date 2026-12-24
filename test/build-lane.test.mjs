@@ -192,11 +192,100 @@ test('runnerAlive and the supervisor\'s alive', () => {
     assert.equal(deps.running('5'), process.pid);
     assert.deepEqual(runningBuilds(p.root), [{ phase: '5', pid: process.pid }]);
     fs.writeFileSync(runnerFile(p.root, '5'), JSON.stringify({ ...runnerOf(p.root, '5'), beat: ago(6 * 60000) }));
-    assert.equal(deps.alive({ phase: '5', pid: process.pid, launchedAt: ago(0) }), false, 'its own record went silent');
+    fs.writeFileSync(runnerFile(p.root, '5'), JSON.stringify({ ...runnerOf(p.root, '5'), pid: DEAD }));
+    assert.equal(deps.alive({ phase: '5', pid: DEAD, launchedAt: ago(0) }), false, 'its own record went silent, its process is gone');
     assert.equal(deps.running('5'), null);
   } finally {
     held.release();
   }
+});
+
+// A reader of the live runs, 2026-12-24: a machine that slept wakes to a beat too old under a build that lives, and the
+// supervisor looks before the build's next beat; a synchronous npm install longer than five minutes did the same with no
+// sleep at all. The living build counted as dead, was not ended either, and a second one started in the same checkout.
+const look = (deps, clock, lane, ms) => {
+  // the supervisor looks every 20 s
+  let last;
+  for (let t = 0; t <= ms; t += 20000) {
+    last = deps.alive(lane);
+    clock.t += 20000;
+  }
+  return last;
+};
+function sleeper({ alive = () => true, rows = [] } = {}) {
+  const p = buildProject();
+  const clock = { t: Date.now() };
+  const killed = [];
+  const deps = buildLaneDeps(p.root, loadConfig(p.root), { now: () => clock.t, alive, table: () => ({ rows }), end: (pid) => killed.push(pid) });
+  const beat = (agoMs, pid = 4242) => fs.writeFileSync(runnerFile(p.root, '5'), JSON.stringify({ pid, token: 'x', startedAt: ago(60 * 60000), beat: new Date(clock.t - agoMs).toISOString() }));
+  fs.mkdirSync(path.dirname(runnerFile(p.root, '5')), { recursive: true });
+  return { p, clock, killed, deps, beat, lane: { phase: '5', pid: 4242, launchedAt: ago(60 * 60000) } };
+}
+
+test('a living build under an old beat counts as alive until it had the time for its next one; a second sleep in between does not use that time up; a dead one never', () => {
+  const s = sleeper();
+  s.beat(20 * 60000);
+  assert.deepEqual([s.deps.alive(s.lane), s.deps.running('5')], [true, 4242], 'adopted, never started beside');
+  assert.equal(look(s.deps, s.clock, s.lane, 60000), true, 'its next beat may still be due');
+  s.clock.t += 3 * 3600000; // the lid closed again
+  assert.equal(s.deps.alive(s.lane), true);
+  s.beat(0);
+  s.clock.t += 60000;
+  assert.equal(s.deps.alive(s.lane), true, 'it beat');
+  s.beat(8 * 3600000);
+  assert.equal(look(s.deps, s.clock, s.lane, 60000), true, 'a later old beat has its own time');
+  assert.deepEqual([look(s.deps, s.clock, s.lane, 60000), s.deps.running('5')], [false, null], 'silent for good: hung, or another process with its pid');
+  const dead = sleeper({ alive: () => false });
+  dead.beat(20 * 60000);
+  assert.deepEqual([dead.deps.alive(dead.lane), dead.deps.running('5')], [false, null]);
+});
+
+test('a build that stays silent is ended before the next one starts, when its command line says that it is this build; a stranger with its pid is left alone', () => {
+  const cmd = 'C:\\nodejs\\node.exe C:\\turbo\\bin\\turbo-run.mjs build 5 --project C:\\app.turbo\\lane-1 --resume';
+  const hung = sleeper({ rows: [{ pid: 4242, cmd }] });
+  hung.beat(20 * 60000);
+  look(hung.deps, hung.clock, hung.lane, 120000);
+  hung.deps.stop(hung.lane);
+  assert.deepEqual(hung.killed, [4242]);
+  for (const row of [{ pid: 4242, cmd: 'C:\\Program Files\\editor.exe notes.txt' }, { pid: 4242, cmd: cmd.replace('build 5 ', 'build 51 ') }, { pid: 77, cmd }]) {
+    const other = sleeper({ rows: [row] });
+    other.beat(20 * 60000);
+    other.deps.stop(other.lane);
+    assert.deepEqual(other.killed, [], row.cmd);
+  }
+});
+
+test('claimRunner: a new build gives a living one under an old beat the time for its next beat, and leaves when it comes; a build that lost its record is told', async () => {
+  const p = buildProject();
+  const file = runnerFile(p.root, '5');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const rec = { pid: 4242, token: 'x', startedAt: ago(60 * 60000), beat: ago(20 * 60000) };
+  fs.writeFileSync(file, JSON.stringify(rec));
+  let looks = 0;
+  const alive = () => {
+    // its timer fires at last, while the new one waits
+    if (++looks === 3) fs.writeFileSync(file, JSON.stringify({ ...rec, beat: ago(0) }));
+    return true;
+  };
+  assert.equal(claimRunner(p.root, '5', { alive, beatMs: 200 }).busy?.pid, 4242);
+
+  fs.writeFileSync(file, JSON.stringify(rec));
+  let lost = 0;
+  const first = claimRunner(p.root, '5', { alive: () => false, beatMs: 30, onLost: () => { lost += 1; } });
+  assert.ok(first.record, 'a dead one is replaced at once');
+  await sleep(120);
+  assert.equal(lost, 0);
+  // unreadable for a moment is no loss
+  const mine = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, '');
+  await sleep(120);
+  assert.equal(lost, 0);
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(mine), token: 'another build' }));
+  for (let i = 0; i < 50 && !lost; i++) await sleep(20);
+  await sleep(100);
+  assert.equal(lost, 1, 'once');
+  first.release();
+  assert.equal(runnerOf(p.root, '5').token, 'another build');
 });
 
 test('launchBuild starts a detached turbo-run build; stopBuild ends its tree', async (t) => {

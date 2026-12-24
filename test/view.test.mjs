@@ -757,6 +757,12 @@ test('#8: a lane that waits for the account\'s usage limit to reset says so with
   const blind = view({ ...prep, limit: { ...prep.limit, resets: 'some day', blind: 1, unread: true } });
   assert.equal(blind.lanes[2].limitBlind, true);
   for (const text of [formatView(blind), pane.paneLines(pane.render(blind)).join('\n')]) assert.ok(text.includes(`turbo could not read when: it tries again about ${hhmm(ahead)}, then every hour`), text);
+  // and a stop of the account that is no usage limit says what it waits for (lane.limit.kind)
+  for (const [kind, en, ru] of [['auth', 'waits for your login: Claude Code is signed out, run /login', 'ждёт входа: Claude Code вышел из аккаунта, выполните /login'], ['payment', 'waits for your account: its payment or credit has to be settled', 'ждёт аккаунт: нужно уладить вопрос с оплатой или пополнить счёт']]) {
+    const v2 = view({ ...prep, limit: { ...prep.limit, resets: null, blind: 1, unread: true, kind } });
+    for (const text of [formatView(v2), pane.paneLines(pane.render(v2)).join('\n')]) assert.ok(text.includes(`  ${en} (it tries again about ${hhmm(ahead)}, then every hour; done already: turbo-run limit-reset)`), text);
+    assert.ok(formatView({ ...v2, ui: { lang: 'ru' } }).includes(`  ${ru} (пробует снова около ${hhmm(ahead)}, дальше каждый час; если уже сделано: turbo-run limit-reset)`));
+  }
   assert.equal(view({ ...prep, limit: { ...prep.limit, until: new Date(NOW.getTime() - 1000).toISOString() } }).lanes[2].limitAt, null, 'the reset is past');
   assert.equal(view({ ...prep, limit: { ...prep.limit, until: null } }).lanes[2].limitAt, null, 'resumed');
   assert.equal(view({ ...prep, sessionId: 'ffff0000' }).lanes[2].limitAt, null, 'a wait of a session the lane no longer runs');

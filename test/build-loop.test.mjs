@@ -751,6 +751,8 @@ test('a usage limit that does not reset in the waits allowed, and an expired log
   const auth = await cardOf({ limit: 99, limitText: 'Failed to authenticate: this login reached its time limit' });
   assert.match(auth.q.context, /`\/login`/);
   assert.match(auth.r.ctx.state.slices['05-01'].reason, /login of the account expired/);
+  // v0.13.2: no fresh try either: it was built again at once into the same stop
+  assert.deepEqual([auth, usage].map((x) => x.r.a.acts().filter((y) => y.role === 'builder' && !y.resume).length), [1, 1]);
   assert.ok(!auth.r.lines.some((l) => /usage limit stopped/.test(l)), 'an expired login waits for no reset');
 });
 

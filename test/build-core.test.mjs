@@ -129,6 +129,8 @@ test('#35: limit-reset ends a session\'s usage-limit wait within a few seconds: 
 test('a session whose usage limit names a reset turbo cannot read is tried again for days, and the wait says so', async (t) => {
   const { root, ctx, lines } = await opened(t);
   const seen = [];
+  const told = [];
+  ctx.deps.notify = async (config, key, vars) => told.push([key, vars]);
   const f = limitSessions(ctx, { results: [...Array(12).fill(STOPPED), { ...STOPPED, accountStop: { kind: 'usage', limit: 'weekly', resets: '9pm (UTC)' } }, FINISHED], onNap: () => seen.push(JSON.stringify(ctx.state.limitUnread ?? null)) });
   const r = await stepSession(ctx, review(root));
   assert.equal(r.accountStop, null);
@@ -136,6 +138,7 @@ test('a session whose usage limit names a reset turbo cannot read is tried again
   assert.deepEqual(gaps.slice(0, 12), [15, 15, 15, 15, 60, 60, 60, 60, 60, 60, 60, 60]);
   assert.equal(new Date(f.resumes[12].at).toISOString(), '2026-12-05T21:01:00.000Z', 'a reset it can read is waited for as before');
   assert.deepEqual([seen[0], seen.at(-1)], ['{"step review":true}', '{}']);
+  assert.deepEqual(told, [['accountWaits', { phase: '5', kind: 'limit' }]], 'the owner is told once it lasts longer than an hour');
   assert.equal(lines.filter((l) => l.endsWith('step review: turbo cannot read when that limit resets («soon»): it tries the session again at that time, then every hour, for about 8 days (renewed sooner: turbo-run limit-reset)')).length, 1, lines.join('\n'));
 });
 

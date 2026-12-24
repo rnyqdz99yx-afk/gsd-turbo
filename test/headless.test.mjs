@@ -311,6 +311,24 @@ test('limitWait: a reset that cannot be read is no reason for eight short waits 
   assert.ok(all > 8 * 24 * 60 && all < 10 * 24 * 60, `${all / 1440} days: a weekly limit is over by then`);
 });
 
+// v0.13.2: the other stops of an account were taken for the session's own failure: a slice was built again at once into the
+// same stop, and its card named neither the account nor the payment. entry: Claude Code's own entry of the stop.
+test('accountStop: extra usage spent, a limit of several words, a payment due, and what Claude Code\'s own entry calls the stop', () => {
+  const usage = (limit, resets = null) => ({ kind: 'usage', limit, resets });
+  assert.deepEqual(accountStop(["You're out of extra usage · resets 3am (UTC)"]), usage('extra usage', '3am (UTC)'));
+  assert.deepEqual(accountStop(["You're out of usage credits. Add more in the settings."]), usage('usage credits'));
+  assert.deepEqual(accountStop(["You've hit your org's monthly usage limit"]), usage("org's monthly usage"));
+  assert.deepEqual(accountStop(["You've hit your monthly spend limit · raise it in the settings"]), usage('monthly spend'));
+  assert.deepEqual(accountStop(["You've hit your Opus weekly limit · resets Dec 3, 9am (UTC)"]), usage('Opus weekly', 'Dec 3, 9am (UTC)'));
+  const payment = { kind: 'payment', limit: null, resets: null };
+  for (const t of ["Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew in the settings", 'Credit balance is too low']) assert.deepEqual(accountStop([t]), payment, t);
+  const named = (error, more = {}) => accountStop(['API Error: 403 words nobody has seen yet'], { error, ...more });
+  assert.deepEqual([named('oauth_org_not_allowed'), named('billing_error'), named('authentication_failed')], [payment, payment, { kind: 'auth', limit: null, resets: null }]);
+  assert.deepEqual(named('rate_limit', { quotaLimits: { status: 'rejected', resetsAt: 1 } }), usage(null));
+  for (const e of [null, { error: 'server_error' }, { error: 'rate_limit' }]) assert.equal(accountStop(['API Error: 500'], e), null, JSON.stringify(e));
+  for (const t of ["You've hit your limit of three retries.", 'The test ran out of usage examples.', 'hit your head, then the code reached its limit']) assert.equal(accountStop([t]), null, t);
+});
+
 // #47: what a session the watch stopped was waiting for
 test('waitingOf: its background commands still running, else its tool call in flight, else nothing', () => {
   const ts = '2026-12-01T10:00:00.000Z';

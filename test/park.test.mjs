@@ -141,8 +141,8 @@ test('turbo-run park / answer with the park option / park --undo, and refused in
 test('turbo-run note: the phase reads it in its inbox and every build role gets it; secrets and lanes are refused', async () => {
   const root = stopped();
   const n = await run(root, 'note', ['32', 'The main branch already holds the login fix (commit range 5a0c..ae54); do not fix it again.']);
-  // #47: a builder that was already working never saw the note; the reply says so
-  assert.deepEqual([n.code, n.lines[0]], [0, 'noted for phase 32: it reads the note before its next step and gives it to every step after it; a step that is running now goes on without it']);
+  // (#59: the reply names who will read it, test/note-gaps.test.mjs)
+  assert.deepEqual([n.code, n.lines[0]], [0, 'noted for phase 32: it has not started yet: every step of it reads the note']);
   appendInbox(root, '32', { kind: 'note', by: 'turbo', text: parkedNote(['31'], 'en') }, { now: NOW });
   const notes = phaseNotes(root, '32');
   assert.deepEqual(notes.map((x) => x.by), ['owner', 'turbo']);

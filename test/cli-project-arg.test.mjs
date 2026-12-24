@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 import { readProgress } from '../lib/phase-progress.mjs';
@@ -10,6 +10,7 @@ import { PHASE_COMMANDS, VALUE_FLAGS as PHASE_VALUE_FLAGS } from '../lib/cli-pha
 import { FLAGS, projectNamed, valueFlags } from '../lib/cli-flags.mjs';
 import { readAnswers } from '../lib/questions.mjs';
 import { DECISION_PLAN, writePhase } from './helpers/plans.mjs';
+import { fakeGsdCore } from './helpers/fake-gsd.mjs';
 
 const CLI = path.resolve('bin/turbo-run.mjs');
 const run = (args, cwd) => execFileSync(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, CLAUDE_CONFIG_DIR: tmpDir('home') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -52,6 +53,46 @@ test('a lane-status reason that reads --project is the reason, not the project',
   run(['lane-status', '3', 'needs-owner', '--reason', '--project', '--project', named], here);
   assert.deepEqual([readLaneStatus(named, '3')?.status, readLaneStatus(named, '3')?.reason], ['needs-owner', '--project']);
   assert.equal(readLaneStatus(here, '3'), null);
+});
+
+// Hunt of 2026-12-24: --project took any folder for the project: `stop --project <a subfolder>` said «stopped» while the
+// supervisor ran on, and `status` made a second .planning/ there, which every later command in that folder then took for
+// the project
+const files = (dir) => fs.readdirSync(dir, { recursive: true }).map((f) => String(f).split(path.sep).join('/')).sort();
+const any = (args, cwd, extra = {}) => spawnSync(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', TURBO_UPDATE_CHECK: 'off', CLAUDE_CONFIG_DIR: tmpDir('home'), ...extra }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+
+test('--project names the project a folder lies in; a folder in none, or one that is not there, is refused and gets nothing written', () => {
+  const { named } = projects();
+  const sub = path.join(named, 'backend', 'src');
+  fs.mkdirSync(sub, { recursive: true });
+  const elsewhere = tmpDir('elsewhere');
+  assert.equal(JSON.parse(any(['view', '--project', sub, '--json'], elsewhere).stdout).ui.lang, 'ru');
+  let r = any(['stop', '--project', sub], elsewhere);
+  assert.ok(fs.existsSync(path.join(named, '.planning', 'turbo', 'run', 'owner-stop.json')), `the stop is the project's: ${r.stdout}${r.stderr}`);
+  assert.deepEqual(files(path.join(named, 'backend')), ['src']);
+  const none = tmpDir('none');
+  for (const at of [none, path.join(none, 'typo')]) {
+    for (const cmd of [['stop'], ['status'], ['park', '3'], ['init'], ['questions', '--open']]) {
+      r = any([...cmd, '--project', at], elsewhere);
+      assert.equal(r.status, 1, `${cmd.join(' ')}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.stderr, `no .planning directory found at ${at} or above it; nothing was done\n`, cmd.join(' '));
+      assert.equal(r.stdout, '', cmd.join(' '));
+    }
+  }
+  assert.deepEqual([files(none), files(elsewhere)], [[], []]);
+});
+
+test('status, brief and view leave no file in a GSD project that never used turbo', () => {
+  const root = tmpDir('plain-gsd');
+  fs.mkdirSync(path.join(root, '.planning'));
+  fs.writeFileSync(path.join(root, '.planning', 'ROADMAP.md'), '# Roadmap\n');
+  fakeGsdCore(root);
+  const before = files(root);
+  for (const cmd of ['status', 'brief', 'view']) {
+    const r = any([cmd], root);
+    assert.equal(r.status, 0, `${cmd}: ${r.stderr}`);
+    assert.deepEqual(files(root), before, cmd);
+  }
 });
 
 test('--project after the positional arguments still names the project; arguments after -- are never flags', () => {

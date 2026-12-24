@@ -10,7 +10,7 @@ import { DEFAULTS, loadConfig, fullEntries, laneGates, lanesSettings, maxPrep, m
 import { LEAN_USAGE, effortApply, effortOffHint, leanApply, leanBoundary, runLeanCommand } from '../lib/lean.mjs';
 import { acquireGate, gateDeclaredBy, releaseGate } from '../lib/gate-locks.mjs';
 import { InitAborted, initProject } from '../lib/project-init.mjs';
-import { ADOPT_USAGE, closedLineFor, runAdoptCommand } from '../lib/cli-adopt.mjs';
+import { ADOPT_USAGE, closedLineFor, runAdoptCommand, turboHere } from '../lib/cli-adopt.mjs';
 import { readJson, writeJsonAtomic, ensureDir } from '../lib/fsx.mjs';
 import { createGit, refusalLine, standingRefusals } from '../lib/push.mjs';
 import { createGh } from '../lib/ci.mjs';
@@ -139,11 +139,21 @@ const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // v0.10.2: a refusal over a damaged git index says how to repair it (autostart after a power cut)
 function die(text, code = 1) { process.stderr.write(text + indexRepairHint(text) + '\n'); process.exit(code); }
 function flag(args, name, fallback = '') { const i = args.indexOf(name); return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback; }
-// --project names the project; without it, the one around the working directory (lib/cli-flags.mjs projectNamed: the
-// value of another flag never reads as --project)
+// The project a command acts on: the one the folder of --project lies in, else the one around the working directory
+// (lib/cli-flags.mjs projectNamed: the value of another flag never reads as --project). Hunt of 2026-12-24: --project
+// took any folder as the project itself, so `stop --project <a subfolder>` said «stopped» while the supervisor ran on, and
+// `status` made a second .planning/ in that folder. A folder in no project is refused here; doctor, journal and context
+// say it in their own way. As given: the folder of test-changed (a worktree of the build's tests may hold no .planning, in
+// a project that keeps it out of git, and lies in another checkout) and of the session start (a project's slots folder).
+const NO_PROJECT_NEEDED = new Set(['doctor', 'journal', 'context']);
 function projectArg(cmd, args) {
-  const p = projectNamed(cmd, args);
-  return p ? path.resolve(p) : findProjectRoot(process.cwd());
+  const named = projectNamed(cmd, args);
+  if (!named) return findProjectRoot(process.cwd());
+  const at = path.resolve(named);
+  if (cmd === 'test-changed' || (cmd === 'brief' && args.includes('--session-start'))) return at;
+  const root = fs.existsSync(at) ? findProjectRoot(at) : null;
+  if (!root && Object.hasOwn(FLAGS, cmd) && !NO_PROJECT_NEEDED.has(cmd)) die(`no .planning directory found at ${at} or above it; nothing was done`);
+  return root;
 }
 // --help or -h asked for: an argument of its own before any --, never the value of a flag that takes one in this command
 // (update --check, cost --log and attend --done take none, though another command's --check, --log and --done do).
@@ -1671,7 +1681,7 @@ async function main() {
         try {
           if (!core) throw new Error('gsd-core not found (run turbo-run doctor)');
           ({ milestone, phases } = loadPhases(root, core));
-          writePhasesCache(runDir(root), key, { milestone, phases });
+          if (turboHere(root)) writePhasesCache(runDir(root), key, { milestone, phases });
         } catch (e) {
           phasesError = String(e?.message ?? e).split(/\r?\n/)[0];
         }

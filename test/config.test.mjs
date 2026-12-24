@@ -154,6 +154,14 @@ test('fullEntries: a string is the root command; a list holds root strings and {
   assert.deepEqual(fullEntries([{ dir: 'server', command: 'npm test' }], root), [{ dir: 'server', command: 'npm test' }], 'no root entry is allowed');
 });
 
+// H6-13: { "dir": "Server" } for the folder server: accepted, and no changed file ever belonged to it
+test('fullEntries: a directory in another letter case is the one on the disk', (t) => {
+  const root = tmpDir('case');
+  fs.mkdirSync(path.join(root, 'server', 'Api'), { recursive: true });
+  if (!fs.existsSync(path.join(root, 'SERVER'))) { t.skip('a case-sensitive file system'); return; }
+  assert.deepEqual(fullEntries([{ dir: 'Server/api', command: 'npm test' }], root), [{ dir: 'server/Api', command: 'npm test' }]);
+});
+
 test('fullEntries: an invalid list is a config error naming the file and the entry, never a fallback', () => {
   const root = entriesRoot();
   const file = path.join(turboDir(root), 'config.json');

@@ -11,7 +11,7 @@ import { answerQuestion } from '../lib/answers.mjs';
 import {
   CLASSES, answersRel, buildQuestion, classifyQuestions, deliveryState, dynamicQuestion, liveAnswer, lockFile, markDelivered,
   questionId, questionsFile, readAnswers, readQuestions, refreshQuestions, stopQuestion, withPhaseLock, writeAnswers, writeQuestions,
-  askOwner, dropLaneQuestions, jargonIn, laneQuestion, doneAnswer, sittingQuestion,
+  askOwner, dropLaneQuestions, jargonIn, laneQuestion, doneAnswer, sittingQuestion, RowsTooLong,
 } from '../lib/questions.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 
@@ -470,14 +470,40 @@ test('a sign-off card shows each row whole with its class in the card language, 
     'UAT row 4: class A from the row text (turbo did not check it); Accept writes result: pass, source: owner on it (turbo-run uat sign), Defer records it as an open follow-up',
   ]);
   assert.match(card('en', ['C', null, null]).context, /^To sign: 2\. \[a live check on a running system\] Probe/);
-  // a row too long for the card is cut at a word, with an ellipsis; a row nothing classes is one turbo did not check
+  // a long row stands whole too: a cut one would be signed unread; a row nothing classes is one turbo did not check
   const long = laneQuestion({ phase: '5', id: 'ask-1', question: 'Phase 5: please check these items yourself and accept them.', sign: [2], signText: [`${'word '.repeat(150)}end`], lang: 'en' });
-  assert.match(long.context, /^To sign: 2\. \[turbo did not check it\] word word .*word…$/);
+  assert.equal(long.context, `To sign: 2. [turbo did not check it] ${'word '.repeat(150)}end`);
   assert.match(long.details[0], /^UAT row 2: no class \(turbo did not check it\); /);
 });
 
 // #31: a fix-or-accept row back for its re-test after a gap round is a check of the fix (class A, uat-classify rowClass,
 // as the plan and the recorder have it), never an owner item, whatever class was recorded on it
+// review of 2026-12-24: eight checks left to the owner, a card that ended inside the fifth, and an Accept for all eight
+test('a sign-off card signs only the rows it shows whole; it says how many more there are and where to read them', () => {
+  const file = '.planning/turbo/run/p5-owner.md';
+  const text = (n, len = 380) => `Check ${n}: ${'look at the page and compare it with the note '.repeat(60)}`.slice(0, len - 5).trim() + ` end${n}`;
+  const card = (sign, lang = 'en', more = {}) => laneQuestion({ phase: '5', id: 'ask-1', question: lang === 'ru' ? 'Фаза 5: проверьте эти пункты сами и примите их.' : 'Phase 5: please check these items yourself and accept them.', sign, signText: sign.map((n) => text(n)), lang, signDefer: true, signFix: true, ...more });
+  for (const lang of ['en', 'ru']) {
+    const q = card([1, 2, 3, 4, 5, 6, 7, 8], lang);
+    assert.ok(q.sign.length >= 3 && q.sign.length < 8, `${lang}: ${q.sign}`);
+    assert.deepEqual(q.signText, q.sign.map((n) => text(n)));
+    for (const n of q.sign) assert.ok(q.context.includes(text(n)), `${lang}: row ${n}`);
+    for (const n of q.signLeft) assert.ok(!q.context.includes(`Check ${n}:`), `${lang}: row ${n}`);
+    assert.deepEqual([...q.sign, ...q.signLeft], [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.ok(q.context.length <= 2000, String(q.context.length));
+    assert.ok(q.context.endsWith(lang === 'ru' ? `ещё ${q.signLeft.length}. «Принимаю» их не подписывает, они придут следующей карточкой. Все пункты целиком: ${file}.` : `${q.signLeft.length} more. Accept does not sign them; they come on a card of their own next. All of them in full: ${file}.`), q.context.slice(-250));
+    assert.ok(q.details.some((l) => l.endsWith(`: ${q.signLeft.join(', ')}`)));
+  }
+  assert.ok(!card([1, 2]).context.includes(file), 'all of them shown: nothing to add');
+  // a row longer than any card is left to the next one, and never holds the others back; alone it is asked by no card
+  const mixed = card([1, 2, 3], 'en', { signText: [text(1, 2100), text(2), text(3)] });
+  assert.deepEqual([mixed.sign, mixed.signLeft], [[2, 3], [1]]);
+  assert.throws(() => card([1], 'en', { signText: [text(1, 2100)] }), RowsTooLong);
+  // the session's own context gives way before a row does
+  const said = card([1], 'en', { context: 'The checks ran. '.repeat(30).trim(), signText: [text(1, 1700)] });
+  assert.ok(said.context.includes(text(1, 1700)) && !said.context.includes('The checks ran'));
+});
+
 test('a sign-off card names a fix-or-accept row back for its re-test as a check turbo did not run, not an owner item (#31)', () => {
   const text = 'Owner decision on the open review warnings: fix them or accept them explicitly. no open review warning is left';
   const card = (signRetest) => laneQuestion({ phase: '5', id: 'ask-1', question: 'Phase 5: please check these items yourself and accept them.', sign: [1], signText: [text], signClass: ['D'], signRetest, lang: 'en' });

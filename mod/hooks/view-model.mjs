@@ -18,8 +18,9 @@ const BUTTON_MAX = 30;
 // v0.8.1: a question card's context and each option's description are wrapped and shown up to the card's own limit
 // (lib/questions.mjs DESCRIPTION_MAX): a cut at 200 hid where the sentence goes
 const CARD_TEXT_MAX = 400;
-// #17: a sign-off card's context lists every row its Accept signs, each whole (lib/questions.mjs SIGN_CONTEXT_MAX)
-const SIGN_TEXT_MAX = 2000;
+// #17: a sign-off card's context lists every row its Accept signs, each whole (lib/questions.mjs SIGN_CONTEXT_MAX: 2000
+// characters, which are up to two terminal cells each, and cut counts cells): never cut here
+const SIGN_TEXT_MAX = 4000;
 const ACTIVE = new Set(['running', 'quiet']);
 const STOPPED = new Set(['needs-owner', 'failed']);
 // S2's CI states; none and superseded show no mark, cancelled (nothing was tested) shows as unknown

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { DEFAULTS } from '../lib/config.mjs';
 import { VERIFY_PLAN, writePhase } from './helpers/plans.mjs';
-import { PhaseLocked, readAnswers, refreshQuestions, writeQuestions } from '../lib/questions.mjs';
+import { PhaseLocked, laneQuestion, readAnswers, refreshQuestions, writeQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { ownerTick } from '../lib/owner-tick.mjs';
 import {
@@ -166,6 +166,19 @@ test('a decision with 5 options: 4 buttons and Other, the fifth named in the tex
   // the context is cut to the room left, so the options and the line about the fifth always come through
   assert.match(m.body.text, /^Phase 3 · plan 03-01, task 2\nPick the store\nz+…\n\n1\. A\n2\. B\n3\. C\n4\. D\n\(1 more without a button: answer with “Your own answer…” and name it\)$/);
   assert.equal([...m.body.text].length, 4000);
+});
+
+test('a full sign-off card goes out whole: every row its Accept signs and the line about the others', async () => {
+  const { root, ctx, bot } = project();
+  ctx.config.lang = 'ru';
+  const rows = [1, 2, 3, 4, 5, 6];
+  const q = laneQuestion({ phase: '3', id: 'ask-1', question: 'Пожалуйста, проверьте эти пункты сами. '.repeat(8), sign: rows, signText: rows.map((n) => `Пункт ${n}: ${'сверьте сумму на странице 👍 с записью '.repeat(9)}`), signDefer: true, signFix: true, lang: 'ru' });
+  assert.ok(q.sign.length > 2 && q.signLeft.length, `${q.sign} / ${q.signLeft}`);
+  writeQuestions(root, '3', [q]);
+  await telegramTick(ctx, NOW);
+  const [m] = bot.sent();
+  assert.ok(m.body.text.includes(q.context), m.body.text.slice(-400));
+  assert.equal(m.body.reply_markup.inline_keyboard.length, 4);
 });
 
 test('a button reads its number and its option, cut with … to a readable length; an empty label gets its number alone, which Telegram would refuse empty', async () => {

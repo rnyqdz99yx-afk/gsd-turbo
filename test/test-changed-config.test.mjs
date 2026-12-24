@@ -24,11 +24,11 @@ function plan(changed, { config = PROJECTS, listTests = () => new Set(LIST), scr
 }
 const commands = (p) => p.groups.map((g) => g.args[1]);
 
-test('#58: with projects in the vitest config the tests come from the runner\'s own list, and run by their whole paths', () => {
+test('#58: with projects in the vitest config the tests come from the runner\'s own list, and nothing else runs', () => {
   const p = plan(['src/a.ts']);
   assert.deepEqual([p.mode, p.reason], ['targeted', '3 related test file(s)']);
   // unit/a.check.ts by the config's include; web/skipme.test.ts, which it leaves out, is no test
-  assert.deepEqual(commands(p), ["npx --no-install vitest run --passWithNoTests=false 'C:/work/app/unit/a.check.ts' 'C:/work/app/unit/a.test.ts' 'C:/work/app/web/a.test.ts'"]);
+  assert.deepEqual(commands(p), ["npx --no-install vitest run --passWithNoTests=false 'unit/a.check.ts' 'unit/a.test.ts' 'web/a.test.ts'"]);
   assert.deepEqual([plan(['web/skipme.test.ts']).mode, plan(['web/skipme.test.ts']).groups], ['targeted', []], 'a test the config leaves out runs in no full run either');
   assert.equal(plan(['src/lone.ts']).reason, 'no related test for src/lone.ts');
   // jest, through testMatch in package.json's own config, with relative paths
@@ -62,13 +62,13 @@ test('#58: the full run stays where the runner cannot say, where files share the
 // H1-12: with `exclude` in the config no red test ever ran again alone: measured in one project, 10 times «could not run again alone»
 const alone = (only, { config = PROJECTS, script = 'vitest run', files = {} } = {}) => {
   const all = { ...FILES, 'vitest.config.ts': config, ...files };
-  return planOnly({ entries: [entry], only, allFiles: Object.keys(all), packages: [{ dir: '', testScript: script, hooks: [] }], readFile: (f) => all[f] ?? '', head: 'H', at: 'C:/work/app' });
+  return planOnly({ entries: [entry], only, allFiles: Object.keys(all), packages: [{ dir: '', testScript: script, hooks: [] }], readFile: (f) => all[f] ?? '', head: 'H' });
 };
 test('H1-12 --only: a red file runs alone whatever the config says of the tests; shared state and a type check refuse it as before', () => {
-  assert.deepEqual(alone(['web/a.test.ts']).plans.map((p) => commands(p.plan)), [["npx --no-install vitest run --passWithNoTests=false 'C:/work/app/web/a.test.ts'"]]);
-  assert.deepEqual(alone(['unit/a.check.ts']).plans.map((p) => commands(p.plan)), [["npx --no-install vitest run --passWithNoTests=false 'C:/work/app/unit/a.check.ts'"]], 'a test by the config, not by its name');
+  assert.deepEqual(alone(['web/a.test.ts']).plans.map((p) => commands(p.plan)), [["npx --no-install vitest run --passWithNoTests=false 'web/a.test.ts'"]]);
+  assert.deepEqual(alone(['unit/a.check.ts']).plans.map((p) => commands(p.plan)), [["npx --no-install vitest run --passWithNoTests=false 'unit/a.check.ts'"]], 'a test by the config, not by its name');
   // a coverage threshold is no matter of one file: its run collects none
-  assert.deepEqual(alone(['web/a.test.ts'], { config: "export default { test: { exclude: ['e2e/**'], coverage: { enabled: true, thresholds: { lines: 80 } } } }" }).plans.map((p) => commands(p.plan)), [["npx --no-install vitest run --passWithNoTests=false --coverage.enabled=false 'C:/work/app/web/a.test.ts'"]]);
+  assert.deepEqual(alone(['web/a.test.ts'], { config: "export default { test: { exclude: ['e2e/**'], coverage: { enabled: true, thresholds: { lines: 80 } } } }" }).plans.map((p) => commands(p.plan)), [["npx --no-install vitest run --passWithNoTests=false --coverage.enabled=false 'web/a.test.ts'"]]);
   assert.equal(alone(['web/a.test.ts'], { config: 'export default { test: { isolate: false } }' }).refused, '(root): vitest config sets isolate');
   assert.equal(alone(['web/a.test.ts'], { config: 'export default { test: { typecheck: { enabled: true } } }' }).refused, '(root): vitest config sets typecheck');
   // under node --test a file that is no test passes with no test run: still refused
@@ -81,7 +81,7 @@ test('--only: a file named by its path in a project of vitest\'s stands for ever
   const files = { 'packages/web/src/a.test.ts': '', 'packages/api/src/a.test.ts': '', 'packages/api/src/other.test.ts': '' };
   const config = "export default { test: { projects: ['packages/*'] } }";
   const command = (only) => commands(alone(only, { config, files }).plans[0].plan)[0].replace(/^.*?(?= ')/, '').trim();
-  assert.equal(command(['src/a.test.ts']), "'C:/work/app/packages/api/src/a.test.ts' 'C:/work/app/packages/web/src/a.test.ts'");
+  assert.equal(command(['src/a.test.ts']), "'packages/api/src/a.test.ts' 'packages/web/src/a.test.ts'");
   assert.equal(alone(['src/a.test.ts'], { config: '', files }).refused, '(root): no related test for src/a.test.ts', 'only where the config moves the folder');
 });
 
@@ -133,7 +133,7 @@ test('#58 end to end: test-changed asks the runner once, runs the chosen files, 
   npx.list(LIST.map((f) => path.join(repo, f)));
   assert.equal(await run(), 0);
   assert.equal(logs.at(-1), 'targeted: 1 related test file(s)');
-  assert.deepEqual(npx.args(), ['--no-install', 'vitest', 'run', '--passWithNoTests=false', `${repo.split(path.sep).join('/')}/unit/b.test.ts`]);
+  assert.deepEqual(npx.args(), ['--no-install', 'vitest', 'run', '--passWithNoTests=false', 'unit/b.test.ts']);
   npx.list([], 1);
   await run();
   assert.equal(logs.at(-1), 'full: vitest config sets projects, and `vitest list --filesOnly --json` could not say which files are its tests (exit code 1)');

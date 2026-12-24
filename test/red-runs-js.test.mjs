@@ -32,6 +32,20 @@ test('vitest: a file that does not load is named by itself; a project with a fol
   assert.deepEqual(ids(runs.VITEST5_FOLDERS), ['packages/web/src/load.test.ts > (the file did not load) |web part|', 'src/a.test.ts > opens |api part|', 'src/a.test.ts > opens |web part|']);
 });
 
+test('vitest: a line number behind the file is no part of it (includeTaskLocation; vitest 5 and 4 print it so)', () => {
+  for (const at of [':2', ':2:1', '']) assert.deepEqual(ids(` FAIL  |web| test/a.test.ts${at} > in the app`), ['test/a.test.ts > in the app |web|']);
+  assert.deepEqual(ids(' FAIL  test/a.test.ts > at 10:30 > opens'), ['test/a.test.ts > at 10:30 > opens']);
+  // vitest 2 writes the label without a space before it and two behind
+  assert.deepEqual(ids(' FAIL |web part|  src/a.test.ts > opens'), ['src/a.test.ts > opens |web part|']);
+});
+
+// connections to this machine that failed in several files are a fault of the machine: files are told apart behind a label too
+test('envSign reads the files of a project of vitest\'s', () => {
+  const run = (label) => ['a', 'b', 'c'].flatMap((n) => [` FAIL  ${label}test/${n}.test.ts > opens`, 'Error: connect ECONNREFUSED 127.0.0.1:5432', '']).join('\n');
+  assert.ok(envSign(run(''), 1));
+  assert.deepEqual(envSign(run('|web| '), 1), envSign(run(''), 1));
+});
+
 // H1-8: under a supervisor started at logon or from a terminal vitest colours its output on Windows, also into a file
 test('H1-8 a coloured run reads as the plain one: names, files, signatures, the red line', () => {
   for (const [color, plain] of [[runs.VITEST5_PROJECTS_COLOR, runs.VITEST5_PROJECTS], [runs.VITEST4_PROJECTS_COLOR, runs.VITEST4_PROJECTS], [runs.VITEST5_ERRORS_COLOR, runs.VITEST5_ERRORS]]) {

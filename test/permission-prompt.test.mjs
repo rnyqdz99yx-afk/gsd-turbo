@@ -5,7 +5,7 @@ import path from 'node:path';
 import * as pane from '../mod/hooks/view-model.mjs';
 import { P, freshLanes, lanesHarness } from './helpers/lanes.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { AGENT, AGENT2, entry, projectDirFor, writeAgent, writeJob, writeSession } from './helpers/transcripts.mjs';
+import { AGENT, AGENT2, entry, projectDirFor, setMtime, writeAgent, writeJob, writeSession } from './helpers/transcripts.mjs';
 import { parseAgents } from '../lib/claude.mjs';
 import { msg } from '../lib/messages.mjs';
 import * as runStatus from '../lib/run-status.mjs';
@@ -319,4 +319,92 @@ test('the notification, in both languages: the kind of command, what turbo does,
     const lead = msg(lang, 'lanePermission', { ...vars, next: 'again' }, { lead: true }).body;
     assert.ok(lead.includes(kind) && !/claude attach|turbo-run/.test(lead), lead);
   }
+});
+
+// The same lane over transcripts on disk, read by the real probe. h.main(...) writes the session's own transcript,
+// h.helper(id, ...) a background helper's; h.t(min) is a time, in minutes from now.
+async function diskLane() {
+  const h = await lane();
+  const cwd = h.state().lanes['1'].slotPath;
+  const home = path.join(path.dirname(h.root), 'home');
+  const sid = `${h.id}-2222-4333-8444-555555555555`;
+  const dir = projectDirFor(home, cwd);
+  writeJob(home, h.id, { sessionId: sid, cwd });
+  h.ctx.deps.lanes = wake.createLaneProbe(h.root, { CLAUDE_CONFIG_DIR: home });
+  h.t = (min = 0) => new Date(Date.parse(h.at()) + min * 60000).toISOString();
+  const written = (file, entries) => setMtime(file, new Date(entries.at(-1).timestamp));
+  h.main = (...entries) => written(writeSession(dir, sid, entries), entries);
+  h.helper = (id, ...entries) => written(writeAgent(dir, sid, id, entries), entries);
+  h.advance(1);
+  h.began = [entry.user('go', h.t()), entry.launched('toolu_a', AGENT, h.t()), entry.launched('toolu_b', AGENT2, h.t()), ends('Two helpers work.', h.t())];
+  h.main(...h.began);
+  return h;
+}
+const stopping = (e, stop_reason) => ({ ...e, message: { ...e.message, stop_reason } });
+const ends = (text, ts) => stopping(entry.assistant({ ts, text }), 'end_turn');
+const calls = (command, ts, id, timeout = 600000) => stopping(entry.assistant({ ts, sidechain: true, tool: { name: 'Bash', id, input: { command, timeout } } }), 'tool_use');
+const answered = (id, ts) => ({ ...entry.toolResult(id, 'ok', ts), isSidechain: true });
+
+// A wake ends every helper of the session, and nothing answers the call one was ended in: its transcript goes on looking
+// like a command at work, up to its time limit.
+async function wokenLane(timeout) {
+  const h = await diskLane();
+  h.helper(AGENT2, entry.agentUser(AGENT2, 'task', h.t()), { ...ends('Done.', h.t()), isSidechain: true });
+  h.began.push(entry.note(AGENT2, 'completed', h.t()), ends('One helper works.', h.t()));
+  h.main(...h.began);
+  h.helper(AGENT, entry.agentUser(AGENT, 'task', h.t()), calls(ASKED, h.t(), 'toolu_rm', timeout));
+  h.set(WAITS);
+  await h.tick();
+  await h.tick(3);
+  assert.equal(h.resumed.length, 1);
+  h.set(WORKS);
+  h.began.push(entry.user('A command waited 3 minutes for a permission', h.t()));
+  h.main(...h.began);
+  await h.tick(0.5);
+  return h;
+}
+
+test('a wake is followed by no second one when the time limit of the call it stopped passes: the session works on; a session that falls silent is woken as ever', async () => {
+  // the session does the step itself and writes as it goes; the stopped call's time limit passes 9 minutes after the wake
+  const works = await wokenLane(600000);
+  works.main(...works.began, calls('node a.mjs', works.t(1), 'toolu_n'), answered('toolu_n', works.t(8)));
+  await works.tick(9);
+  assert.equal(works.resumed.length, 1, 'the working session would be stopped in the middle of its turn');
+  await works.tick(13);
+  assert.equal(works.resumed.length, 1);
+  await works.tick(1);
+  assert.equal(works.resumed.length, 2, 'a session silent for stall_minutes is woken as ever');
+  assert.match(works.resumed[1].prompt, /nothing was written for 15 minutes/);
+});
+
+test('a new prompt after a wake does not wait for the call that wake stopped', async () => {
+  const again = await wokenLane(3600000);
+  again.helper(AGENT2, entry.agentUser(AGENT2, 'task', again.t()), calls('rm -rf "$TMP"/*', again.t(), 'toolu_new'));
+  again.set(WAITS);
+  await again.tick();
+  await again.tick(3);
+  assert.deepEqual([again.resumed.length, told(again)], [2, []]);
+  assert.match(again.resumed[1].prompt, /rm -rf \$TMP\/\*/);
+});
+
+test('nor does the wait for the usage limit of a session that was woken out of a prompt', async () => {
+  const limited = await wokenLane(3600000);
+  limited.main(...limited.began, { ...entry.user('[Usage limit reached]', limited.t()), isMeta: true, usageLimitNote: 'wrap_up' }, ends('Wrapped up.', limited.t()));
+  limited.set({ state: 'blocked', status: 'idle', waitingFor: '' });
+  assert.equal((await limited.tick(0.5)).limit?.note, 'wrap_up', 'no helper works: the lane waits for the reset');
+});
+
+test('a session that could be neither stopped nor replaced goes on, and so does the command somebody then allowed', async () => {
+  const h = await diskLane();
+  h.helper(AGENT, entry.agentUser(AGENT, 'task', h.t()), calls('rm -rf "$OUT"/* && npm test', h.t(), 'toolu_rm', 3600000));
+  h.set(WAITS);
+  await h.tick();
+  h.ctx.deps.claude.resume = () => 'Resumed.\n';
+  h.ctx.deps.claude.rm = () => { throw new Error('claude rm failed: timed out'); };
+  const l = await h.tick(3);
+  assert.deepEqual([h.stopped.length > 0, h.launched.length, l.sessionId, l.prompt.woke.length], [true, 1, h.id, 1]);
+  Object.assign(h.agentOf('1') ?? h.agents[0], WORKS);
+  await h.tick(20);
+  await h.tick(20);
+  assert.deepEqual(h.logs.filter((x) => /; waking session/.test(x)).length, 1, h.logs.join('\n'));
 });

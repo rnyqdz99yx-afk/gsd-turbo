@@ -2643,3 +2643,26 @@ test('the red tests run alone only once the packages that were gone are installe
   assert.deepEqual([asked, fixerActs(r)], [[], 0], r.lines.join('\n'));
   assert.ok(r.lines.some((l) => /flake: 1 red test passes when run again alone/.test(l)), r.lines.join('\n'));
 });
+
+// #53 again, by the repair that came after it: a phase that begins with no test at all, and whose first slices bring tests of
+// their own before the one that makes package.json. From the second merge on `npm test` was run for the tests of the first,
+// could not start, and that red held every merge, also of the slice that would cure it
+test('the first slices of an empty project bring tests before the slice that makes package.json: no merge is red for it, and the log says so once', async (t) => {
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { deps: ['05-01'], wave: 2 }), '05-03': compactPlan({ id: '05-03', files: ['package.json'], deps: ['05-02'], wave: 3 }) },
+    config: { build: { max_builders: 1 }, test: { full: 'npm test' } },
+    slices: { '05-01': { files: files('a') }, '05-02': { files: files('b') }, '05-03': { files: { 'package.json': JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } }) } } },
+    before: (x) => {
+      // no package.json, in the history neither
+      x.git('rm', '-q', 'package.json');
+      x.git('reset', '-q', '--hard', x.git('commit-tree', x.git('write-tree'), '-m', 'docs: an empty project and its plans'));
+      assert.deepEqual(x.git('ls-files').split('\n').filter((n) => /package\.json$|\.test\./.test(n)), []);
+    },
+  });
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([asked, fixerActs(r)], [[], 0], r.lines.join('\n'));
+  assert.equal(r.lines.filter((l) => /warn: no test ran after the merge of /.test(l)).length, 1, r.lines.join('\n'));
+  const last = fs.readFileSync(path.join(r.ctx.runDir, 'build-p5', `tests-${r.ctx.state.slices['05-03'].merge.slice(0, 7)}.log`), 'utf8');
+  assert.match(last, /pass 2/, 'with the script there the tests of the slices before it run');
+});

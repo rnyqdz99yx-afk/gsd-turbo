@@ -177,7 +177,7 @@ test('#62: the merge under test turns red: the slice that started meanwhile goes
 });
 
 // The build ends while the tests after 05-01's merge run and 05-02, started meanwhile, is at work (done: has finished); the next
-// run takes over. -> { r, out }
+// run takes over. -> the rig, with s: the slices after it
 async function cutShort(t, { done }) {
   const never = mark('never');
   const slices = { '05-01': { files: slowTest('a', never, { cap: 6000 }) }, '05-02': { files: sliceFiles('b'), ...(done ? {} : { firstDelayMs: 60000 }) } };
@@ -222,7 +222,7 @@ test('#62: the same with the slice finished beside the tests: it is merged, neve
   assert.deepEqual(readQuestions(r.root, '5'), []);
 });
 
-test('#62: a slice waits for the end of the tests when the last tested commit lacks something of it, or none is known', LIMIT, async (t) => {
+test('#62: a slice waits for the end of the tests when the last tested commit lacks something of it, or none is known', { timeout: 400000 }, async (t) => {
   // the merge under test takes a second; 05-02 is ready and has a seat all the while
   const slow = (more = {}) => ({ ...slowTest('a', mark('none'), { cap: 1000 }), ...more });
   const run = async ({ files = slow(), merged = () => {}, ended = () => {}, first = null, one = false, outcome = 'done' }) => {

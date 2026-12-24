@@ -148,6 +148,8 @@ test('H6-8: the path arguments of the script say which files are its tests', () 
   assert.match(plan(e2e, 'src/login.js', { script: 'jest test', at: 'C:/test/app' }).groups[0].args[1], /e2e\/login\.spec\.js/);
   // the script never runs that file, so a change of it alone runs nothing, not everything
   assert.deepEqual(chosen(e2e, 'e2e/login.spec.js', { script: 'node --test test/unit' }), []);
+  // but a helper that only has a test's name may stand behind an alias
+  assert.equal(chosen({ 'src/test-utils.js': '', 'test/a.test.js': `${T}import '#utils'` }, 'src/test-utils.js', { script: 'node --test test/*.test.js' }), 'full: no related test for src/test-utils.js');
   // a program the tests start by its path is no test
   const probe = { 'src/a.js': '', 'test/a.test.js': `${T}spawn('node', [path.join(__dirname, 'fixtures', 'probe-main.js')]); import '../src/a.js'`, 'test/fixtures/probe-main.js': "import '../../src/a.js'" };
   for (const script of ['node --test test/*.test.js', 'node --test']) assert.deepEqual(chosen(probe, 'src/a.js', { script }), ['test/a.test.js'], script);

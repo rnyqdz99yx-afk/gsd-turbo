@@ -130,7 +130,7 @@ test('the documents name no command and no skill that is not there', () => {
 });
 
 // Settings the code reads that have no default of their own.
-const NO_DEFAULT = ['way', 'way_toggles', 'way_deploy', 'test.lists', 'push.allow_names', 'lanes.preflight.command', 'lanes.preflight.check', 'lanes.preflight.timeout_seconds', 'lanes.env'];
+const NO_DEFAULT = ['way', 'way_toggles', 'way_deploy', 'test.lists', 'test.merge_skip', 'test.merge_always', 'push.allow_names', 'lanes.preflight.command', 'lanes.preflight.check', 'lanes.preflight.timeout_seconds', 'lanes.env'];
 
 test('the table of settings has every key of DEFAULTS with its default, and no key the code does not know', () => {
   const rows = new Map();

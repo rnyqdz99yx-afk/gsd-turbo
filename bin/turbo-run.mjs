@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { claudeHome, findProjectRoot, gsdCoreDir, runDir, logsDir, locksDir, dirKey, isSlot, stateRoot } from '../lib/paths.mjs';
 import { cwdInside, laneSessionIds, ownSessionId } from '../lib/transcripts.mjs';
-import { DEFAULTS, loadConfig, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, pushSettings, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight, leadSetting, testLists } from '../lib/config.mjs';
+import { DEFAULTS, loadConfig, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, pushSettings, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight, leadSetting, mergeTests, testLists } from '../lib/config.mjs';
 import { LEAN_USAGE, effortApply, effortOffHint, leanApply, leanBoundary, runLeanCommand } from '../lib/lean.mjs';
 import { acquireGate, gateDeclaredBy, releaseGate } from '../lib/gate-locks.mjs';
 import { InitAborted, initProject } from '../lib/project-init.mjs';
@@ -243,10 +243,11 @@ function runtimeConfig(config) {
   prepSettings(c);
   laneEffort(c);
   buildSettings(c);
-  // #19, #26: lanes.env and lanes.preflight the same way, and test.lists
+  // #19, #26: lanes.env and lanes.preflight the same way, and test.lists; #61: test.merge_skip, test.merge_always
   laneEnv(c);
   lanePreflight(c);
   testLists(c);
+  mergeTests(c);
   leadSetting(c);
   return c;
 }

@@ -23,6 +23,11 @@ test('spans joins whole numbers that follow each other', () => {
   assert.equal(spans([]), '');
 });
 
+test('nextSteps names the phases that wait on each other in a loop, also while others can start', () => {
+  const steps = nextSteps({ supervisor: { running: true }, phases: [phase('36'), phase('36.1', { deps: ['37'] }), phase('37', { deps: ['36.1'] }), phase('38', { deps: ['37'] })] });
+  assert.ok(steps.some((l) => /^phases 36\.1, 37 wait on each other in a loop/.test(l)), steps.join('\n'));
+});
+
 // the rulings on the read of #43: a refused push stands, its card answered or not, until it is pushed
 test('nextSteps: a standing refusal comes right after the questions, and names the lane that waits only for it', () => {
   const phases = [phase('2'), phase('3')];

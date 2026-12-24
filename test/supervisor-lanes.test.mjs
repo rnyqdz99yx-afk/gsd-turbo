@@ -751,3 +751,37 @@ test('max_lanes 1 and a run of phase 2 alone while the only slot holds the half-
   s = await tick(s, two.ctx);
   assert.deepEqual([Object.keys(s.lanes), two.notes, s.next.why], [['1'], [], 'slots']);
 });
+
+test('a loop between phases is named in the log while other lanes still run, and the run\'s end names the loop alone, not what waits behind it', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2', ['3']), P('3', ['2']), P('4', ['3'])] });
+  let s = await tick(freshLanes(), h.ctx);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1']);
+  const said = h.logs.filter((l) => /wait on each other in a loop/.test(l));
+  assert.equal(said.length, 1, h.logs.join('\n'));
+  assert.match(said[0], /^phases 2, 3 wait on each other in a loop/);
+  assert.deepEqual(h.notes, []);
+  h.phases[0].complete = true;
+  h.agentOf('1').state = 'done';
+  writeLaneStatus(h.root, '1', 'done', { at: h.at() });
+  s = await tick(s, h.ctx);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.notes.filter((x) => x.key === 'noReadyPhase').map((x) => x.vars), [{ phases: '2, 3' }]);
+});
+
+test('a build that ends at each start is stopped with the error of its log, not only as «no progress»', async () => {
+  const h = lanesHarness({ phases: [P('1')] });
+  const live = new Set();
+  let pid = 4242;
+  h.ctx.deps.build = {
+    pathFor: () => ({ build: true, why: '' }), running: () => null, alive: (l) => live.has(l.pid), stop: () => {},
+    launch: () => ({ pid: ++pid }), started: () => true, lastError: (phase) => `Error: phase ${phase}: findingsPath is required`,
+  };
+  let s = await tick(freshLanes(), h.ctx);
+  for (let i = 0; i < 6 && !s.lanes['1'].halted; i++) {
+    h.advance(1);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([s.lanes['1'].halted.why, s.lanes['1'].halted.error], ['noProgress', 'Error: phase 1: findingsPath is required']);
+  assert.equal(h.notes.find((x) => x.key === 'laneStopped').vars.error, 'Error: phase 1: findingsPath is required');
+});

@@ -25,7 +25,7 @@ import { writeOwnerStop } from '../lib/autostart.mjs';
 import { depsPlan, ensureDeps, slotGit } from '../lib/slots.mjs';
 import { gsdCoreDir, logsDir, runDir } from '../lib/paths.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
-import { WINDOW_RULE } from '../lib/lane-prompt.mjs';
+import { STEP_RULES } from '../lib/lane-prompt.mjs';
 import { gsdText } from '../lib/gates.mjs';
 
 const H = claudeHome();
@@ -121,7 +121,7 @@ test('uat: human_needed runs turbo-uat and the uat commands in the skill\'s orde
   assert.deepEqual(r.turbo.args(), [['uat', 'plan', '5'], ['uat', 'stand', '5', 'cleanup'], ['uat', 'defer', '5', '--rulings'], ['uat', 'owner-request', '5', '--json'], ['uat', 'settle', '5']]);
   const calls = r.f.calls();
   assert.equal(calls[0].argv[calls[0].argv.indexOf('--agent') + 1], 'turbo-uat');
-  assert.equal(calls[0].stdin, `Phase 5. Phase directory: ${REL}. Run your procedure and reply with your report.\n\n${WINDOW_RULE}`);
+  assert.equal(calls[0].stdin, `Phase 5. Phase directory: ${REL}. Run your procedure and reply with your report.\n\n${STEP_RULES}`);
   // B5 A/B: no gsd-verify-work session (its verify:pre and verify:post hooks gate on files the build path does not
   // write); its own canonicalization instead: GSD's UAT predicate, then the report's status
   assert.equal(calls.length, 1);

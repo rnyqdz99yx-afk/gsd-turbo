@@ -113,6 +113,16 @@ test('runInstallTree: the exit code and the last output; a quiet or too long ins
   assert.equal(killed.length, 2);
 });
 
+test('runInstallTree: the time the machine slept is neither the install\'s nor its silence', async (t) => {
+  const real = Date.now;
+  let shift = 0;
+  t.after(() => { Date.now = real; });
+  Date.now = () => real() + shift;
+  setTimeout(() => { shift = 8 * 3600000; }, 300);
+  const r = await runInstallTree(`${node} -e "setTimeout(() => console.log('added 3 packages'), 2500)"`, { cwd: process.cwd(), quietMs: 4000, timeoutMs: 30000, write: () => {} });
+  assert.deepEqual([r.code, r.tail], [0, 'added 3 packages']);
+});
+
 test('#27 runInstallTree on Windows with the logon PATH runs Git Bash by its path, never WSL\'s launcher; with only the launcher nothing runs', async () => {
   const calls = [];
   const spawn = (cmd, args) => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
-import { tick } from '../lib/supervisor.mjs';
+import { runDaemon, tick } from '../lib/supervisor.mjs';
 import { DEFAULTS } from '../lib/config.mjs';
 import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { laneSessionName } from '../lib/claude.mjs';
@@ -725,6 +725,29 @@ test('a lane whose turn ended to wait for its own command in the background is n
   e.advance(1);
   await tick(s, e.ctx);
   assert.equal(e.launched.length, 2);
+});
+
+test('the first check after the computer slept wakes no lane and tells nobody that it is blocked: silence counts from the waking', async () => {
+  const h = harness();
+  h.activity = { lastMs: h.now().getTime(), active: 0 };
+  const statePath = path.join(h.root, 'supervisor.json');
+  let n = 0;
+  const seen = [];
+  // each sleep(20 s) of the daemon; the third one takes eight hours
+  const sleep = async () => {
+    n += 1;
+    seen.push([h.resumed.length, h.notes.length]);
+    if (n === 2) h.agents[0].state = 'blocked'; // its turn ended a moment before
+    h.advance(n === 3 ? 480 : 1 / 3);
+    if (n === 60) throw new Error('enough');
+  };
+  await assert.rejects(runDaemon({ ctx: h.ctx, statePath, initial: fresh(), intervalMs: 20000, sleep }), /enough/);
+  assert.deepEqual(seen[3], [0, 0], h.logs.join('\n'));
+  assert.deepEqual(seen.find(([resumed]) => resumed === 1), [1, 1]);
+  const at = (i) => seen.findIndex((x) => x[i] === 1) - 3;
+  assert.ok(at(1) >= 29 && at(1) <= 32, `blocked for ten minutes awake (check ${at(1)})`);
+  assert.ok(at(0) >= 44 && at(0) <= 47, `silent for fifteen (check ${at(0)})`);
+  assert.equal(h.logs.filter((l) => /^the machine slept \(480 min/.test(l)).length, 1);
 });
 
 test('no lane transcript found is no proof of a stall: never woken; nor is a full lane under a safe-mode supervisor (Review Focus 5)', async () => {

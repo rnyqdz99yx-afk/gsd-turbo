@@ -151,6 +151,24 @@ test('a session past timeoutMin is timedOut even while it keeps talking', { time
   assert.ok(await gone(f.grandchildPid()), 'the grandchild survived the timeout kill');
 });
 
+// A reader of the live runs, 2026-12-24: at the first look after a night's sleep of the computer every session at work was
+// hours silent and hours over its time by the clock; each was killed and counted as a failed try.
+test('a machine that slept between two looks: the session is neither timed out nor stalled by it; silence after the waking counts', { timeout: 30000 }, async (t) => {
+  const real = Date.now;
+  let shift = 0;
+  t.after(() => { Date.now = real; });
+  const lid = (ms) => setTimeout(() => { shift += ms; }, 700);
+  Date.now = () => real() + shift;
+  const a = setup(t, { transcriptTicks: 16, tickMs: 150 });
+  lid(8 * 3600000);
+  const r = await runSession({ cwd: a.cwd, prompt: 'x', env: a.env }, a.deps);
+  assert.deepEqual([r.timedOut, r.stalled, r.result], [false, false, 'done']);
+  const b = setup(t, { hang: true });
+  lid(8 * 3600000);
+  const s = await runSession({ cwd: b.cwd, prompt: 'x', env: b.env, stallMin: 0.03, timeoutMin: 120 }, b.deps);
+  assert.deepEqual([s.timedOut, s.stalled], [false, true]);
+});
+
 test('transcript writes keep a session alive without stream events (its own and a subagent\'s)', { timeout: 30000 }, async (t) => {
   const { cwd, f, env, deps } = setup(t);
   for (const tickSubagent of [false, true]) {

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { BuildFailed, openBuild, runStep } from '../lib/build.mjs';
+import { BuildFailed, haltQuestion, openBuild, runStep } from '../lib/build.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
 import { gsdText } from '../lib/gates.mjs';
 import { gsdCoreDir } from '../lib/paths.mjs';
@@ -395,4 +395,26 @@ test('a step\'s session that a shutdown of the machine ended is no try: it start
   t.after(answerWhenAsked(b.root, 1));
   assert.equal(await runStep(b.ctx, 'slice'), 'done');
   assert.equal(cardsOf(b.root).length, 1);
+});
+
+// v0.13.2 (live run 2026-11-30): the login expired at night; the slicer ended twice within seconds, and the card said only
+// that the last try ended with an error. Try again, recommended, failed the same way, card after card.
+test('a step\'s session the account stopped is not tried twice, and its card names the way out', { timeout: 90000 }, async (t) => {
+  for (const [accountStop, en, ru] of [
+    [{ kind: 'auth', limit: null, resets: null }, /`\/login`/, /`\/login`/],
+    [{ kind: 'payment', limit: null, resets: null }, /payment or credit/, /оплат/],
+  ]) {
+    const a = await rig(t, { script: { plans: PLANS }, deps: { lint: OK } });
+    const n = failing(a.ctx, [{ accountStop }]);
+    let asked = null;
+    t.after(answerWhenAsked(a.root, 1, { before: (q) => { asked = { ...q, started: n.n }; } }));
+    assert.equal(await runStep(a.ctx, 'slice'), 'done');
+    assert.equal(asked.started, 1, 'no second try before the card');
+    assert.match(asked.context, en);
+    assert.doesNotMatch(`${asked.question} ${asked.context}`, /failed twice|ended with an error/);
+    assert.equal(asked.autoOk, false, 'only the owner can settle it');
+    assert.match(haltQuestion('session', { phase: '5', lang: 'ru', facts: { variant: 'account', ended: 'exit 1', why: accountStop.kind === 'auth' ? 'the login of the account expired: run /login' : 'the account cannot be used: its payment or its credit has to be settled' } }).context, ru);
+  }
+  const limit = haltQuestion('session', { phase: '5', facts: { variant: 'account', ended: 'exit 1', why: 'the usage limit of the account did not reset in the waits allowed' } });
+  assert.match(limit.context, /usage limit/);
 });

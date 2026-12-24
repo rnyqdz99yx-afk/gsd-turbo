@@ -168,7 +168,7 @@ test('the unsent failure reports are named once: by the status line the page quo
 test('a session start that did not read the phases says so in Next and for the notes, never that nothing waits', () => {
   const at = (o = {}) => briefText({ project: 'app', at: '2026-12-24T10:00:00.000Z', turbo: '0.13.1', gsd: 'x', supervisor: { running: false }, phases: [], phasesError: NOT_READ_AT_START, ...o });
   assert.match(at(), /## Next\n\n- the phase list was not read: run turbo-run brief before you decide what is next\n$/);
-  assert.match(at(), /\n## Standing notes\n\n- not looked at \(the phase list was not read\): turbo-run brief shows /);
+  assert.match(at(), /\n## Standing notes\n\n- not looked at, like the phases \(Next, below, says what reads both\)\n/);
   assert.match(at({ stoppedByUser: true }), /## Next\n\n- the user stopped the run: start it only when they say so; the phase list was not read: /);
   assert.match(at({ supervisor: { running: true } }), /## Next\n\n- the supervisor runs: nothing to do until it asks/);
   assert.ok(!at({ questions: [{ id: 'ask-1', phase: '3', question: 'Which?' }] }).includes('before you decide'), 'what waits is said as before');

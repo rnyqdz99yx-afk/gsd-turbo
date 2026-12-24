@@ -93,6 +93,29 @@ test('a helper that reads by a name leads to the files whose names its users hol
   assert.deepEqual(chosen(files, 'test/fixtures/users.json'), ['test/b.test.js']);
 });
 
+// The read before the release: with another test on the fixture the ones that read it so were passed by; v0.13.1 took the held word
+test('a fixture read by a name put together leads to the tests that hold the name, wherever its folder is written', () => {
+  const files = { 'test/fixtures/rules.json': '', 'test/fixtures/users.json': '', 'test/fixtures/cases/rules.input.json': '', 'src/rules.js': '', 'test/helpers/paths.js': "export const FIXTURES = new URL('../fixtures/', import.meta.url).pathname;", 'test/direct.test.js': `${T}import '../src/rules.js'; read('test/fixtures/rules.json'); read('test/fixtures/users.json'); read('test/fixtures/cases/rules.input.json');` };
+  const uses = "\nfor (const n of ['rules', 'more']) test(n, () => read(n));";
+  for (const say of [
+    'const FIX = new URL(\'./fixtures/\', import.meta.url);\nconst read = (n) => readFileSync(new URL(`${n}.json`, FIX));', "const FIX = new URL('./fixtures/', import.meta.url);\nconst read = (n) => readFileSync(new URL(n + '.json', FIX));",
+    "const DIR = path.join(__dirname, 'fixtures');\nconst read = (n) => readFileSync(DIR + '/' + n + '.json');", 'const DIR = path.join(__dirname, \'fixtures/\');\nconst read = (n) => readFileSync(`${DIR}${n}.json`);',
+    'import { FIXTURES } from \'./helpers/paths.js\';\nconst read = (n) => readFileSync(path.join(FIXTURES, `${n}.json`));', "const DIR = 'test/fixtures';\nconst read = (n) => readFileSync(path.join(DIR, n + '.json'));",
+    "const DIR = path.join(\n  path.dirname(fileURLToPath(import.meta.url)),\n  'fixtures',\n);\nconst read = (n) => readFileSync(path.join(DIR, n + '.json'));", "const DIR: string = path.join(__dirname, 'fixtures');\nconst read = (n) => readFileSync(path.join(DIR, n + '.json'));",
+  ]) {
+    const all = { ...files, 'test/x.test.js': T + say + uses };
+    assert.deepEqual(chosen(all, 'test/fixtures/rules.json'), ['test/direct.test.js', 'test/x.test.js'], say);
+    assert.deepEqual(chosen(all, 'test/fixtures/users.json'), ['test/direct.test.js'], `${say}: a name it does not hold`);
+    assert.deepEqual(chosen(all, 'src/rules.js'), ['test/direct.test.js'], `${say}: another kind of file`);
+  }
+  const source = { 'src/state.js': '', 'test/state.test.js': `${T}import '../src/state.js'`, 'src/plan.js': 'export const at = (dir, name) => `${dir}${name}.js`;', 'test/plan.test.js': `${T}import { at } from '../src/plan.js'; at('/x/', 'state');` };
+  assert.deepEqual(chosen(source, 'src/state.js'), ['test/state.test.js'], 'a source that puts a name of code together');
+  // the held name is the part that is put in; such a guess never stands for a test of the file's own
+  const part = { ...files, 'test/x.test.js': `${T}const read = (n) => readFileSync(new URL(\`\${n}.input.json\`, base())); read('rules');` };
+  assert.deepEqual(chosen(part, 'test/fixtures/cases/rules.input.json'), ['test/direct.test.js', 'test/x.test.js']);
+  assert.equal(chosen({ 'data/rules.json': '', 'test/x.test.js': `${T}const read = (n) => load(\`\${base}\${n}.json\`); read('rules');` }, 'data/rules.json'), 'full: no related test for data/rules.json');
+});
+
 test('a file that loads by a name nobody can read, and names the directory, leads to the files it holds the names of', () => {
   const files = {
     'src/handlers/state.js': "import '../util.js'", 'src/handlers/users.js': '', 'src/util.js': '', 'src/load.js': 'export const load = (dir, name) => require(path.join(dir, name));',

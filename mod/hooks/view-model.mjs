@@ -678,7 +678,8 @@ function verdictOf(t, view) {
   if (live) {
     const quiet = lanes.find((l) => l.quiet && l.status === 'running');
     if (quiet) return v('quiet', 'warn', quietWords(t, quiet, view.at));
-    const silent = lanes.filter((l) => l.status === 'running').flatMap((l) => list(l.agents)).filter((a) => a.state === 'quiet').sort((a, b) => String(a.lastAt).localeCompare(String(b.lastAt)));
+    // (a lane that waits for the usage limit is not silent, nor are the helpers the limit cut off)
+    const silent = lanes.filter((l) => l.status === 'running' && !l.limitAt).flatMap((l) => list(l.agents)).filter((a) => a.state === 'quiet').sort((a, b) => String(a.lastAt).localeCompare(String(b.lastAt)));
     if (silent.length) return v('quietHelper', 'warn', t.verdict.quietHelper(agentWord(t, silent[0].type), since(t, silent[0].lastAt, view.at), silent.length - 1));
   }
   if (lanes.length && lanes.every((l) => l.status === 'done')) return attended != null ? v('attended', 'plain', t.verdict.attended(cut(attended, 20))) : v('done', 'ok');

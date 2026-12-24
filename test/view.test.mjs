@@ -12,6 +12,7 @@ import { writeLaneStatus } from '../lib/run-status.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { writeOwnerStop } from '../lib/autostart.mjs';
 import { maskSecrets } from '../lib/secrets.mjs';
+import * as pane from '../mod/hooks/view-model.mjs';
 import { buildView, formatView, openQuestions, plansOf, pushOf, recentCommits, stallMs } from '../lib/view.mjs';
 import { DEFAULTS, viewRefreshSeconds } from '../lib/config.mjs';
 
@@ -714,6 +715,27 @@ test('lanes in slots (Stage 4): each lane reads its plans and helpers from its o
   const quick = buildView({ root, sup, running: true, env, now: NOW, commits: COMMITS, agents: false });
   assert.deepEqual([quick.lanes[0].agents, quick.lanes[0].transcript, quick.lanes[0].plans], [[], null, { done: 1, total: 2 }], 'agents: false reads no transcript');
   assert.equal(buildView({ root, sup: { ...sup, finished: true }, env, now: NOW, commits: COMMITS, agents: false }).next, null);
+});
+
+// review of 2026-12-24: «silent for 3h — turbo is waking the session» over «waits for the usage limit to reset»: turbo wakes
+// nothing during that wait; and a weekly limit three days away read «about 05:00» every morning anew
+test('a lane that waits for the usage limit is not silent, nor are the helpers the limit cut off; a reset on another day names the day', () => {
+  const { root, home, env, slots, sup } = slotsProject();
+  const sdir = projectDirFor(home, slots[0]);
+  setMtime(writeSession(sdir, SESSION, [entry.user('run phase 32', at('09:48')), entry.launched('toolu_1', 'a2000000000000001', at('10:20'))]), new Date(at('10:58')));
+  setMtime(writeAgent(sdir, SESSION, 'a2000000000000001', agentEntries('a2000000000000001', '10:20', '10:58', 41000)), new Date(at('10:58')));
+  const later = new Date(NOW.getTime() + 3 * 3600000);
+  const reset = new Date(NOW.getTime() + 3 * 86400000);
+  const lane = sup.lanes['32'];
+  const view = (over) => buildView({ root, sup: { ...sup, lanes: { 32: { ...lane, ...over } } }, running: true, env, now: later, commits: COMMITS });
+  const silent = view({});
+  assert.deepEqual([silent.lanes[0].quiet, silent.lanes[0].agents.map((a) => a.state)], [true, ['quiet']], 'three hours without a word');
+  assert.match(formatView(silent).split('\n')[0], /silent/i);
+  const waits = view({ limit: { id: lane.sessionId, waits: 1, resets: 'x', until: reset.toISOString(), at: NOW.toISOString() } });
+  assert.equal(waits.lanes[0].quiet, false);
+  for (const line of [formatView(waits).split('\n')[0], pane.paneLines(pane.render(waits))[0]]) assert.doesNotMatch(line, /silent|waking/i);
+  const pad = (n) => String(n).padStart(2, '0');
+  assert.equal(waits.lanes[0].limitAt, `${reset.getFullYear()}-${pad(reset.getMonth() + 1)}-${pad(reset.getDate())} ${pad(reset.getHours())}:${pad(reset.getMinutes())}`);
 });
 
 // #8: status showed a prep lane the weekly limit stopped as running, with no limit note

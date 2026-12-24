@@ -263,7 +263,7 @@ test('a stop of the push that is over is never told again: no Â«needs the ownerÂ
   const { h, b, s } = supervised(p, mergeCtx(p, { push: CI }));
   h.ctx.deps.gh = () => JSON.stringify([{ databaseId: 1, name: 'CI', status: 'in_progress', conclusion: '' }]);
   let { st, push, pushed } = await mergedLane(p, h, s);
-  push('refused', { findings: [{ file: 'a.log', kind: 'forbidden name *.log' }], scan: 3 });
+  push('refused', { findings: [{ file: 'a.log', kind: 'forbidden name *.log' }], scan: 4 });
   h.advance(1);
   st = await tick(st, h.ctx);
   assert.equal(readLaneStatus(p.root, '3').status, 'needs-owner');

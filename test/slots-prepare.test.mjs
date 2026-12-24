@@ -255,6 +255,42 @@ test('#40: a failed prep or annotate job\'s commits that touch only its own plan
   assert.equal(gitIn(s1, 'status', '--porcelain'), '');
 });
 
+// v0.13.2: a prep that died in the middle of its work leaves files it never committed. They read as changes no finished job
+// explains, so its slot was no free one for good, one slot fewer with each such death. What lies within the job's own
+// scope is committed on its branch first, and kept aside with it.
+test('a failed prep\'s uncommitted files within its own scope are kept aside like its commits; anything else keeps the slot', () => {
+  const { p, t, s1, s2 } = ready();
+  const keep = { ...t.deps, jobAllowed: asideAllowed };
+  const states = (deps) => listSlots(p.root, t.config, deps).map((s) => s.state);
+  const put = (dir, rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  const CTX = '.planning/phases/04-setup/04-CONTEXT.md';
+  prepareSlot(p.root, 1, { kind: 'prep', phase: '4' }, keep);
+  const log = commitIn(s1, { '.planning/phases/04-setup/04-NOTES.md': '# notes\n' }, 'docs(04): notes');
+  put(s1, CTX, '# half a context\n');
+  put(s1, '.planning/phases/04-setup/04-NOTES.md', '# notes, more\n');
+  assert.deepEqual(states(keep), ['busy', 'free']);
+  releaseSlot(p.root, 1, { outcome: 'failed', config: t.config });
+  assert.deepEqual([states(t.deps), states(keep)], [['dirty', 'free'], ['free', 'free']], 'only who knows the job\'s scope offers the slot');
+  const r = prepareSlot(p.root, 1, { kind: 'phase', phase: '3' }, keep);
+  assert.equal(r.kept.ref, 'refs/turbo/kept/prep-4-20261013T120000Z');
+  assert.deepEqual([gitIn(s1, 'show', `${r.kept.ref}:${CTX}`), gitIn(s1, 'show', `${r.kept.ref}:.planning/phases/04-setup/04-NOTES.md`), gitIn(s1, 'rev-parse', `${r.kept.ref}~1`)], ['# half a context', '# notes, more', log]);
+  assert.deepEqual([branchOf(s1), head(s1), gitIn(s1, 'status', '--porcelain', '--untracked-files=all')], ['turbo/p3', head(p.root), '']);
+  // a file outside its scope, or a phase's own leftovers: nothing is touched
+  prepareSlot(p.root, 2, { kind: 'prep', phase: '4' }, keep);
+  put(s2, CTX, '# half\n');
+  put(s2, 'src/x.js', 'x');
+  releaseSlot(p.root, 2, { outcome: 'failed', config: t.config });
+  assert.equal(states(keep)[1], 'dirty');
+  refused(() => prepareSlot(p.root, 2, { kind: 'phase', phase: '5' }, keep), 'dirty', /src\//);
+  assert.deepEqual([fs.readFileSync(path.join(s2, 'src', 'x.js'), 'utf8'), keptRefs(s2)], ['x', []]);
+  put(s1, '.planning/phases/03-x/03-CONTEXT.md', 'x');
+  releaseSlot(p.root, 1, { outcome: 'failed', config: t.config });
+  assert.equal(states(keep)[0], 'dirty', 'a phase\'s work is the owner\'s');
+});
+
 // A prep that stopped for the owner runs again on the owner's answers (lib/prep.mjs pendingJobs), its slot released
 // failed (lib/supervisor.mjs ownerJob): in that same slot too it starts from the main branch as it is by then, on a clean
 // checkout, with none of the stopped prep's steps counted as done and its commits kept aside.

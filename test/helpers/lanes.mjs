@@ -16,7 +16,8 @@ const branchOf = (job) => (job.kind === 'phase' ? `turbo/p${job.phase}` : job.ki
 
 // A slots-mode supervisor context with every outside dependency faked: claude sessions, slots (in memory, with real
 // empty directories), L2's merge, L3's jobs and annotation. Nothing reaches git, a real claude or the network.
-// h.trust[k] = false: slot k is not trusted; h.refuse[k] = why: its preparation throws; h.launchFail(opts, cwd) → why.
+// h.trust[k] = false: slot k is not trusted; h.bad[k] = { state, dirty, why }: slot k is no free one (dirty, broken, …), as
+// listSlots says it; h.refuse[k] = why: its preparation throws; h.launchFail(opts, cwd) → why.
 // merge(lane, h), followUp(lane, h), jobs(options, h), finish(lane, h): the fakes of mergeReady, mergeFollowUp,
 // pendingJobs and finishJob (null: absent). Reconcile R5: L2's merge is two calls; h.mergeStates[N] is what
 // mergeState(root, N) returns and h.holds what mergeHolds(root) returns. Without followUp, a merge harness releases
@@ -32,7 +33,7 @@ export function lanesHarness({ phases, slots = 3, maxLanes = 3, lanes = null, me
     root, phases, annotation: lanes,
     agents: [], launched: [], removed: [], stopped: [], resumed: [], notes: [], logs: [], events: [],
     merges: [], followUps: [], finishes: [], released: [], prepared: [], mergeStates: {}, holds: [],
-    trust: {}, refuse: {}, fp: 'A', launchFail: () => null,
+    trust: {}, refuse: {}, bad: {}, fp: 'A', launchFail: () => null,
     advance(min) { clock += min * 60000; },
     at() { return new Date(clock).toISOString(); },
     slots: Array.from({ length: slots }, (_, i) => {
@@ -83,9 +84,9 @@ export function lanesHarness({ phases, slots = 3, maxLanes = 3, lanes = null, me
       },
       lanes: { session: (id) => id, activity: () => ({ lastMs: clock, active: 0 }), replied: () => false },
       slots: {
-        list: () => h.slots.map((x) => ({ k: x.k, path: x.path, state: active(x) ? 'busy' : 'free', record: { control: root, job: x.job }, dirty: [] })),
+        list: () => h.slots.map((x) => ({ k: x.k, path: x.path, state: active(x) ? 'busy' : 'free', record: { control: root, job: x.job }, dirty: [], ...h.bad[x.k] })),
         free: ({ skip = [] } = {}) => {
-          const x = h.slots.find((y) => !active(y) && !skip.includes(y.k) && h.trust[y.k] !== false);
+          const x = h.slots.find((y) => !active(y) && !h.bad[y.k] && !skip.includes(y.k) && h.trust[y.k] !== false);
           return x ? { k: x.k, path: x.path, state: 'free' } : null;
         },
         untrusted: () => h.slots.filter((y) => !active(y) && h.trust[y.k] === false).map((y) => ({ k: y.k, path: y.path, line: `open claude in ${y.path} once and accept the trust dialog` })),

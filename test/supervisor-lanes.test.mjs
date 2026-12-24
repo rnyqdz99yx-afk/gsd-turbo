@@ -705,3 +705,49 @@ test('a start after a finished run of other phases takes up the half-done phase 
   assert.deepEqual([h.launched.at(-1).cwd, h.launched.at(-1).prompt.startsWith('Resume phase 1.')], [h.slots[0].path, true]);
   assert.deepEqual(h.prepared.map((p) => [p[0], p[2]]), [[1, '1'], [2, '2']], 'no other slot is prepared for it');
 });
+
+// The same reader: a slot left with uncommitted files by a job that died is no free slot, so nothing ever tried to prepare
+// it, its refusal never came, and with no other slot the run stood still without a word (100 hours in the trial).
+test('a slot no job can use is told to the owner once while a phase waits for a slot, and named in the state until it is usable again', async () => {
+  const h = lanesHarness({ phases: [P('1')], slots: 1, maxLanes: 1 });
+  h.bad[1] = { state: 'dirty', dirty: ['?? src/half.js'] };
+  let s = await tick(freshLanes(), h.ctx);
+  const why = `slot 1 has changes no finished job explains (?? src/half.js): nothing was changed; look at ${h.slots[0].path}`;
+  assert.deepEqual(h.notes, [{ key: 'slotRefused', vars: { k: 1, why, minutes: 10 } }]);
+  assert.equal(s.slotRefused[1].why, why, 'what turbo-run wait and status say');
+  for (let i = 0; i < 5; i++) {
+    h.advance(30);
+    s = await tick(s, h.ctx);
+  }
+  assert.equal(h.notes.length, 1, 'once');
+  assert.deepEqual(s.next, { phase: '1', why: 'slots', waitsFor: [] });
+  // the owner cleaned it: the very next check uses it
+  delete h.bad[1];
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([Object.keys(s.lanes), s.slotRefused?.[1]], [['1'], undefined]);
+  // one git cannot read, and one that is not there
+  const b = lanesHarness({ phases: [P('1')], slots: 3, maxLanes: 2 });
+  b.bad[3] = { state: 'foreign' };
+  b.bad[1] = { state: 'broken', why: 'git status failed: bad config line 1' };
+  b.bad[2] = { state: 'missing' };
+  await tick(freshLanes(), b.ctx);
+  assert.deepEqual(b.notes.map((x) => [x.vars.k, x.vars.why]), [
+    [1, `slot 1 cannot be read (git status failed: bad config line 1): nothing was changed; look at ${b.slots[0].path}`],
+    [2, `slot 2 does not exist (${b.slots[1].path}): turbo-run lanes setup`],
+  ]);
+});
+
+test('max_lanes 1 and a run of phase 2 alone while the only slot holds the half-done phase 1: the owner is told what holds it', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2')], slots: 1, maxLanes: 1 });
+  h.slots[0].job = { kind: 'phase', phase: '1', branch: 'turbo/p1', state: 'active' };
+  const range = { from: '2', to: '2' };
+  let s = await tick({ ...freshLanes(), range, lanes: resumableLanes(freshLanes(), range, h.ctx) }, h.ctx);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.notes.map((x) => [x.key, x.vars.why]), [['slotRefused', 'slot 1 holds phase 1 on turbo/p1, which this run does not go on with: its work stays there until a start that includes it (turbo-run stop, then turbo-run start --all)']]);
+  // a slot whose lane runs is no such slot
+  const two = lanesHarness({ phases: [P('1'), P('2')], slots: 1, maxLanes: 2, lanes: annotated({ 1: A('a/**'), 2: A('b/**') }) });
+  s = await tick(freshLanes(), two.ctx);
+  s = await tick(s, two.ctx);
+  assert.deepEqual([Object.keys(s.lanes), two.notes, s.next.why], [['1'], [], 'slots']);
+});

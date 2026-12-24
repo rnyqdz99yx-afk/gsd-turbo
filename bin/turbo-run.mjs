@@ -685,20 +685,22 @@ function releaseClosedSlot(root, id) {
 
 function slotDeps(root, config, { salvageDone = null } = {}) {
   const trusted = (slot) => trustState(slot.path) === 'trusted';
+  const all = () => listSlots(root, config, { jobAllowed: asideAllowed, late: true });
   return {
-    list: () => listSlots(root, config),
-    free: ({ skip = [] } = {}) => listSlots(root, config).find((x) => x.state === 'free' && !skip.includes(x.k) && trusted(x)) || null,
-    untrusted: () => listSlots(root, config).filter((x) => x.state === 'free' && !trusted(x)).map((x) => ({ k: x.k, path: x.path, line: trustLine(x.path, config.lang) })),
+    list: all,
+    free: ({ skip = [] } = {}) => all().find((x) => x.state === 'free' && !skip.includes(x.k) && trusted(x)) || null,
+    untrusted: () => all().filter((x) => x.state === 'free' && !trusted(x)).map((x) => ({ k: x.k, path: x.path, line: trustLine(x.path, config.lang) })),
     // v0.10.2: an install the slot needs runs detached (lib/slot-install.mjs); a lockfile that failed lately is refused
     prepare: (slot, job) => prepareSlot(root, slot, job, {
       background: (o) => launchInstall({ root, ...o, script: SELF, logFile: path.join(logsDir(root), `install-slot${o.k}.log`) }),
       failedInstall: (shas) => failedInstallFor(slotPaths(root, config), shas),
       ...(salvageDone ? { salvageDone } : {}),
       // #40: a failed prep or annotate job's commits within what it may change (a prep: also .planning/STATE.md, which
-      // GSD's discuss commits) are kept aside, not left to block the slot
+      // GSD's discuss commits) are kept aside, not left to block the slot; v0.13.2: the files it left uncommitted too
       jobAllowed: asideAllowed,
+      late: true,
     }),
-    installState: (k) => installState(slotPath(root, config, k)),
+    installState: (k) => installState(slotPath(root, config, k), { late: true }),
     release: (k, outcome, job) => releaseSlot(root, k, { outcome, config, job }),
     // the slot of a phase finished outside turbo (lib/slots.mjs releasePhaseDone)
     releaseDone: (phase) => releasePhaseDone(root, phase, { config }),

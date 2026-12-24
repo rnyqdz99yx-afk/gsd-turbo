@@ -38,6 +38,18 @@ test('a running install holds its slot (installing); prepare refuses it; a stale
   assert.equal(installRunning({ state: 'running', pid: 1, beatAt: fresh() }), false);
 });
 
+// v0.13.2: the supervisor looks first when a machine wakes; the host beats at its next timer.
+test('a living install under an old beat holds its slot for the supervisor until it had the time for its next beat', () => {
+  const { p, t, s1 } = ready();
+  running(s1, { beatAt: '2026-01-02T00:00:00.000Z' });
+  assert.equal(listSlots(p.root, t.config, { ...t.deps, late: true })[0].state, 'installing');
+  refused(() => prepareSlot(p.root, 1, { kind: 'phase', phase: '3' }, { ...t.deps, late: true }), 'installing');
+  const rec = readInstall(s1);
+  const at = (ms, alive = () => true) => installRunning(rec, { late: true, now: Date.now() + ms, alive });
+  assert.deepEqual([at(20000), at(40000), at(60000), at(0, () => false)], [true, true, false, false]);
+  assert.equal(installState(s1, { late: true }).state, 'gone', 'silent for good');
+});
+
 test('prepare with a background installer: no job, no install in the call; once the host recorded the deps the next prepare records the job', () => {
   const { p, t, s1 } = ready();
   const launched = [];

@@ -1307,3 +1307,42 @@ test('a wake the merge asked for survives a supervisor that stopped before its s
   s = await tick(s, r.ctx);
   assert.equal(r.resumed.length, 1);
 });
+
+// The same reader (claude rm of a live session failed six times in one morning, 2026-10-14): a job that ended released its
+// slot, its session could not be removed, and the lane went back into the state. The scheduler gave the free slot to a
+// phase, and the next step of the old job released that slot once more, with the phase at work in it.
+for (const how of ['its record says failed', 'the job module says merged']) {
+  test(`a job whose session cannot be removed at once releases its slot once (${how}): the phase that got the slot meanwhile keeps it`, async () => {
+    const h = lanesHarness({
+      phases: [P('1'), P('2'), P('3', ['1'])], slots: 2, lanes: annotated({ 1: A('a/**'), 2: A('b/**'), 3: A('c/**') }),
+      jobs: (options, hh) => hh.jobList,
+      finish: (lane, hh) => { hh.release(lane.slot, 'merged'); return { outcome: 'merged' }; },
+    });
+    h.jobList = [{ kind: 'prep', phase: '3' }];
+    h.holds = [];
+    const all = h.phases;
+    h.phases = [all[0], all[2]];
+    let s = await tick(freshLanes(), h.ctx);
+    assert.deepEqual(Object.keys(s.lanes), ['1', 'prep-3']);
+    h.jobList = [];
+    h.phases = all; // phase 2 waits for a slot now
+    writeLaneStatus(h.root, '3', how === 'its record says failed' ? 'failed' : 'prepped', { at: h.at() });
+    const job = h.agentOf('prep-3');
+    job.state = 'blocked';
+    const rm = h.ctx.deps.claude.rm;
+    let refused = 0;
+    h.ctx.deps.claude.rm = (id) => {
+      if (id === job.id && refused++ < 2) throw new Error('claude rm failed: timed out after 30 s');
+      return rm(id);
+    };
+    for (let i = 0; i < 4; i++) {
+      h.advance(1);
+      s = await tick(s, h.ctx);
+    }
+    assert.equal(refused > 2, true, 'the removal is tried until it goes through');
+    assert.deepEqual(Object.keys(s.lanes), ['1', '2']);
+    assert.deepEqual([h.slots[1].job.phase, h.slots[1].job.kind, h.slots[1].job.state], ['2', 'phase', 'active'], JSON.stringify(h.released));
+    assert.equal(h.released.length, 1);
+    assert.ok(resumableLanes(s, null, h.ctx)['2'], 'a restart takes phase 2 up in its slot');
+  });
+}

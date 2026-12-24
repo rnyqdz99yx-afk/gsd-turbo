@@ -86,7 +86,13 @@ test('prepare never overwrites work: tracked changes, a file no job explains, a 
   fs.rmSync(path.join(s2, 'notes.txt'));
   prepareSlot(p.root, 2, { kind: 'phase', phase: '5' }, t.deps);
   fs.writeFileSync(path.join(s2, 'draft.js'), 'x');
-  releaseSlot(p.root, 2, { outcome: 'failed', config: t.config });
+  // v0.13.2: a release that names the job it ends leaves a slot that holds another one by now alone
+  for (const job of [{ kind: 'prep', phase: '5' }, { kind: 'phase', phase: '4' }, { kind: 'annotate', phase: null }]) {
+    assert.equal(releaseSlot(p.root, 2, { outcome: 'failed', config: t.config, job }).job.state, 'active', JSON.stringify(job));
+  }
+  assert.equal(readSlotRecord(s2).job.state, 'active');
+  releaseSlot(p.root, 2, { outcome: 'failed', config: t.config, job: { kind: 'phase', phase: '5' } });
+  assert.equal(readSlotRecord(s2).job.outcome, 'failed');
   refused(() => prepareSlot(p.root, 2, { kind: 'phase', phase: '6' }, t.deps), 'dirty', /\?\? draft\.js/);
   assert.equal(fs.readFileSync(path.join(s2, 'draft.js'), 'utf8'), 'x');
   assert.deepEqual(listSlots(p.root, t.config, t.deps).map((s) => s.state), ['dirty', 'dirty']);

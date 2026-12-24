@@ -699,7 +699,7 @@ function slotDeps(root, config, { salvageDone = null } = {}) {
       jobAllowed: asideAllowed,
     }),
     installState: (k) => installState(slotPath(root, config, k)),
-    release: (k, outcome) => releaseSlot(root, k, { outcome, config }),
+    release: (k, outcome, job) => releaseSlot(root, k, { outcome, config, job }),
     // the slot of a phase finished outside turbo (lib/slots.mjs releasePhaseDone)
     releaseDone: (phase) => releasePhaseDone(root, phase, { config }),
     forJob: (phase, kind) => slotForPhase(root, config, phase, { kind }),

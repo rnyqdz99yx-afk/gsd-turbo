@@ -77,7 +77,8 @@ import { WAIT_USAGE, quietMinutes, runWait } from '../lib/wait.mjs';
 import { aheadNow, aheadRecords, aheadWorking, dropAhead, launchAhead } from '../lib/slice-ahead.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|prep-answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config|wait|journal> [args]';
+// daemon is left out: start runs it (docs/reference.md names it among turbo's own steps)
+const USAGE = 'usage: turbo-run <doctor|init|start|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|prep-answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config|wait|journal> [args]';
 const SUPERVISOR_LOG = '.planning/turbo/logs/supervisor.log';
 // D12: commands of the owner's that act on the run; typed in a slot (an attend sitting) they act on the control root
 const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 'limit-reset', 'resume', 'attend', 'away', 'back', 'autostart', 'lean', 'update', 'config', 'wait']);
@@ -172,14 +173,16 @@ function helpAsked(cmd, args) {
 // one of uat net-check as a request that left the machine. note's and notify's words are
 // their text: a -x among them is no flag.
 const STOP_USAGE = 'usage: turbo-run stop [--by agent] [--project <root>]';
-const NO_ARGS = new Set(['start', 'stop', 'limit-reset', 'doctor', 'wait', 'init']);
+// daemon, which start spawns, is one of them: `daemon status`, typed from the usage, once started a supervisor over the
+// whole milestone.
+const NO_ARGS = new Set(['start', 'daemon', 'stop', 'limit-reset', 'doctor', 'wait', 'init']);
 function refuseStrays(cmd, args) {
   const bare = NO_ARGS.has(cmd);
   const pos = positional(cmd, args);
   const stray = unknownFlag(cmd, args) ?? (['note', 'notify'].includes(cmd) ? undefined : pos.find((a) => /^-[A-Za-z]$/.test(a)));
   const words = stray !== undefined ? `unknown flag ${/^--?[\w-]*$/.test(stray) ? stray : JSON.stringify(stray)}` : bare && pos.length ? `it takes no argument (got ${JSON.stringify(pos[0])})` : null;
   if (!words) return;
-  const usage = cmd === 'stop' ? STOP_USAGE : usageLine(Object.hasOwn(COMMAND_USAGE, cmd) ? COMMAND_USAGE[cmd] : flagUsage(cmd));
+  const usage = cmd === 'stop' ? STOP_USAGE : cmd === 'daemon' ? `${START_USAGE} (it starts the supervisor, turbo-run daemon, by itself)` : usageLine(Object.hasOwn(COMMAND_USAGE, cmd) ? COMMAND_USAGE[cmd] : flagUsage(cmd));
   die(`turbo-run ${cmd}: ${words}; nothing was done\n${usage}`, bare ? 1 : 2);
 }
 // The range flags of start (and of the daemon it spawns): undefined without any (start keeps the
@@ -339,8 +342,9 @@ function runsHere(root) {
 // The watchdog's look (lib/watchdog.mjs): a supervisor that died without a word is told to the owner once. root: the
 // command's project (a lane's slot names its control root). Its line, or null; a look never fails the command it rides on.
 const LANE_LOOKS = new Set(['inbox', 'ask', 'lane-status']);
-// The owner's commands that start the supervisor (start, resume): a lane hears from the watchdog that it died and never
-// starts it, since a lane's environment (its TURBO_LANE, its own temp directory) is no daemon's.
+// The owner's commands that start the supervisor (start, daemon, resume): a lane hears from the watchdog that it died and
+// never starts it, since a lane's environment (its TURBO_LANE, its own temp directory) is no daemon's. stop too: from a
+// lane it ended the whole run and counted as the user's own stop, which a led project never starts again by itself.
 const refuseInLane = (cmd) => { if (process.env.TURBO_LANE) die(`refused: ${cmd} is the owner's: a lane never runs it`); };
 async function supervisorLook(root, by) {
   try {
@@ -721,11 +725,15 @@ function logTail(root, lines = 10) {
   }
 }
 
+// v0.13.0: a clone, another person's computer: the yes to what turbo does here is asked of the person here
+function askedHere(root) {
+  if (asksHere(root)) die('nothing was started: this project is set up for Claude to lead it, and nobody has agreed to that on this computer yet. Show the user the screen first (the turbo-config skill, turbo-run config offer), then start');
+}
+
 // requested: rangeFlags' result (undefined keeps the range of a run that has not finished).
 async function start(root, requested = undefined, { planOnly = false, logon = false } = {}) {
   const config = runtimeConfig(loadConfig(root)); // a corrupt config fails here, not inside the detached daemon
-  // v0.13.0: a clone, another person's computer: the yes to what turbo does here is asked of the person here
-  if (asksHere(root)) die('nothing was started: this project is set up for Claude to lead it, and nobody has agreed to that on this computer yet. Show the user the screen first (the turbo-config skill, turbo-run config offer), then start');
+  askedHere(root);
   // reconcile R10: /turbo-plan-milestone runs start --plan-only: prep and lane markup jobs in slots, no phase
   if (planOnly && lanesSettings(config.lanes).mode !== 'slots') die(`start --plan-only needs lanes.mode slots (this project runs lanes.mode ${lanesSettings(config.lanes).mode}); nothing was started`);
   fullEntries(config.test?.full, root); // an invalid test.full list too, not at every test gate of the lanes
@@ -1483,6 +1491,8 @@ async function main() {
     }
     case 'daemon': {
       if (!root) die('no .planning directory found');
+      refuseInLane('daemon');
+      askedHere(root);
       return daemon(root, flag(args, '--mode', 'safe'), rangeFlags(args) ?? null, { planOnly: args.includes('--plan-only'), logon: args.includes('--autostart') });
     }
     case 'status': {
@@ -1552,6 +1562,7 @@ async function main() {
     }
     case 'stop': {
       if (!root) die('no .planning directory found');
+      refuseInLane('stop');
       // the owner's stop: a start at logon (autostart) leaves the run stopped until the owner's start or resume
       // Stage 6 B4: the stop before this one, which a running build may still be pausing for
       let prevStop = null;

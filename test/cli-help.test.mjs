@@ -13,7 +13,7 @@ import { LANE_STATUSES } from '../lib/run-status.mjs';
 // with only node on PATH, so a command that ran anyway would find no claude to start.
 const CLI = path.resolve('bin/turbo-run.mjs');
 const PATH_KEY = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
-const GENERAL = /^usage: turbo-run <doctor\|init\|start\|daemon\|status\|[a-z|-]+> \[args\]\n$/;
+const GENERAL = /^usage: turbo-run <doctor\|init\|start\|status\|[a-z|-]+> \[args\]\n$/;
 
 function setup() {
   const root = tmpDir('help');
@@ -197,6 +197,33 @@ test('an unknown flag is refused by every command that writes: the flag named, t
     assert.equal(r.stdout, '', what);
     assert.deepEqual([tree(s.root), tree(s.home), s.state()], before, `${what}: nothing changed`);
   }
+});
+
+// Hunt of 2026-12-24: daemon stood in the usage between start and status and took any words: `daemon status` started a
+// supervisor over the whole milestone, in safe mode, without doctor. And a lane's `turbo-run stop` ended the whole run as
+// the user's own stop, after which a led project starts nothing by itself.
+test('daemon is start\'s own: no word after it, never in a lane, nor where nobody agreed to a led project; it is in no usage line', () => {
+  const s = gitProject();
+  const before = [tree(s.root), tree(s.home), s.state()];
+  const go = (args, env = s.env) => spawnSync(process.execPath, [CLI, ...args], { cwd: s.root, env, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+  for (const word of ['status', 'stop']) {
+    const r = go(['daemon', word]);
+    assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+    assert.equal(r.stderr, `turbo-run daemon: it takes no argument (got "${word}"); nothing was done\nusage: turbo-run start [--from <phase>] [--to <phase>] | start --only <phase> | start --all (it starts the supervisor, turbo-run daemon, by itself)\n`);
+  }
+  for (const cmd of ['daemon', 'stop']) {
+    const r = go([cmd], { ...s.env, TURBO_LANE: '1' });
+    assert.equal(r.status, 1, `${cmd}: ${r.stdout}${r.stderr}`);
+    assert.equal(r.stderr, `refused: ${cmd} is the owner's: a lane never runs it\n`);
+  }
+  assert.deepEqual([tree(s.root), tree(s.home), s.state()], before, 'no supervisor state, no stop mark');
+  // a clone of a led project: the yes is asked of the person here (start's rule)
+  fs.writeFileSync(path.join(s.root, '.planning', 'turbo', 'config.json'), '{"lead":true}');
+  const r = go(['daemon']);
+  assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /^nothing was started: this project is set up for Claude to lead it, and nobody has agreed to that on this computer yet\./);
+  assert.deepEqual(fs.readdirSync(path.join(s.root, '.planning', 'turbo', 'run')), []);
+  assert.ok(!go(['--help']).stdout.includes('daemon'));
 });
 
 test('every phase command has its usage line for --help', () => {

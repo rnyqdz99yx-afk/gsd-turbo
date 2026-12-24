@@ -110,7 +110,7 @@ test('setSlice follows the table', () => {
     running: ['merged', 'owner', 'failed', 'blocked', 'waiting'],
     owner: ['running', 'waiting'],
     failed: ['waiting'],
-    blocked: ['waiting', 'merged'],
+    blocked: ['waiting', 'merged', 'running'],
     merged: ['waiting', 'done-before'],
     'done-before': [],
   };

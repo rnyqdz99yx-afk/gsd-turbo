@@ -61,7 +61,7 @@ import { recoverSupervisor } from '../lib/sup-recover.mjs';
 import { WHATIF_USAGE, runExecWhatif } from '../lib/exec-whatif.mjs';
 import { gitRunner } from '../lib/staleness.mjs';
 import { COST_USAGE, runCostCommand, spawnCostLog } from '../lib/cost.mjs';
-import { buildLaneDeps, doctorRunAlive, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
+import { apartLines, buildLaneDeps, doctorRunAlive, runnerOf, runningBuilds, settingsApart, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
 import { loadBuildState } from '../lib/build-queue.mjs';
 import { aheadWords, buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
 import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
@@ -1551,7 +1551,8 @@ async function main() {
       const ownerRequests = ownerRequestFiles(root); // a phase run by hand has one without a supervisor
       const leftovers = gatesLeftovers(root);
       const attended = attendedPhases(root); // spec §8: phases the owner runs in their session; no lane runs meanwhile
-      if (args.includes('--json')) { out(JSON.stringify({ running, ...sup, ...(damaged ? { damaged } : {}), ownerRequests, gatesOff: leftovers.gates, attended }, null, 2)); return 0; }
+      const apart = settingsApart(root, config); // #57
+      if (args.includes('--json')) { out(JSON.stringify({ running, ...sup, ...(damaged ? { damaged } : {}), ownerRequests, gatesOff: leftovers.gates, attended, ...(apart.length ? { settingsApart: apart } : {}) }, null, 2)); return 0; }
       // Stage 5 §4.10: the closed phases turbo skips, until the owner decides in /turbo-adopt
       const lead = leads(config);
       const w = statusWords(lead);
@@ -1576,6 +1577,7 @@ async function main() {
       printOwnerNeeded(root, config);
       printAway(root, config);
       printLeftovers(leftovers, w);
+      for (const line of apartLines(apart, config.lang)) out(line);
       // v0.8: turbo's own failures that wait for the owner's yes (lib/report.mjs)
       const reports = reportsLine(config.lang, { root, lead });
       if (reports) out(reports);

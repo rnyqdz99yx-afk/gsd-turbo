@@ -152,6 +152,12 @@ test('the text view and the pane print the same build lines', async () => {
   assert.ok(formatView(off).split('\n').includes('  Slices   ██░░░░░░░░  1 of 4 · 1 building · 1 waiting · 1 waits for you · 2 tests red on purpose until a later part updates them'), formatView(off));
   assert.deepEqual(buildRows(off.lanes[0].build, 'ru')[0], 'Сборка: собираю куски · куски: слито 1 из 4 · собираются 1 · в очереди 1 · ждут вас 1 · красных по плану тестов: 2 (их обновит одна из следующих частей)');
   assert.deepEqual(pane.buildRows(off.lanes[0].build, 'ru')[0], buildRows(off.lanes[0].build, 'ru')[0]);
+  // v0.13.2: what no later part is known to update is said so, never promised
+  const loose = (unowned) => viewOf(buildLaneProject({ pendingRed: { after: '05-01', fresh: ['test/a.test.js > a', 'a', 'b'], unowned, at: '2026-01-05T00:00:00.000Z' } })).lanes[0].build;
+  assert.deepEqual([loose(['b']).redOffLoose, loose(['a', 'b', 'gone']).redOffLoose, loose([]).redOffLoose], [1, 2, undefined]);
+  for (const [b, en, ru] of [[loose(['b']), '1 test red on purpose until a later part updates it, 1 red test put off until the later parts are built', 'красных по плану тестов: 1 (их обновит одна из следующих частей), красных тестов отложено: 1 (до сборки следующих частей)'], [loose(['a', 'b']), '2 red tests put off until the later parts are built', 'красных тестов отложено: 2 (до сборки следующих частей)']]) {
+    for (const [lang, words] of [['en', en], ['ru', ru]]) for (const rows of [buildRows, pane.buildRows]) assert.ok(rows(b, lang)[0].endsWith(` · ${words}`), rows(b, lang)[0]);
+  }
   // v0.11.0: a session waits out the account's usage limit: the latest reset still ahead, at this machine's clock
   const hhmm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
   const ahead = NOW.getTime() + 90 * 60000;

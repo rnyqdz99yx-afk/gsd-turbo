@@ -145,3 +145,12 @@ test('criticalPath and edgeCosts name the chain that decides and the edge that c
   assert.deepEqual(costs.map((e) => [e.from, e.to, e.kind, e.saves]), [['32-02', '32-03', 'depends', 11], ['32-01', '32-02', 'files', 10]]);
   assert.equal(simulateGraph(plans, edges, { minutes, merge: 1 }).total, 33);
 });
+
+// v0.13.2: dynamic-route folders (Next.js, SvelteKit, Astro): the brackets are part of the name
+test('a path with [brackets] meets only itself, its directory and a glob over it: no false edge between two slices', () => {
+  const page = 'src/app/[id]/page.tsx';
+  for (const other of ['src/app/layout.tsx', 'src/app/[locale]/page.tsx', 'src/app/[id]/form.tsx', 'src/app/i/page.tsx']) assert.equal(pathsMeet(page, other), false, other);
+  for (const other of [page, 'src/app/', 'src/app/[id]/', 'src/app/**', 'src/app/[id]/*.tsx']) assert.equal(pathsMeet(page, other), true, other);
+  const plans = [['05-01', page], ['05-02', 'src/app/[id]/form.tsx'], ['05-03', 'src/app/layout.tsx'], ['05-04', page]].map(([id, file]) => planInfo(`---\nwave: 1\ndepends_on: []\nfiles_modified: [${file}]\n---\n`, id));
+  assert.deepEqual(planEdges(plans), [{ from: '05-01', to: '05-04', kind: 'files', why: page }]);
+});

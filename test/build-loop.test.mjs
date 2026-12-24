@@ -2315,6 +2315,31 @@ test('v0.11.7: the rerun alone off (build.flake_rerun: false), or a red that sta
   assert.ok(red.lines.some((l) => l.endsWith('build: the 1 red test after 05-01 stays red when run again alone')), red.lines.join('\n'));
 });
 
+// GitHub #60 and #58 (v0.13.2): «could not run again alone (the run ended with exit code 2): the owner is asked», three times in
+// one day, and 50 full runs in one phase: neither the build's log nor the card said why
+test('a red that cannot run again alone, and tests that always run whole: the log and the card say why, once', async (t) => {
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') },
+    config: { test: { full: 'node --test && node -e 0' } },
+    slices: { '05-01': { files: files('a') }, '05-02': { files: files('b', { value: 1, expect: 2 }), after: '05-01' } },
+    script: { fixes: [{ files: {}, result: 'nothing to change' }] },
+  });
+  const cards = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q) return false;
+    cards.push(q);
+    answer(r.root, q.id, 2);
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'stopped');
+  const why = 'cannot run the files alone: (root): test.full is not the package test script';
+  assert.ok(r.lines.some((l) => l.endsWith(`build: the 1 red test after 05-02 could not run again alone (${why}): the fixer goes on`)), r.lines.join('\n'));
+  assert.ok(cards[0].details.includes(`the red tests were not run again alone: turbo ${why}`), cards[0].details.join('\n'));
+  const told = r.lines.filter((l) => /not only those the change reaches|targeted tests are off/.test(l));
+  assert.equal(told.length, 1, told.join('\n'));
+});
+
 // Some of a merge's red tests pass when run again alone, others stay red (a time bound missed on a busy machine beside a
 // real break): the log said all of them stay red, and the fixer got them all
 test('a part of a merge\'s red tests passes when run again alone: the log names both, the fixer gets only the ones still red, the others are kept as flakes', async (t) => {

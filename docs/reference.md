@@ -1041,7 +1041,7 @@ The requests, results and inboxes live in `.planning/turbo/run/` (`p<N>-push-req
 
 ## Telegram (optional)
 
-1. Set two environment variables where Claude Code starts, before `/turbo-autonomous` (the supervisor inherits them):
+1. Set two environment variables where Claude Code starts, before `/turbo-autonomous` (the supervisor inherits them; since v0.13.2 only turbo's own commands, the supervisor and a build have them: no session turbo starts, test run, install or git command does):
    - `TURBO_TELEGRAM_TOKEN`: your bot token;
    - `TURBO_TELEGRAM_CHAT`: the chat id to send to (to answer questions there too: your private chat with the bot, see below).
 2. Enable it in `.planning/turbo/config.json`:

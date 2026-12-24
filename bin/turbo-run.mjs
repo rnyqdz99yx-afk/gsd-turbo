@@ -26,6 +26,7 @@ import { runDaemon, resumableLane, resumableLanes, sweepLeftoverTmp } from '../l
 import { comparePhase, inRange, isFinished, rangeLabel } from '../lib/scheduler.mjs';
 import { msg } from '../lib/messages.mjs';
 import { notify, retryingNotify } from '../lib/notify.mjs';
+import { takeTelegramVars, telegramVars } from '../lib/telegram-env.mjs';
 import { PHASE_COMMANDS, PHASE_USAGE, VALUE_FLAGS as PHASE_VALUE_FLAGS, runPhaseCommand } from '../lib/cli-phase.mjs';
 import { ownerRequestFiles } from '../lib/uat.mjs';
 import { nextStep, readProgress } from '../lib/phase-progress.mjs';
@@ -837,7 +838,7 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
   ensureDir(logsDir(root));
   const fd = fs.openSync(path.join(logsDir(root), 'supervisor.log'), 'a');
   const spawnedAt = Date.now();
-  const child = spawn(process.execPath, [SELF, 'daemon', '--project', root, '--mode', r.mode === 'full' ? 'full' : 'safe', ...rangeArgs], { cwd: root, env: sessionFreeEnv(), detached: true, windowsHide: true, stdio: ['ignore', fd, fd] });
+  const child = spawn(process.execPath, [SELF, 'daemon', '--project', root, '--mode', r.mode === 'full' ? 'full' : 'safe', ...rangeArgs], { cwd: root, env: { ...sessionFreeEnv(), ...telegramVars() }, detached: true, windowsHide: true, stdio: ['ignore', fd, fd] });
   let ended = null;
   child.once('exit', (code, signal) => { ended = signal ? `signal ${signal}` : `exit code ${code}`; });
   child.once('error', (e) => { ended = e.code || e.message; });
@@ -2039,4 +2040,6 @@ process.on('uncaughtException', crashed);
 // #24: a reader that stops early (status | head, grep -m, a pager quit) closes the pipe; every command then ends
 // quietly with exit 0, as most CLIs do, never with an EPIPE stack
 quietOnClosedPipe(process.stdout);
+// before anything is started: no child but the ones that send has the bot token (lib/telegram-env.mjs)
+takeTelegramVars();
 main().then((code) => { process.exitCode = code ?? 0; }, crashed);

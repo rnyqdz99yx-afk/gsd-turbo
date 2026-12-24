@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveBin, parseAgents, laneSessionName, buildBgArgs, buildResumeArgs, parseBgLaunch, parseResume, createClaude, sessionFreeEnv, isDaemonDown, daemonAware, buildKickArgs, KICK_NAME, NOT_RUNNING, SERVICE_GONE, goneLine } from '../lib/claude.mjs';
+const NO_BOT = { TURBO_TELEGRAM_TOKEN: '', TURBO_TELEGRAM_CHAT: '' }; // v0.13.2: lib/telegram-env.mjs
 
 const BG_OPTS = { name: 'n', prompt: 'P', systemPrompt: 'S', permissionMode: 'auto' };
 const PLAIN_BIN = { cmd: 'claude', prefix: [], shell: false };
@@ -188,7 +189,7 @@ test('buildBgArgs puts flags before the prompt, disables AskUserQuestion and tur
   const args = buildBgArgs({ name: 'n', prompt: 'P', systemPrompt: 'S', permissionMode: 'bypassPermissions', model: '' });
   const settings = args[args.indexOf('--settings') + 1]; // its content is checked below
   assert.deepEqual(args, ['--bg', '--name', 'n', '--permission-mode', 'bypassPermissions', '--settings', settings, '--disallowedTools', 'AskUserQuestion', '--append-system-prompt', 'S', 'P']);
-  { const { hooks, ...s } = JSON.parse(args[args.indexOf('--settings') + 1]); assert.deepEqual(s, { worktree: { bgIsolation: 'none' }, env: { TURBO_LANE: '1' } }); assert.deepEqual(hooks.PreToolUse.map((e) => e.matcher), ['mcp__.*']); } // v0.10.2: the browser guard
+  { const { hooks, ...s } = JSON.parse(args[args.indexOf('--settings') + 1]); assert.deepEqual(s, { worktree: { bgIsolation: 'none' }, env: { ...NO_BOT, TURBO_LANE: '1' } }); assert.deepEqual(hooks.PreToolUse.map((e) => e.matcher), ['mcp__.*']); } // v0.10.2: the browser guard
   const withModel = buildBgArgs({ name: 'n', prompt: 'P', systemPrompt: 'S', permissionMode: 'auto', model: 'opus' });
   assert.ok(withModel.includes('opus'));
   assert.equal(withModel[withModel.indexOf('--settings') + 1], settings);
@@ -207,7 +208,7 @@ test('buildBgArgs passes --effort right before the prompt when given, nothing wi
 test('buildBgArgs points the lane session\'s TMP, TEMP and TMPDIR at its own temp directory, bg isolation still off', () => {
   const tmpDir = path.resolve('/p/.planning/turbo/run/tmp/p3');
   const args = buildBgArgs({ name: 'n', prompt: 'P', systemPrompt: 'S', permissionMode: 'auto', model: '', tmpDir });
-  { const { hooks, ...s } = JSON.parse(args[args.indexOf('--settings') + 1]); assert.deepEqual(s, { worktree: { bgIsolation: 'none' }, env: { TURBO_LANE: '1', TMP: tmpDir, TEMP: tmpDir, TMPDIR: tmpDir } }); assert.deepEqual(hooks.PreToolUse.map((e) => e.matcher), ['mcp__.*']); } // v0.10.2: the browser guard
+  { const { hooks, ...s } = JSON.parse(args[args.indexOf('--settings') + 1]); assert.deepEqual(s, { worktree: { bgIsolation: 'none' }, env: { ...NO_BOT, TURBO_LANE: '1', TMP: tmpDir, TEMP: tmpDir, TMPDIR: tmpDir } }); assert.deepEqual(hooks.PreToolUse.map((e) => e.matcher), ['mcp__.*']); } // v0.10.2: the browser guard
   assert.equal(args.at(-1), 'P');
 });
 
@@ -274,7 +275,7 @@ test('createClaude prepends the bin prefix and passes per-call timeouts with SIG
   ]);
   assert.equal(calls[0].opts.cwd, '/p');
   const bg = calls[0].args;
-  { const { hooks, ...s } = JSON.parse(bg[bg.indexOf('--settings') + 1]); assert.deepEqual(s, { worktree: { bgIsolation: 'none' }, env: { TURBO_LANE: '1' } }); assert.deepEqual(hooks.PreToolUse.map((e) => e.matcher), ['mcp__.*']); } // v0.10.2: the browser guard
+  { const { hooks, ...s } = JSON.parse(bg[bg.indexOf('--settings') + 1]); assert.deepEqual(s, { worktree: { bgIsolation: 'none' }, env: { ...NO_BOT, TURBO_LANE: '1' } }); assert.deepEqual(hooks.PreToolUse.map((e) => e.matcher), ['mcp__.*']); } // v0.10.2: the browser guard
 });
 
 test('createClaude errors carry CLI output but never the argv', () => {

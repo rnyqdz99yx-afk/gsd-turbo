@@ -12,6 +12,7 @@ import { gatesLeftovers } from '../lib/gates.mjs';
 import { appendInbox } from '../lib/inbox.mjs';
 import { readAnswers, writeAnswers } from '../lib/questions.mjs';
 import { readJson } from '../lib/fsx.mjs';
+const NO_BOT = { TURBO_TELEGRAM_TOKEN: '', TURBO_TELEGRAM_CHAT: '' }; // v0.13.2: lib/telegram-env.mjs
 
 const CLI = path.resolve('bin/turbo-run.mjs');
 const state = (root, ...rest) => path.join(root, '.planning', 'turbo', ...rest);
@@ -75,8 +76,8 @@ test('the lane session gets TURBO_CONTROL_ROOT in its --settings env only when t
     return JSON.parse(args[args.indexOf('--settings') + 1]);
   };
   const control = path.resolve('/projects/app');
-  { const { hooks, ...s } = JSON.parse(JSON.stringify(settings({}))); assert.deepEqual(s, { worktree: { bgIsolation: 'none' }, env: { TURBO_LANE: '1' } }); assert.deepEqual(hooks.PreToolUse.map((e) => e.matcher), ['mcp__.*']); } // v0.10.2: the browser guard
-  assert.deepEqual(settings({ controlRoot: control }).env, { TURBO_LANE: '1', TURBO_CONTROL_ROOT: control });
+  { const { hooks, ...s } = JSON.parse(JSON.stringify(settings({}))); assert.deepEqual(s, { worktree: { bgIsolation: 'none' }, env: { ...NO_BOT, TURBO_LANE: '1' } }); assert.deepEqual(hooks.PreToolUse.map((e) => e.matcher), ['mcp__.*']); } // v0.10.2: the browser guard
+  assert.deepEqual(settings({ controlRoot: control }).env, { ...NO_BOT, TURBO_LANE: '1', TURBO_CONTROL_ROOT: control });
 });
 
 test('lane commands run in a slot keep their state in the control root (turbo-run lane-status, inbox); a wrong root writes nothing', () => {

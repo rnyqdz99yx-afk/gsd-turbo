@@ -121,6 +121,12 @@ test('records that git tracks came with the clone, whatever name they came under
   put(root, `${RUN}/phase-p2.json`, '{}');
   assert.deepEqual([agreed(root, env), agreedHere(root, env)], [true, null]);
 
+  // a name with signs that mean something in git's patterns, and a name turbo never writes
+  for (const name of ['build-p[1].json', 'phase-p[ab].json', 'phase-p[!x].json', 'build-p{1}.json', 'build-p1 .json', 'phase-p1;x.json']) {
+    const c = theirs({ files: { [`${RUN}/${name}`]: '{}' } });
+    assert.ok(fs.existsSync(path.join(c.root, ...RUN.split('/'), name)), name);
+    assert.equal(agreed(c.root, env), false, name);
+  }
   // a file system that does not tell letter cases apart
   const other = theirs().source;
   put(other.root, '.planning/other/lead.json', '{"deploy":true}');

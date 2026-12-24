@@ -401,7 +401,7 @@ With `lanes.mode: "slots"`, a phase ends with the step `integrate`. Its lane, in
 
 - `.planning/turbo/`: the main branch's, always: `answers/`, `adopt.json`, `lanes.json`, `lean-prev.json`, `DECISIONS.md`, the gates files of other phases (`gates/p<X>.json`), and whatever git tracks under `run/`, `logs/` or `locks/`. An answer you give while the phase waits for its merge is never in its way. The phase's own gates file is its own.
 - The [journal](#the-journal-turbo-run-journal) of the leading session and its archive: the main branch's too.
-- `.planning/turbo/config.json`: only the settings that belong to the code come along: `test.*`, `lanes.install`, `lanes.env`, `lanes.preflight`, `uat.boot`, `uat.base_url` and `uat.seed`. Every other one stays as the main branch has it.
+- `.planning/turbo/config.json`: only the settings that belong to the code come along: `test.*`, `lanes.install`, `lanes.env`, `lanes.preflight`, `lanes.gates`, `uat.boot`, `uat.base_url` and `uat.seed`. Every other one stays as the main branch has it.
 
 `turbo-run integrate` puts such a change back in the lane before it takes the main branch in (a `put back: …` line, a note for the phase's later steps); what comes after it, or was there before an update of turbo, the supervisor's merge leaves out. `supervisor.log` names the files and the settings, with the command that shows what the branch had (`git show <commit>:<file>`), and you get one notification. If you do want such a change, make it in the main folder yourself. With `lanes.mode: "checkout"` a phase works in your own checkout and nothing is merged, so this does not apply there.
 

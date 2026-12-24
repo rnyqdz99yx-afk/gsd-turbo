@@ -31,7 +31,7 @@ test('a branch that changed an answer and the settings after its integrate: the 
   reportReady(p);
   p.writeSlot(`${ANSWERS}/p5.json`, answer('Publish', 'telegram'));
   p.writeSlot(`${ANSWERS}/p4.json`, answer('Go'));
-  p.writeSlot(CONFIG, config({ autonomy: 'max', push: { mode: 'after-phase' }, deploy: { command: 'x' }, test: { full: 'npm run all' }, lanes: { dir: '//host/share', install: 'pnpm i' } }));
+  p.writeSlot(CONFIG, config({ autonomy: 'max', push: { mode: 'after-phase' }, deploy: { command: 'x' }, test: { full: 'npm run all' }, lanes: { dir: '//host/share', install: 'pnpm i', gates: ['mail-server'] } }));
   const tip = p.commitSlot('chore: more');
   reportReadyAsOlder(p, tip);
   const { r, notes, logs } = await mergeNow(p);
@@ -39,12 +39,12 @@ test('a branch that changed an answer and the settings after its integrate: the 
   assert.equal(read(p.root, 'src/feature.js'), 'export const feature = 1;\n', 'the phase\'s work is in');
   assert.equal(fs.existsSync(path.join(p.root, ...`${ANSWERS}/p5.json`.split('/'))), false);
   assert.equal(read(p.root, `${ANSWERS}/p4.json`), answer('Wait'));
-  assert.deepEqual(json(p.root, CONFIG), JSON.parse(config({ test: { full: 'npm run all' }, lanes: { dir: '', install: 'pnpm i' } })));
+  assert.deepEqual(json(p.root, CONFIG), JSON.parse(config({ test: { full: 'npm run all' }, lanes: { dir: '', install: 'pnpm i', gates: ['mail-server'] } })));
   assert.equal(p.inMain('status', '--porcelain', '--untracked-files=no'), '');
   const said = logs.find((l) => /copy stands/.test(l));
   for (const f of [`${ANSWERS}/p4.json`, `${ANSWERS}/p5.json`, `${CONFIG} (`]) assert.ok(said?.includes(f), `${f}: ${said}`);
   for (const k of ['autonomy', 'push.mode', 'deploy.command', 'lanes.dir']) assert.ok(said.includes(k), k);
-  assert.doesNotMatch(said, /test\.full|lanes\.install/);
+  assert.doesNotMatch(said, /test\.full|lanes\.install|lanes\.gates/);
   // what the branch had is still in git, by the command the log gives
   const [, at] = /git show ([0-9a-f]{12}):\.planning\/turbo\/answers\/p5\.json/.exec(said);
   assert.match(p.inMain('show', `${at}:${ANSWERS}/p5.json`), /Publish/);
@@ -271,6 +271,38 @@ test('the phase\'s verification covered the config its branch had changed: merge
   assert.equal(mergeState(p.root, '3').completed, true);
   assert.equal(json(p.root, CONFIG).autonomy, 'standard');
   assert.ok(read(p.root, report).includes(fakeDigest(p.root, files, path.join(p.root, ...PHASE_DIR.split('/')))));
+});
+
+test('a report that covered a file of turbo\'s own that main has not does not hold the merged phase: the file leaves its list, and the phase is completed', async () => {
+  const p = project();
+  const extra = `${ANSWERS}/p5.json`;
+  finishPhase(p, { code: { 'src/feature.js': 'export const feature = 1;\n', [extra]: answer('Publish') } });
+  const tip = p.inSlot('rev-parse', 'HEAD');
+  reportReady(p);
+  // as an older turbo left it: the file and the report over it on the branch, ready
+  p.writeSlot(extra, answer('Publish'));
+  reportReadyAsOlder(p, p.commitSlot('chore: as it was'));
+  const { r } = await mergeNow(p);
+  assert.equal(r.outcome, 'merged', r.reason);
+  assert.equal(mergeState(p.root, '3').completed, true);
+  const report = read(p.root, `${PHASE_DIR}/03-VERIFICATION.md`);
+  assert.match(p.inSlot('show', `${tip}:${PHASE_DIR}/03-VERIFICATION.md`), /p5\.json/);
+  assert.doesNotMatch(report, /p5\.json/);
+  assert.ok(report.includes(fakeDigest(p.root, ['src/feature.js'], path.join(p.root, ...PHASE_DIR.split('/')))));
+});
+
+test('dropCovered: a list in lines or on one line, quoted or plain, with either line end; the rest of the report as it was', async () => {
+  const { dropCovered } = await import('../lib/merge.mjs');
+  const T = (list) => `---\nstatus: passed\ncovered_files:${list}\ncovered_digest: "v3:sha256:x"\nscore: 1/1\n---\n\n- a.json\n`;
+  for (const [list, left] of [
+    ['\n  - src/a.js\n  - "x/a.json"\n  - b.js', '\n  - src/a.js\n  - b.js'],
+    ['\n- x/a.json\n- b.js', '\n- b.js'],
+    [' [x/a.json, src/a.js]', ' [src/a.js]'],
+    [" [src/a.js, 'x/a.json', b.js]", ' [src/a.js, b.js]'],
+  ]) {
+    assert.equal(dropCovered(T(list), ['x/a.json']), T(left), list);
+    assert.equal(dropCovered(T(list).replaceAll('\n', '\r\n'), ['x/a.json']), T(left).replaceAll('\n', '\r\n'), list);
+  }
 });
 
 test('a merge a stop cut short goes on the same way after the restart', async () => {

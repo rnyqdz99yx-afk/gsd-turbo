@@ -1284,9 +1284,16 @@ test('a supervisor that starts while a lane fixes red CI relaunches its lost ses
   assert.equal(h.launched.length, 2, h.logs.join('\n'));
   s.lanes['1'].forceRelaunch = true;
   h.advance(1);
+  const again = [];
+  const follow = h.ctx.deps.mergeFollowUp;
+  h.ctx.deps.mergeFollowUp = (ctx, lane, opts) => {
+    again.push(opts?.again === true);
+    return follow(ctx, lane, opts);
+  };
   s = await tick(s, h.ctx);
   assert.equal(h.launched.length, 3, h.logs.join('\n'));
   assert.equal(s.lanes['1'].forceRelaunch, false);
+  assert.deepEqual(again, [true], 'the follow-up hears of the resume too: a push that stopped meanwhile is asked for again');
 });
 
 // The same reader: the merge says «integrate again» or «CI is red» once per ready record, and the wake it asks for lived

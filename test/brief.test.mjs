@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { NOT_READ_AT_START, NO_WAY_LINE, briefText, capPage, nextSteps, spans } from '../lib/brief.mjs';
+import { agree } from './helpers/agree.mjs';
 import { buildProject } from './helpers/build-fake.mjs';
 import { setManager } from './helpers/fake-gsd.mjs';
 import { fakeSlot } from './helpers/slots.mjs';
@@ -218,7 +219,7 @@ test('0.11.16: the brief names an owner request file once, and of many only thos
 });
 
 test('v0.10.0: brief --session-start prints the page, framed, for a project turbo runs in; nothing anywhere else, exit 0 always', () => {
-  const home = tmpDir('home');
+  const home = process.env.CLAUDE_CONFIG_DIR; // the one buildProject's yes lies in
   const run = (cwd, env = {}) => spawnSync(process.execPath, [BIN, 'brief', '--session-start'], { cwd, encoding: 'utf8', windowsHide: true, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: home, ...env } });
   const silent = (r, why) => {
     assert.equal(r.status, 0, `${why}: ${r.stderr}`);
@@ -260,7 +261,7 @@ test('v0.10.0: brief keeps GSD\'s phase list while the roadmap and the phase fil
   const core = gsdCoreDir(p.root);
   const manager = (v) => setManager(core, { milestone_version: v, phases: [{ number: '5', name: 'Demo Feature', dep_phases: [], deps_display: '', phase_complete: false, disk_status: 'planned', verification_status: 'missing', is_active: true }] });
   writeLaneStatus(p.root, '5', 'needs-owner', { reason: 'x' });
-  const run = (...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home') } });
+  const run = (...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '' } });
   manager('v1.0');
   assert.match(run().stdout, /## Milestone v1\.0\n/);
   // GSD would answer otherwise now, but nothing GSD reads changed: the kept list
@@ -280,7 +281,8 @@ test('a project set up and never run gets no page at a session start, whatever w
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), '{}');
   for (const f of ['brief-phases.json', 'closed-phases.json']) fs.writeFileSync(path.join(dir, f), '{}');
-  const env = { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', TURBO_UPDATE_CHECK: 'off', CLAUDE_CONFIG_DIR: tmpDir('home') };
+  agree(root);
+  const env = { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', TURBO_UPDATE_CHECK: 'off' };
   const start = () => spawnSync(process.execPath, [BIN, 'brief', '--session-start'], { cwd: root, encoding: 'utf8', windowsHide: true, env, timeout: 60000 }).stdout;
   assert.equal(start(), '');
   fs.writeFileSync(path.join(dir, 'p1.json'), '{"status":"done"}');
@@ -303,7 +305,7 @@ test('turbo-run brief prints the page of a project from its own records, and --j
   ] });
   appendInbox(p.root, '5', { kind: 'note', by: 'owner', text: 'no role of this phase deploys anything' });
   writeLaneStatus(p.root, '5', 'needs-owner', { reason: 'a live step is the owner\'s' });
-  const run = (...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env: { ...process.env, CLAUDE_CONFIG_DIR: tmpDir('home') } });
+  const run = (...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env: { ...process.env } });
   const r = run();
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, new RegExp(`^# turbo brief: ${path.basename(p.root)} \\(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC\\)\\n\\ngsd-turbo \\d+\\.\\d+\\.\\d+ · GSD core 1\\.16\\.0 \\(tested\\)\\n`));
@@ -318,7 +320,7 @@ test('turbo-run brief prints the page of a project from its own records, and --j
 test('v0.12.0: the brief names /turbo-config in one line while the config has no way of working, and not once it has one', () => {
   const p = buildProject();
   const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
-  const env = { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CONFIG_DIR: tmpDir('home') };
+  const env = { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '' };
   const runIn = (cwd, ...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd, encoding: 'utf8', windowsHide: true, env });
   const run = (...args) => runIn(p.root, ...args);
   const named = (r) => {
@@ -389,6 +391,7 @@ test('the brief names a newer turbo once, above the milestone, in the page and a
   const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
   const { file, env } = updateHome();
   const known = fs.readFileSync(file, 'utf8');
+  agree(p.root, { home: env.CLAUDE_CONFIG_DIR });
   const run = (...args) => spawnSync(process.execPath, [BIN, ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env });
   for (const args of [['brief'], ['brief', '--session-start']]) {
     const r = run(...args);
@@ -405,7 +408,10 @@ test('the brief names a newer turbo once, above the milestone, in the page and a
 
 test('the brief says nothing of an update when none is known, when turbo is up to date, in a lane, switched off, or when a record cannot be read', () => {
   const p = ranProject();
-  const run = (env, ...args) => spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env });
+  const run = (env, ...args) => {
+    agree(p.root, { home: env.CLAUDE_CONFIG_DIR });
+    return spawnSync(process.execPath, [BIN, 'brief', ...args], { cwd: p.root, encoding: 'utf8', windowsHide: true, env });
+  };
   const now = new Date().toISOString();
   // the pair the other cases take one thing away from
   assert.deepEqual(updateLines(run(updateHome().env)), [UPDATE]);
@@ -435,6 +441,7 @@ test('a session start makes the daily look once, detached: the page is there whi
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   t.after(() => { for (const s of asked) s.destroy(); server.close(); });
   const { file, env } = updateHome({ check: null });
+  agree(p.root, { home: env.CLAUDE_CONFIG_DIR });
   env.TURBO_UPDATE_REPO = `git://127.0.0.1:${server.address().port}/turbo`;
   // this process answers nobody while spawnSync blocks it: a page that waited for the look would never come
   const start = () => spawnSync(process.execPath, [BIN, 'brief', '--session-start'], { cwd: p.root, encoding: 'utf8', windowsHide: true, env, timeout: 60000 });

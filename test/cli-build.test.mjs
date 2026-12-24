@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { agree } from './helpers/agree.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { ISOLATED } from './helpers/slots.mjs';
 import { buildProject } from './helpers/build-fake.mjs';
@@ -21,6 +22,7 @@ const BIN = fileURLToPath(new URL('../bin/turbo-run.mjs', import.meta.url));
 const HOME = tmpDir('cli-build-home');
 
 function run(root, args, env = {}) {
+  agree(root, { home: HOME });
   const e = { ...ISOLATED, CLAUDE_CONFIG_DIR: HOME, TURBO_LANE: '', TURBO_BUILD_LANE: '', ...env };
   delete e.NODE_TEST_CONTEXT;
   const r = spawnSync(process.execPath, [BIN, ...args, '--project', root], { cwd: root, env: e, encoding: 'utf8', windowsHide: true, timeout: 120000 });

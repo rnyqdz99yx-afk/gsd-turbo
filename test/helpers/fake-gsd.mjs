@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { agree } from './agree.mjs';
 
-// A stub gsd-tools.cjs at the project-local install path; answers the verbs turbo uses (G15). manager: what
+// A stub gsd-tools.cjs at the project-local install path, which turbo runs once somebody agreed to its work there (agree); answers the verbs turbo uses (G15). manager: what
 // init manager prints (setManager changes it later); verification status reads the status: line of the phase
 // directory's *-VERIFICATION.md frontmatter (missing without one). Stage 6 B4 (the build path): init phase-op,
 // query state.begin-phase / phase.complete / uat.complete-session, commit <msg> --files, verify plan-structure and
@@ -12,6 +13,7 @@ export function fakeGsdCore(root, { hooks = {}, goal = 'Ship the demo feature', 
   fs.writeFileSync(path.join(core, 'VERSION'), `${version}\n`);
   if (manager) setManager(core, manager);
   // function replacers: "$&" and the like inside the JSON are never expanded
+  agree(root);
   fs.writeFileSync(path.join(core, 'bin', 'gsd-tools.cjs'), STUB.replace('__HOOKS__', () => JSON.stringify(hooks)).replace('__GOAL__', () => JSON.stringify(goal)));
   return core;
 }

@@ -13,7 +13,7 @@ This session is the controller of the run and turbo is its worker. The `turbo-co
 
 **Where Claude leads the project** (`lead: true`: the page this session started with says so, and `turbo-run config show --json` has it) you run this skill yourself, unasked, and its output is for you: tell the user in plain words what it means. Whatever a point below gives the user to type, start, stop or open, you do; the report of the start flow (its point 7) is then two or three sentences: what runs, what needs them, and that they can write here at any time; its question about starting again after a restart of the computer stays. Start no run that the user stopped (`stopped at the user's word` in the status) or put off (a rule in the journal) before they say so. Follow **The full way** of the `turbo-controller` skill.
 
-**`asksHere` is true** in `turbo-run config show --json`: this project came with its settings from somewhere else (a clone, another computer), and nobody has agreed here to what Claude does in it. Whatever the arguments, before anything else run `Skill(skill="turbo-config", args="first-run")`; `turbo-run start` refuses until then.
+**`asksHere` is true** in `turbo-run config show --json`: this project came with its settings from somewhere else (a clone, another computer), and nobody has agreed here to what Claude and turbo do in it. Whatever the arguments, before anything else run `Skill(skill="turbo-config", args="first-run")`; `turbo-run start` and every other command that runs something of the project refuse until then. When the user says no there, stop.
 
 ## First: back from away mode?
 

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { agree } from './helpers/agree.mjs';
 import { sandboxTmp, tmpDir } from './helpers/tmp.mjs';
 import { SITTING_PLAN } from './helpers/plans.mjs';
 import { GUARD_SCRIPT, laneSessionName, projectHash } from '../lib/claude.mjs';
@@ -56,7 +57,7 @@ const pidExists = (pid) => { try { process.kill(pid, 0); return true; } catch { 
 function plainProject() {
   const root = tmpDir('cli');
   fs.mkdirSync(path.join(root, '.planning'));
-  return root;
+  return agree(root);
 }
 
 // Stand-ins written into the fake project; they run as CommonJS scripts.
@@ -183,6 +184,7 @@ function fakeProject({
   fs.mkdirSync(path.join(home, 'agents'), { recursive: true });
   fs.writeFileSync(path.join(home, 'agents', 'turbo-uat.md'), 'x');
   const env = { ...process.env, TURBO_LANE: '', TURBO_ATTEND_SETTLE_MS: '0', [PATH_KEY]: `${bin}${path.delimiter}${process.env[PATH_KEY]}`, CLAUDE_CONFIG_DIR: path.join(root, 'claude-home') };
+  for (const home of [env.CLAUDE_CONFIG_DIR, undefined]) agree(root, { home }); // the commands' home, and this process's
   return {
     root,
     bin,
@@ -1642,8 +1644,7 @@ test('lane-status N needs-owner with no owner question waiting hints at turbo-ru
 });
 
 test('review 1 (MAJOR 1): resume drops the phase\'s lane questions not yet delivered, so a stale one never blocks or answers the restarted step', () => {
-  const root = tmpDir('cli');
-  fs.mkdirSync(path.join(root, '.planning'));
+  const root = plainProject();
   askOwner(root, '4', { action: 'Plug the phone in.' }, { lang: 'en' });
   const out = run(['resume', '4'], root);
   assert.match(out, /^dropped questions: ask-1 \(the restarted step asks again\)$/m);
@@ -1827,7 +1828,7 @@ test('attend N where Claude leads the project: the leading session takes the slo
   p.setClaude({ agents: [{ id: 'abc111', name: laneSessionName(p.root, '4'), cwd: slot(1), state: 'working' }] });
   const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
   fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), lead: true }));
-  fs.writeFileSync(path.join(runDirOf(p.root), 'lead.json'), '{"deploy":false}');
+  agree(p.root, { home: p.env.CLAUDE_CONFIG_DIR, lead: true });
   const me = '11111111-2222-4333-8444-555555555555';
   const attend = (id) => runAsync(['attend', '4'], p.root, { ...env, CLAUDE_CODE_SESSION_ID: id });
   let r = await attend(me);
@@ -1976,6 +1977,7 @@ test('start (slots mode, doctor full): every unfinished phase of the range parke
 test('start: no parked warning where parking holds nothing (doctor safe: one lane in this checkout, which launches a parked phase)', async (t) => {
   const p = parkedStartProject(t);
   const home = path.join(p.root, 'empty-home');
+  agree(p.root, { home });
   fs.mkdirSync(home, { recursive: true });
   const r = await runAsync(['start', '--only', '45'], p.root, { ...p.env, CLAUDE_CONFIG_DIR: home });
   assert.match(r.stdout, /^warn lanes\.mode slots needs full mode/m, r.stdout + r.stderr);

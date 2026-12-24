@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { agree } from './helpers/agree.mjs';
 import { tmpGitRepo } from './helpers/tmp.mjs';
 import { fakeGsdCore } from './helpers/fake-gsd.mjs';
 import { effortHome } from './helpers/effort-gsd.mjs';
@@ -30,6 +31,7 @@ function cliProject({ config = { workflow: { auto_advance: true }, context_windo
   const h = effortHome(effort);
   const env = { ...process.env, TURBO_LANE: '', GIT_CONFIG_GLOBAL: path.join(root, '.git', 'no-global-config'), GIT_CONFIG_NOSYSTEM: '1', CLAUDE_CONFIG_DIR: h.claudeDir, HOME: h.home, USERPROFILE: h.home };
   delete env.TURBO_CONTROL_ROOT;
+  agree(root, { home: h.claudeDir });
   const cli = (args, extra = {}) => {
     const r = spawnSync(process.execPath, [CLI, ...args], { cwd: root, env: { ...env, ...extra }, encoding: 'utf8', windowsHide: true, timeout: 120000 });
     return { code: r.status, out: r.stdout, err: r.stderr, lines: r.stdout.split(/\r?\n/).filter(Boolean) };

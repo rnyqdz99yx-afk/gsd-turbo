@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { gsdCoreDir } from '../lib/paths.mjs';
 import { sessionFreeEnv } from '../lib/claude.mjs';
+import { agreeToWork } from '../lib/agreed.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/turbo-run.mjs', import.meta.url));
 const args = process.argv.slice(2);
@@ -195,6 +196,7 @@ const crashSnapshot = (p, state, pid) => ({
 
 // One phase built by `turbo-run build <p>`, its output mirrored; open cards answered with option 1 every 10 s.
 async function buildPhase(p) {
+  agreeToWork(dir); // whoever runs the demo made this project a moment ago
   const env = sessionFreeEnv();
   const answered = new Set();
   const once = async (resume) => {

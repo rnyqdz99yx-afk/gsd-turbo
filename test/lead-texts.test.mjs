@@ -11,7 +11,7 @@ import { haltQuestion, stepPrompt } from '../lib/build.mjs';
 import { LEAD_ASK_RULE, laneSystemPrompt } from '../lib/lane-prompt.mjs';
 import { ownerQuestionText } from '../lib/roles.mjs';
 import { describeConfig, notesFor, planChanges, SET_UP, WAYS } from '../lib/workflow-config.mjs';
-import { DEFAULTS, agreeHere, deepMerge, initConfig } from '../lib/config.mjs';
+import { DEFAULTS, deepMerge, initConfig } from '../lib/config.mjs';
 import { leadOffer } from '../lib/lead-offer.mjs';
 import { withoutCommands } from '../lib/lead.mjs';
 import { MESSAGE_KEYS, msg } from '../lib/messages.mjs';
@@ -23,6 +23,7 @@ import { LEAD_TEXTS, TEXTS } from '../lib/telegram.mjs';
 import { ownerRequest } from '../lib/uat.mjs';
 import { updateNotice } from '../lib/update.mjs';
 import { LEAD_TEXT, TEXT, buildView, formatView, openQuestions } from '../lib/view.mjs';
+import { agree } from './helpers/agree.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
 // v0.13.0: where Claude leads the project (config lead) whatever a person reads names no turbo command and no window to
@@ -112,7 +113,7 @@ function sittingProject(lead, lang = 'en') {
   const root = tmpDir('sitting');
   fs.mkdirSync(path.join(root, '.planning', 'phases', '93-live'), { recursive: true });
   initConfig(root, { lang, lead });
-  agreeHere(root);
+  agree(root, { lead: true });
   const plan = `---\nphase: 93-live\nplan: 01\n---\n<tasks>\n<task type="checkpoint:human-action" gate="blocking-human">\n  <name>Task 2: Live sitting</name>\n  <action>The orchestrator conducts this live sitting together with the owner.</action>\n  <instructions>The live sitting needs the owner's replies while it runs.</instructions>\n  <resume-signal>Type "done"</resume-signal>\n</task>\n</tasks>\n`;
   fs.writeFileSync(path.join(root, '.planning', 'phases', '93-live', '93-01-PLAN.md'), plan);
   return root;
@@ -176,7 +177,7 @@ test('the build\'s and the push card, the acceptance request, the way back from 
     for (const hits of [[{ file: 'a.log', kind: 'forbidden name *.log', hash: 'h1' }], [{ file: '.env', kind: 'forbidden name .env', hash: 'h2' }, { file: 'a.js', line: 3, kind: 'credential assignment', hash: 'h3' }]]) {
       const root = tmpDir('push');
       initConfig(root, { lead: true, lang });
-      agreeHere(root);
+      agree(root, { lead: true });
       raisePushCard(root, '93', { refusal: 'r1', sha: 'a'.repeat(40), remote: 'origin', branch: 'main', findings: hits.map(({ file, kind }) => ({ file, kind })), allowable: hits }, { lang });
       const q = readQuestions(root, '93')[0];
       for (const t of [q.question, q.context, ...q.options.flatMap((o) => [o.label, o.description])]) clean(t, `push ${lang}`);
@@ -226,7 +227,7 @@ test('what the settings say, the screen that asks for the yes and the notes of t
 function busyProject(lang, lead) {
   const root = tmpDir('busy');
   initConfig(root, { lang, lead });
-  agreeHere(root);
+  agree(root, { lead: true });
   const run = path.join(root, '.planning', 'turbo', 'run');
   const put = (name, v) => {
     fs.mkdirSync(path.dirname(path.join(run, name)), { recursive: true });
@@ -251,7 +252,7 @@ test('turbo-run status and the live view of a busy project: with lead nothing to
   for (const lang of LANGS) {
     for (const lead of [true, false]) {
       const root = busyProject(lang, lead);
-      const r = spawnSync(process.execPath, [path.resolve('bin/turbo-run.mjs'), 'status'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, CLAUDE_CONFIG_DIR: tmpDir('home'), CLAUDE_CODE_SESSION_ID: 'abcdef123456', TURBO_LANE: '', TURBO_BUILD_LANE: '' }, timeout: 60000 });
+      const r = spawnSync(process.execPath, [path.resolve('bin/turbo-run.mjs'), 'status'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, CLAUDE_CODE_SESSION_ID: 'abcdef123456', TURBO_LANE: '', TURBO_BUILD_LANE: '' }, timeout: 60000 });
       assert.equal(r.status, 0, r.stderr);
       for (const re of [/attended: phase 1/, /stopped \(noProgress\)/, /usage limit/, /parked: phase 9/, lang === 'ru' ? /вопрос к вам: фаза 3/ : /owner question: phase 3/, lang === 'ru' ? /режим «ушёл»/ : /away: since/, lang === 'ru' ? /принято автоматически: фаза 5/ : /auto-answered: phase 5/, lang === 'ru' ? /отправка отклонена: фаза 6/ : /push refused: phase 6/]) assert.match(r.stdout, re);
       if (lead) for (const l of r.stdout.split('\n')) clean(l, `status ${lang}`);

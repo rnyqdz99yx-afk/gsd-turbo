@@ -195,6 +195,11 @@ test('nextReady: a diamond, the longest remaining chain first, seats', () => {
   assert.deepEqual(nextReady(seats), ['33-03', '33-04']);
   setSlice(seats, '33-02', 'owner', {}, now);
   assert.deepEqual(nextReady(seats), ['33-03', '33-04', '33-05'], 'an owner slice takes no seat');
+  // #62: a slice whose builder is done waits for its merge without a seat; told to finish it, it has one again
+  setSlice(seats, '33-02', 'running', { built: now.toISOString() }, now);
+  assert.deepEqual(nextReady(seats), ['33-03', '33-04', '33-05']);
+  setSlice(seats, '33-02', 'running', { built: null }, now);
+  assert.deepEqual(nextReady(seats), ['33-03', '33-04']);
 });
 
 test('nextReady stops', () => {

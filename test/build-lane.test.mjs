@@ -359,3 +359,15 @@ test('waitBuildPaused waits for the runner to go', async () => {
     again.release();
   }
 });
+
+test('the last error of a build\'s log: its last Error line near the end, masked; none when the log says none', () => {
+  const p = buildProject();
+  const deps = buildLaneDeps(p.root, loadConfig(p.root));
+  assert.equal(deps.lastError('5'), '');
+  fs.mkdirSync(path.dirname(buildLogFile(p.root, '5')), { recursive: true });
+  fs.writeFileSync(buildLogFile(p.root, '5'), ['phase 5 build: resumes at step review', 'Error: an old one', 'TypeError: cannot read ghp_' + 'a1B2'.repeat(9), '    at runStep (file:///x/build.mjs:1:1)', '', 'Node.js v22.0.0', ''].join('\n'));
+  assert.match(deps.lastError('5'), /^TypeError: cannot read /);
+  assert.ok(!deps.lastError('5').includes('a1B2a1B2'));
+  fs.writeFileSync(buildLogFile(p.root, '5'), 'phase 5 build: closed\n');
+  assert.equal(deps.lastError('5'), '');
+});

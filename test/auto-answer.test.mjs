@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
-import { DECISION_PLAN, VERIFY_PLAN, ACTION_PLAN, SITTING_PLAN, writePhase } from './helpers/plans.mjs';
+import { DECISION_PLAN, DEPLOY_DECISION_PLAN, VERIFY_PLAN, ACTION_PLAN, SITTING_PLAN, writePhase } from './helpers/plans.mjs';
 import { DEFAULTS } from '../lib/config.mjs';
 import { askOwner, buildQuestion, classifyQuestions, laneQuestion, readAnswers, readQuestions, refreshQuestions, stopQuestion, writeQuestions } from '../lib/questions.mjs';
 import { parseCheckpoints } from '../lib/checkpoints.mjs';
 import { AnswerRefused, answerQuestion, applyStandingRule, deliveryMessage, laneDeliveryMessage, preAnswerText, undoAutoAnswer, withdrawAnswer } from '../lib/answers.mjs';
-import { autoAnswerMinutes, autoChoice, autoTick, denied, deniedPlan } from '../lib/auto-answer.mjs';
+import { autoAnswerMinutes, autoChoice, autoTick, denied, deniedPlan, outsideDeployRule } from '../lib/auto-answer.mjs';
 import { relaxCard } from '../lib/annotate.mjs';
 import { readInbox } from '../lib/inbox.mjs';
 import { writeAttend } from '../lib/attend.mjs';
@@ -48,6 +48,33 @@ test('autoChoice never takes: a physical action, a blocking-human gate, no or se
   assert.equal(autoChoice(Q(), [{ id: 'other', by: 'auto' }]).option, 1, 'another question\'s record counts not');
   assert.match(skip(Q({ state: 'answered' })), /not open/);
   assert.match(skip(Q({ kind: 'human-verify', options: [opt('Later', { defer: true })] })), /accept/);
+});
+
+// v0.13.3: the rule took one word of the deny list's deploy entry for a deploy, and that list holds back whatever lets
+// something out into the world
+test('the standing deploy rule covers a deploy by its own narrow list, English and Russian; what is published for good, told to customers or done to the domain is asked, also beside a deploy', () => {
+  const lane = (question, context = '', options = []) => ({ source: 'lane', gate: 'blocking', question, context, options });
+  for (const [question, context] of [
+    ['Deploy this version to production?', 'All checks are green. Users get it today.'],
+    ['Deploy to production now?', 'The script takes a snapshot of the server first, checks /health after it and rolls back when the check fails.'],
+    ['Deploy to production now?', 'A backup of the database is made before, and it is restored when the health check fails.'],
+    ['The new version is ready to be deployed to the server', 'Run the deploy script, then open /health and see ok.'],
+    ['Redeploy the site?', 'npm run build is green; the public address has to answer 200.'],
+    ['Roll the new version out?'], ['Put the new version on the server?'], ['Release version 2.1 to production?'], ['Is the deployment of 2.1 done?'],
+    ['Выкатить эту версию на прод?', 'Все проверки зелёные, пользователи получат её сегодня.'], ['Задеплоить версию 2.1?'], ['Поставить новую версию на сервер?'],
+    ['Раскатываем обновление?', 'Скрипт сначала делает снапшот сервера, потом проверяет /health и откатывает версию при провале.'],
+  ]) assert.equal(outsideDeployRule(lane(question, context)), null, question);
+  for (const question of [
+    'Publish the package to npm for everybody? A published version stays for good.', 'Make the repository public?', 'Send the newsletter to all customers?', 'Submit the app to the App Store?',
+    'Point the DNS of the domain to the new host?', 'Release the lock?', 'Restart the server?', 'Open the firewall?', 'Which production database?', 'Copy the user table to the server?',
+    'Опубликовать пакет?', 'Сделать репозиторий открытым?', 'Разослать письмо клиентам?', 'Отправить приложение в магазин?', 'Переключить домен на новый сервер?', 'Выпустить прошивку?', 'Откатить версию?',
+  ]) assert.equal(outsideDeployRule(lane(question)), 'nothing in it says that it is a deploy', question);
+  for (const question of [
+    'Deploy, then publish the package?', 'Deploy the site and make the repository public?', 'Deploy and announce it?', 'Deploy and send the newsletter?', 'Deploy, then switch the domain?', 'Roll out and submit it to the App Store?',
+    'Выкатить и опубликовать пакет?', 'Задеплоить и открыть репозиторий?', 'Выкатить и разослать письма?', 'Выкатить и переключить домен?',
+  ]) assert.match(outsideDeployRule(lane(question)), /^it is about more than a deploy: /, question);
+  // the words an option carries count as well
+  assert.match(outsideDeployRule(lane('Deploy now?', '', [opt('Deploy', { description: 'The package is published as well.' })])), /more than a deploy: published/);
 });
 
 test('the deny list is a safety net over the question, its context and every option', () => {
@@ -180,9 +207,16 @@ test('an automatic answer that is due right after the owner withdrew theirs neve
   notes.length = 0;
   withdrawAnswer({ root, phase: '32', id: '32-09-t2', now: later(90), laneRunning: true });
   for (const min of [90, 91, 92, 5000]) assert.deepEqual(await autoTick(ctx, later(min)), [], String(min));
-  // nor the standing deploy rule, also when the plan writes the checkpoint anew
-  classifyQuestions(root, '32', '32-09-t2=consent:deploy');
-  assert.deepEqual(applyStandingRule({ root, phase: '32', config: ctx.config, now: later(5001), laneRunning: true }), []);
+  // nor the standing deploy rule (a card it would answer: a deploy by its own words), also when the plan writes the
+  // checkpoint anew
+  const taken = project({ autonomy: 'max', deploy: { command: 'a', snapshot: 'b', health: 'c', rollback: 'd' } }).root;
+  writePhase(taken, '32-auth', { '32-09-PLAN.md': DEPLOY_DECISION_PLAN });
+  refreshQuestions(taken, '32', { now: T0 });
+  answerQuestion({ root: taken, phase: '32', id: '32-09-t2', option: 2, by: 'session', now: later(1), laneRunning: true });
+  withdrawAnswer({ root: taken, phase: '32', id: '32-09-t2', now: later(90), laneRunning: true });
+  classifyQuestions(taken, '32', '32-09-t2=consent:deploy');
+  assert.deepEqual(applyStandingRule({ root: taken, phase: '32', config: ctx.config, now: later(5001), laneRunning: true }), []);
+  assert.equal(readQuestions(taken, '32').find((q) => q.id === '32-09-t2').state, 'open');
   const file = path.join(root, '.planning', 'phases', '32-auth', '32-09-PLAN.md');
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('Select the authentication provider', 'Select the session store'));
   refreshQuestions(root, '32', { now: later(5002) });

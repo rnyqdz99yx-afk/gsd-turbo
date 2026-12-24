@@ -95,6 +95,35 @@ export const VERIFY_PLAN = `${head('10', 3)}<tasks>
 </tasks>
 `;
 
+// The same two checkpoints, each a deploy by its own words: what the owner's standing deploy rule covers (v0.13.3)
+export const DEPLOY_DECISION_PLAN = DECISION_PLAN.replace(/<task type="checkpoint:decision"[^]*?<\/task>/, `<task type="checkpoint:decision" gate="blocking" auto_select="now">
+  <decision>Deploy the new version of the site</decision>
+  <context>
+    The build is ready. The deploy takes two minutes.
+  </context>
+  <options>
+    <option id="later">
+      <name>Later</name>
+      <pros>Nothing changes today</pros>
+      <cons>The fix waits</cons>
+    </option>
+    <option id="now">
+      <name>Deploy now</name>
+      <pros>The fix goes out</pros>
+      <cons>A short restart</cons>
+    </option>
+  </options>
+  <resume-signal>Select: later or now</resume-signal>
+</task>`);
+export const DEPLOY_VERIFY_PLAN = VERIFY_PLAN.replace(/<task type="checkpoint:human-verify"[^]*?<\/task>/, `<task type="checkpoint:human-verify" gate="blocking">
+  <what-built>The new version is ready to deploy to the server</what-built>
+  <how-to-verify>
+    1. The health address answers 200
+    2. The page shows the new version number
+  </how-to-verify>
+  <resume-signal>Type "approved" or describe what is wrong</resume-signal>
+</task>`);
+
 export const ACTION_PLAN = `${head('11', 3)}<tasks>
 
 <task type="auto">

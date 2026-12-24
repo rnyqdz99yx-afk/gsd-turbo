@@ -47,6 +47,29 @@ test('msg renders phasesParked in en and ru: the parked phase and the command th
   }
 });
 
+// review of 2026-12-24: where Claude leads, the words that take commands out of turbo's reasons also cut the owner's own
+// question («Нужно от вас: затем нажмите «Сделано»») and took the bracket turbo's reason is recognised by
+test('where Claude leads, an owner\'s question and option keep their commands; turbo\'s own reason comes in words, without its ids', () => {
+  const lead = { lead: true };
+  const ask = 'Нужно от вас: выполните `turbo-run park 3 --undo` в терминале, затем нажмите «Сделано»';
+  assert.ok(msg('ru', 'questionsReady', { phase: '3', n: 1, list: ask }, lead).body.startsWith(`${ask}. `));
+  const auto = msg('ru', 'autoAnswered', { question: 'Что убрать?', option: 'Убрать /turbo-autonomous, оставить остальное', undo: 'turbo-run answer 3 ask-1 --undo' }, lead).body;
+  assert.ok(auto.startsWith('Что убрать? → Убрать /turbo-autonomous, оставить остальное. '), auto);
+  const lost = 'the answers to ask-1 did not reach session abc123 (claude stop failed: timed out)';
+  assert.equal(msg('ru', 'laneNeedsOwner', { phase: '3', reason: lost }, lead).body, 'ваши ответы не дошли до сессии фазы. Остальное — в чате проекта с Claude.');
+  assert.equal(msg('en', 'laneNeedsOwner', { phase: '3', reason: lost }, lead).body, "your answers did not reach the phase's session. The rest is in the project's chat with Claude.");
+});
+
+test('several parked phases are told in the plural, one as one', () => {
+  for (const o of [{}, { lead: true }]) {
+    const said = (lang, phases) => { const m = msg(lang, 'phasesParked', { phases, undo: 'x' }, o); return `${m.title}\n${m.body}`; };
+    assert.match(said('ru', '3, 4'), /^Ни одна фаза не может начаться: 3, 4 отложены\nФазы 3, 4 отложены, /);
+    assert.match(said('en', '3, 4'), /\nPhases 3, 4 are parked, /);
+    assert.match(said('ru', '3'), /^Ни одна фаза не может начаться: 3 отложена\nФаза 3 отложена, /);
+    assert.match(said('en', '3'), /\nPhase 3 is parked, /);
+  }
+});
+
 test('msg renders launchHalted in en and ru, ending with the resume command', () => {
   const vars = { phase: '2', error: 'launch phase 2 failed: claude --bg failed: exit status 1' };
   for (const lang of ['en', 'ru']) {

@@ -97,7 +97,7 @@ test('park marks: new once, kept, undone; the note names the parked phases in th
   fs.writeFileSync(parkedFile(root), '[1,2]');
   assert.deepEqual(readParked(root), {}, 'a damaged file parks nothing');
   assert.match(parkedNote(['34'], 'ru'), /^Фаза 34 отложена владельцем: .* планируйте последним, за вопросом владельцу\.$/);
-  assert.match(parkedNote(['33', '34'], 'en'), /^Phase 33, 34 is parked by the owner/);
+  assert.match(parkedNote(['33', '34'], 'en'), /^Phases 33, 34 are parked by the owner/);
 });
 
 test('the park option of a stopped owner action parks the phase and records nothing: the question stays open', () => {

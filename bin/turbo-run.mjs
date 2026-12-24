@@ -49,7 +49,7 @@ import { findStrays, strayWatch } from '../lib/strays.mjs';
 import { IntegrateRefused, droppedLine, readyRecord } from '../lib/integrate.mjs';
 import { readParked, startParkedWarning } from '../lib/park.mjs';
 import { ANNOTATE_USAGE, JOB_USAGE, jobLaneStatus, runAnnotateCommand } from '../lib/cli-jobs.mjs';
-import { KNOWN_PREFIXES, answersInLine, knownAhead, knownLine, runAwayCommand } from '../lib/away.mjs';
+import { KNOWN_PREFIXES, answersInLine, clock, knownAhead, knownLine, runAwayCommand } from '../lib/away.mjs';
 import { autoAnswers, readAway } from '../lib/away-state.mjs';
 import { USAGE as AUTOSTART_USAGE, beatBeforeBoot, clearOwnerStop, logonSkip, readOwnerStop, runAutostart, writeOwnerStop } from '../lib/autostart.mjs';
 import { WORKTREES_USAGE, runWorktreesCommand } from '../lib/worktrees.mjs';
@@ -562,7 +562,7 @@ function printAway(root, config) {
   const away = readAway(root);
   const w = statusWords(leads(config));
   const at = config.lang === 'ru' ? 'ru' : 'en';
-  if (away.since) out(w.away[at](away.since));
+  if (away.since) out(w.away[at](clock(away.since)));
   for (const a of autoAnswers(root, { after: away.ackAt })) {
     out(w.auto[at]({ phase: a.phase, question: clean(String(a.question)).replace(/\s+/g, ' '), option: clean(a.option), undo: a.undo }));
   }
@@ -1534,7 +1534,7 @@ async function main() {
       const ahead = aheadWords(aheadNow(root), config.lang);
       if (ahead) out(ahead);
       const stop = !running && sup && !sup.finished ? readOwnerStop(root) : null;
-      const stopped = stop ? w.stopped[config.lang === 'ru' ? 'ru' : 'en'](stop) : null;
+      const stopped = stop ? w.stopped[config.lang === 'ru' ? 'ru' : 'en']({ ...stop, ...(stop.at ? { at: clock(stop.at) } : {}) }) : null;
       if (stopped) out(stopped);
       for (const f of ownerRequests) out(`owner request: ${f}`);
       // the rulings on the read of #43: a refused push stands until it is pushed, its card answered or not

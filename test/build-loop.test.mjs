@@ -1056,6 +1056,51 @@ test('a builder blocked for a file another part still ahead lists: the slice wai
   assert.equal(read(r, 'src/b.js'), 'module.exports = () => 1; // for a too\n');
 });
 
+// v0.13.2: the merge of the part they wait for let both go at once, and the second was built again with its old list
+test('two slices that wait for a file of one part: they take it one after the other, two builder sessions each', { timeout: 240000 }, async (t) => {
+  const go = path.join(tmpDir('part'), 'blocked');
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b'), '05-03': plan('05-03', 'c') },
+    slices: {
+      '05-01': { files: files('a'), blocked: 'src/c.js' },
+      '05-02': { files: files('b'), blocked: 'src/c.js' },
+      '05-03': { files: files('c'), waitFor: go, waitCapMs: 60000 },
+    },
+  });
+  every(t, () => {
+    if (!['05-01', '05-02'].every((id) => r.ctx.state.slices[id].waitsFor)) return false;
+    fs.writeFileSync(go, '');
+    return true;
+  });
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([asked, readQuestions(r.root, '5')], [[], []]);
+  const built = (id) => r.a.acts().filter((x) => x.role === 'builder' && x.plan === id).length;
+  assert.deepEqual(['05-01', '05-02', '05-03'].map(built), [2, 2, 1], r.lines.join('\n'));
+  assert.deepEqual(['05-01', '05-02'].map((id) => r.ctx.state.slices[id].widened), [['src/c.js'], ['src/c.js']]);
+  assert.match(logOf(r), /slice 05-0[12] waited for 05-03: src\/c\.js went to 05-0[12] first, so it waits for that one now/);
+});
+
+test('a slice that waited for a file and has taken files twice already goes to the owner, not to a builder with the old list', async (t) => {
+  const go = path.join(tmpDir('part'), 'blocked');
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') },
+    slices: { '05-01': { files: files('a'), blocked: 'src/b.js' }, '05-02': { files: files('b'), waitFor: go } },
+  });
+  every(t, () => {
+    const s = r.ctx.state.slices['05-01'];
+    if (!s.waitsFor) return false;
+    s.widenings = 2;
+    fs.writeFileSync(go, '');
+    return true;
+  });
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'stopped', r.lines.join('\n'));
+  assert.equal(asked.length, 1);
+  assert.match(readQuestions(r.root, '5')[0].context, /`src\/b\.js` was not added: turbo has widened this part's list twice already\./);
+  assert.equal(r.a.acts().filter((x) => x.role === 'builder' && x.plan === '05-01').length, 1);
+});
+
 test('two parts that need each other\'s file: the first waits for the second, which takes the first one\'s file and goes on', async (t) => {
   const go = path.join(tmpDir('part'), 'blocked');
   const r = await loopRig(t, {

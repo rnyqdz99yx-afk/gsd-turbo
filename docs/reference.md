@@ -793,7 +793,7 @@ If a phase was interrupted with its gates off (`.planning/turbo/gates/p<N>.json`
 
 When GSD's verifier ends with `human_needed`, GSD writes the phase's UAT file with pending items. The `uat` step of `/turbo-phase` then starts the `turbo-uat` agent, which checks what it can on a local stand and leaves the rest to you.
 
-`turbo-run uat plan <N>` gives each pending item a class floor from a fixed rule list; the first match wins, from D down to A. The agent may raise a class (C to D included), never lower it, and `turbo-run uat record` refuses a lowered class. An item with a hermetic and a live part is split in two: the hermetic part is checked, and the live part becomes a new row.
+`turbo-run uat plan <N>` gives each pending item a class floor from a fixed rule list; the first match wins, from D down to A. The agent may raise a class (C to D included), never lower it, and `turbo-run uat record` refuses a lowered class. An item with a hermetic and a live part is split in two: the hermetic part is checked, and the live part becomes a new row. A signature counts as yours unless the row itself says that a machine gives it (a signed URL, a request with a wrong signature); a row that names a person, a role or a paper that is signed is D in any case (since v0.13.2).
 
 | Class | Items | What happens |
 |---|---|---|

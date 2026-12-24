@@ -1493,6 +1493,17 @@ test('close in a slot: a verification run again that asks for a check by hand go
   assert.match(a.p.inSlot('show', `${at}:${uatRel}`), /### 1\. the greeting shows\nexpected: it reads hello\nresult: \[pending\]/);
 });
 
+// v0.13.2: the run before left a report GSD cannot read: every resume took in main, passed the tests and failed on it
+test('close in a slot: a report GSD cannot read is verified again, never a lane that fails on it at every resume (v0.13.2)', async (t) => {
+  const a = await staleClose(t, { reports: [verification('passed')] });
+  a.holder.stale = 0;
+  a.p.writeSlot(`${REL}/05-VERIFICATION.md`, verification('unparseable'));
+  a.p.commitSlot('docs(phase-5): verification');
+  assert.equal(await runStep(a.ctx, 'close'), 'done');
+  assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
+  assert.equal(sessionsOf(a.r.f, 'gsd-verifier'), 1);
+});
+
 // #33, at the end of the UAT step: the report the UAT left stale, run again, finds a goal not met. Its body quotes a test
 // list in a UAT file's shape: the gap round from the report re-tests UAT rows only, never in the report.
 const UAT_GAP = `${gapReport(['the keys are rotated'], 'after UAT')}\n## Tests\n\n### 1. the keys are rotated\nresult: issue\n`;
@@ -1728,12 +1739,16 @@ test('uat: a report still stale after the verifier ran again fails the step befo
 });
 
 test('uat: with no UAT file, a status the step cannot run UAT on fails before UAT in plain words; a goal not met opens the door (#37)', async (t) => {
-  // statuses gsd-tools answers besides the verifier's own three, read at once or after the verifier ran again
-  for (const status of ['missing', 'unparseable', 'phase_dir_not_found']) {
-    const r = await uatStart(t, { statuses: [status] });
+  // statuses gsd-tools answers besides the verifier's own three, still there after the verifier ran again (v0.13.2: it
+  // runs for any of them, twice for a report it wrote that GSD cannot read; before, every resume failed on the same report)
+  for (const [status, runs] of [['missing', 1], ['unparseable', 2], ['phase_dir_not_found', 0]]) {
+    const r = await uatStart(t, { statuses: Array(runs + 1).fill(status), reports: Array(runs).fill(humanReport('again')) });
     await assert.rejects(runStep(r.ctx, 'uat'), failsBeforeUat(status));
-    assert.deepEqual([r.turbo.calls, agentsOf(r.f)], [[], []], status);
+    assert.deepEqual([r.turbo.calls, agentsOf(r.f)], [[], Array(runs).fill('gsd-verifier')], status);
   }
+  const back = await uatStart(t, { statuses: ['unparseable'], reports: [humanReport('again')] });
+  assert.equal(await runStep(back.ctx, 'uat'), 'done');
+  assert.deepEqual(agentsOf(back.f), ['gsd-verifier', 'turbo-uat']);
   const m = await uatStart(t, { reports: ['---\nphase: 05-demo\n---\n\n# Verification\n'] });
   await assert.rejects(runStep(m.ctx, 'uat'), failsBeforeUat('missing'));
   // human_needed whose report lists no item to check by hand

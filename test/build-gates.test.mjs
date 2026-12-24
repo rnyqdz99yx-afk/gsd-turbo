@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildRig, claudeHome, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { adoptRound, openBuild, resultWith, runStep, securityReport, securityVerdict, setStep, whoAnswered, withOverrides } from '../lib/build.mjs';
+import { BuildFailed, adoptRound, openBuild, resultWith, runStep, securityReport, securityVerdict, setStep, whoAnswered, withOverrides } from '../lib/build.mjs';
 import { needsSecurity, readPhaseInfo } from '../lib/phase-signals.mjs';
 import { liveAnswer, readAnswers, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
@@ -366,6 +366,52 @@ test('verify: passed ends; gaps start a gap round through the slicer, at most ga
   assert.equal(await runStep(ctx, 'verify'), 'done');
   assert.match(seen[0].question, /the check against the phase goals still finds gaps/);
   assert.equal(ctx.state.gapRounds, 1);
+});
+
+// v0.13.2: the record said verified, so no verifier ran: a report gone stale while the step stood stopped (a gap mended by
+// hand), one whose frontmatter is no YAML, or one with a status GSD does not know failed every resume again, until
+// somebody edited the build's state.
+async function readsRig(t, { reads, reports = [], state = null }) {
+  const h = { reads: [...reads] };
+  const gsd = (args, { json = true } = {}) => {
+    if (args[0] === 'verification' && h.reads.length) {
+      const s = h.reads.shift();
+      if (s instanceof Error) throw s;
+      return { status: s };
+    }
+    const core = gsdCoreDir(h.root);
+    return json ? runGsdJson(core, args, { cwd: h.root }) : gsdText(core, h.root, args);
+  };
+  const r = await gatesRig(t, { script: { verifications: reports.map(verification) }, setup: (x) => {
+    h.root = x.root;
+    x.write(`${REL}/05-VERIFICATION.md`, verification('gaps_found').text);
+    x.commit('docs(phase-5): verification');
+  }, deps: { gsd } });
+  if (state) setStep(r.ctx.state, 'verify', state);
+  r.ctx.save();
+  return { ...r, h, verifiers: () => byAgent(r, 'gsd-verifier') };
+}
+test('verify: a report of the run before that reads stale, unparseable or with a status GSD refuses is verified again on a resume (v0.13.2)', async (t) => {
+  const refused = new Error('VerificationStatusError: status "partial" is not one of passed, gaps_found, human_needed');
+  for (const read of ['stale', 'unparseable', refused]) {
+    const r = await readsRig(t, { reads: [read], reports: ['passed'], state: { state: 'stopped', halt: 'verify', phase: 'verified' } });
+    assert.equal(await runStep(r.ctx, 'verify'), 'done', r.lines.join('\n'));
+    assert.equal(r.verifiers().length, 1);
+    assert.deepEqual(readQuestions(r.root, '5'), []);
+  }
+});
+
+test('verify: a report just written that GSD cannot read is written once more, the verifier told why; then the step fails and a resume verifies again (v0.13.2)', async (t) => {
+  const r = await readsRig(t, { reads: ['unparseable', 'unparseable'], reports: ['passed', 'passed', 'passed'] });
+  await assert.rejects(runStep(r.ctx, 'verify'), /^Error: verification status unparseable$/);
+  assert.equal(r.verifiers().length, 2);
+  assert.match(r.verifiers()[1].stdin, /its status reads as unparseable\. Write it again: its frontmatter must be valid YAML/);
+  assert.equal(await runStep(r.ctx, 'verify'), 'done');
+  assert.equal(r.verifiers().length, 3);
+  // a status GSD exits on is a failed build in turbo's words, never an unexpected error
+  const bad = new Error('VerificationStatusError: status "partial" is not one of passed');
+  const p = await readsRig(t, { reads: [bad, bad], reports: ['passed', 'passed'] });
+  await assert.rejects(runStep(p.ctx, 'verify'), (err) => err instanceof BuildFailed && /^verification status invalid \(VerificationStatusError: status "partial"/.test(err.message));
 });
 
 test('verify at the gap-round limit: Try again is one more gap round, never the same check again (B5 A/B: it looped)', async (t) => {

@@ -288,3 +288,27 @@ test('a build that ended before it told a builder what its slice lacks: the next
   assert.deepEqual([slices(r)['05-01'].state, builders(r), resumes(r).length], ['merged', 0, 0]);
   assert.ok(fs.existsSync(path.join(r.root, 'src', 'left.js')));
 });
+
+test('planning files the build had written and not committed when it ended are committed; another change beside them is asked about', { timeout: 120000 }, async (t) => {
+  const left = async (more = () => {}) => {
+    const r = await rig({ plans: { ...ONE, '05-02': plan('05-02', 'b') }, script: { slices: { '05-02': { files: sliceFiles('b') } } } });
+    built(r, '05-01', sliceFiles('a'));
+    fs.appendFileSync(path.join(r.root, '.planning', 'ROADMAP.md'), '\n<!-- 1 of 2 plans done -->\n');
+    const file = path.join(r.root, ...`${REL}/05-02-PLAN.md`.split('/'));
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('test/b.test.js]', 'test/b.test.js, src/more.js]'));
+    more(r);
+    return r;
+  };
+  const r = await left();
+  const out = await resume(t, r);
+  assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
+  assert.deepEqual(Object.values(slices(r)).map((s) => s.state), ['merged', 'merged']);
+  assert.match(r.git('show', 'HEAD:.planning/ROADMAP.md'), /1 of 2 plans done/);
+  assert.match(r.git('show', `HEAD:${REL}/05-02-PLAN.md`), /src\/more\.js\]/);
+
+  const o = await left((x) => x.write('package.json', '{"name":"mine"}\n'));
+  const res = await resume(t, o);
+  assert.equal(res.outcome, 'failed');
+  assert.match(res.cards[0]?.question ?? '', /cannot be merged/);
+  assert.match(o.git('status', '--porcelain'), /^ M \.planning\/ROADMAP\.md$/m, 'nothing is committed beside it');
+});

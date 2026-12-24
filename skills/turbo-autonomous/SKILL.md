@@ -183,7 +183,7 @@ The owner's questions are the checkpoints of the phases' plans and the questions
 5. Read each command's line:
    - exit 0, `answered …`: recorded;
    - exit 0, `parked phase …`: the park option: nothing recorded, the phase is parked and its question stays open (the phases after it start without it);
-   - exit 3, `already answered: …`: another channel answered first; tell the user which answer stands;
+   - exit 3, `already answered: …`: another channel answered first; tell the user which answer stands. When it is the user's own answer and they have changed their mind, a second line says so while nothing has acted on it: on their word run `answer <phase> <id> --undo` and ask the question again; `refused:` there means that the phase has already taken the answer: say that plainly, and pass on what they want now with `note <phase>`;
    - exit 4, `changed: …`: the question changed meanwhile (re-planned, or reopened at a stop): run point 1 again and ask that question anew;
    - exit 1, `refused: …`: show the line; when it says the answer looks like a secret, ask that question again and say the answer must not contain secrets.
 6. Report briefly what was recorded. A lane that stopped for these answers goes on by itself at the supervisor's next check (`poll_seconds`, 20 by default). While no lane runs, `turbo-run answer` commits `.planning/turbo/answers/` itself; while one runs, the lane commits it.

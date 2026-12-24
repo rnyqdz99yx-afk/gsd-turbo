@@ -7,7 +7,7 @@ import { DECISION_PLAN, VERIFY_PLAN, ACTION_PLAN, SITTING_PLAN, writePhase } fro
 import { DEFAULTS } from '../lib/config.mjs';
 import { askOwner, buildQuestion, classifyQuestions, laneQuestion, readAnswers, readQuestions, refreshQuestions, stopQuestion, writeQuestions } from '../lib/questions.mjs';
 import { parseCheckpoints } from '../lib/checkpoints.mjs';
-import { AnswerRefused, answerQuestion, deliveryMessage, laneDeliveryMessage, preAnswerText, undoAutoAnswer } from '../lib/answers.mjs';
+import { AnswerRefused, answerQuestion, applyStandingRule, deliveryMessage, laneDeliveryMessage, preAnswerText, undoAutoAnswer, withdrawAnswer } from '../lib/answers.mjs';
 import { autoAnswerMinutes, autoChoice, autoTick, denied, deniedPlan } from '../lib/auto-answer.mjs';
 import { relaxCard } from '../lib/annotate.mjs';
 import { readInbox } from '../lib/inbox.mjs';
@@ -159,6 +159,26 @@ test('undo: a standing auto answer not yet delivered reopens with a new rev and 
   assert.deepEqual((await autoTick(ctx, later(500))).map((d) => d.id), [], 'never again');
   refreshQuestions(root, '32', { now: later(600) });
   assert.equal(readQuestions(root, '32').find((x) => x.id === '32-09-t2').state, 'open', 'a rebuild keeps it open');
+});
+
+// v0.13.2: a consent the owner took back must not be given in their place, whoever is next in line and however long it waits
+test('an automatic answer that is due right after the owner withdrew theirs never comes: the card waits for a person', async () => {
+  const { root, ctx, notes } = project({ autonomy: 'max', deploy: { command: 'a', snapshot: 'b', health: 'c', rollback: 'd' }, owner: { auto_answer_minutes: 1 } });
+  answerQuestion({ root, phase: '32', id: '32-09-t2', option: 2, by: 'session', now: later(1), laneRunning: true });
+  await autoTick(ctx, later(2));
+  notes.length = 0;
+  withdrawAnswer({ root, phase: '32', id: '32-09-t2', now: later(90), laneRunning: true });
+  for (const min of [90, 91, 92, 5000]) assert.deepEqual(await autoTick(ctx, later(min)), [], String(min));
+  // nor the standing deploy rule, also when the plan writes the checkpoint anew
+  classifyQuestions(root, '32', '32-09-t2=consent:deploy');
+  assert.deepEqual(applyStandingRule({ root, phase: '32', config: ctx.config, now: later(5001), laneRunning: true }), []);
+  const file = path.join(root, '.planning', 'phases', '32-auth', '32-09-PLAN.md');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('Select the authentication provider', 'Select the session store'));
+  refreshQuestions(root, '32', { now: later(5002) });
+  classifyQuestions(root, '32', '32-09-t2=decision');
+  assert.deepEqual(await autoTick(ctx, later(9000)), []);
+  for (const by of ['auto', 'standing-rule', 'agent']) assert.throws(() => answerQuestion({ root, phase: '32', id: '32-09-t2', option: 1, by, laneRunning: true }), /the owner took back their own answer/, by);
+  assert.deepEqual([readQuestions(root, '32').find((q) => q.id === '32-09-t2').state, notes], ['open', []]);
 });
 
 test('undo of a delivered auto answer reopens nothing and leaves the lane a correction; only auto answers can be undone', async () => {

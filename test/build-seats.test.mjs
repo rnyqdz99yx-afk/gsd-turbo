@@ -117,3 +117,244 @@ test('#62: after a green merge the slices it made ready start before the next fi
   assert.ok(holds(r, s[first].merge, s[next].base), `${next} starts from the tested merge it needs`);
   assert.equal(holds(r, s[second].merge, s[next].base), false, `${next} started before ${second} was merged`);
 });
+
+test('#62: while a merge is tested the slices that need nothing of it start from the last tested commit; the ones that need it wait', LIMIT, async (t) => {
+  const started = mark('started-03');
+  const r = await rig(t, {
+    plans: { '05-01': plan('05-01', 'p'), '05-02': plan('05-02', 'a'), '05-03': plan('05-03', 'b', { deps: ['05-01'] }), '05-04': plan('05-04', 'c', { deps: ['05-02'] }) },
+    before: doneBefore('05-01', 'p'),
+    slices: { '05-02': { files: slowTest('a', started) }, '05-03': { files: sliceFiles('b') }, '05-04': { files: sliceFiles('c') } },
+    onStart: (id) => id === '05-03' && put(started),
+  });
+  // the longest chain first: 05-02 (05-04 waits for it), then 05-03
+  let before = null;
+  secondSeatAt(r, '05-02', () => {
+    before = r.git('rev-parse', 'HEAD^1');
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const s = r.ctx.state.slices;
+  assert.equal(capped(started), false, '05-03 was built while the merge of 05-02 was tested');
+  assert.equal(s['05-03'].base, before, 'from the commit before the merge under test');
+  assert.equal(holds(r, s['05-02'].merge, s['05-03'].base), false);
+  assert.ok(holds(r, s['05-02'].merge, s['05-04'].base), '05-04 needs 05-02: only once its merge was tested');
+  assert.ok(allGreen(r), JSON.stringify(s));
+  assert.deepEqual(['05-02', '05-03', '05-04'].map((id) => times(r, id)), [1, 1, 1]);
+  assert.ok(r.lines.some((l) => /dispatch 05-03 \(from [0-9a-f]{7}, the last tested commit: the merge of 05-02 is still tested\)/.test(l)), r.lines.join('\n'));
+});
+
+test('#62: the merge under test turns red: the slice that started meanwhile goes on from its tested commit, nothing new starts, one fixer once it is done', LIMIT, async (t) => {
+  const started = mark('started-02');
+  const red = mark('red');
+  const r = await rig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b'), '05-03': plan('05-03', 'c', { deps: ['05-01'] }) },
+    slices: {
+      '05-01': { files: slowTest('a', started, { value: 1, expect: 2 }) },
+      // builds on until the red is known
+      '05-02': { files: sliceFiles('b'), waitFor: red },
+      '05-03': { files: sliceFiles('c') },
+    },
+    script: { fixes: [{ files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: 'fix(05): the red test', result: 'fixed' }] },
+    onStart: (id) => id === '05-02' && put(started),
+  });
+  secondSeatAt(r, '05-01');
+  let third = null;
+  every(t, () => {
+    if (!r.ctx.state.red) return false;
+    third ??= r.ctx.state.slices['05-03'].state;
+    put(red);
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const s = r.ctx.state.slices;
+  assert.deepEqual([capped(started), capped(red)], [false, false], '05-02 was at work while 05-01 was tested, and still when its red was known');
+  assert.equal(holds(r, s['05-01'].merge, s['05-02'].base), false, 'never from the red merge');
+  assert.equal(third, 'waiting', 'nothing new starts on a red');
+  assert.equal(r.fixers.length, 1);
+  assert.ok(r.fixers[0].at >= r.sessions.find((x) => x.id === '05-02').end, 'the fixer works alone');
+  assert.ok(holds(r, r.git('rev-parse', `${s['05-02'].merge}^1`), 'HEAD') && r.git('log', '--format=%s', `${s['05-02'].merge}^1`).includes('fix(05): the red test'), '05-02 is merged onto the repaired branch');
+  assert.ok(holds(r, s['05-01'].merge, s['05-03'].base));
+  assert.deepEqual([allGreen(r), readQuestions(r.root, '5'), ['05-01', '05-02', '05-03'].map((id) => times(r, id))], [true, [], [1, 1, 1]]);
+});
+
+// The build ends while the tests after 05-01's merge run and 05-02, started meanwhile, is at work (done: has finished); the next
+// run takes over. -> { r, out }
+async function cutShort(t, { done }) {
+  const never = mark('never');
+  const slices = { '05-01': { files: slowTest('a', never, { cap: 6000 }) }, '05-02': { files: sliceFiles('b'), ...(done ? {} : { firstDelayMs: 60000 }) } };
+  let ended = false;
+  const r = await rig(t, { plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') }, slices, onEnd: (id) => (ended ||= id === '05-02') });
+  secondSeatAt(r, '05-01');
+  const { sleep } = r.ctx.deps;
+  let cut = null;
+  r.ctx.deps.sleep = async (ms) => {
+    const s = r.ctx.state.slices;
+    if (s['05-01'].state === 'merged' && s['05-01'].tests === null && (done ? ended : s['05-02'].pid)) {
+      cut = structuredClone(s);
+      throw new Error('the machine went off');
+    }
+    return sleep(ms);
+  };
+  await assert.rejects(runStep(r.ctx, 'build'), /the machine went off/, 'it was cut while 05-02 was at work beside the tests of 05-01');
+  r.ctx.release();
+  assert.equal(holds(r, cut['05-01'].merge, cut['05-02'].base), false);
+  put(never);
+  const deps = { ...r.deps, checkpoint: (n) => {
+    if (n === 'step:build') throw new Error('the build step is done');
+  } };
+  await assert.rejects(runBuild({ root: r.root, phase: '5', resume: true, deps }), /the build step is done/);
+  return { ...r, s: loadBuildState(runDir(r.root), '5').slices };
+}
+
+test('#62: a build that ended while a slice was built beside a merge\'s tests: the next run tests that merge, then builds the slice again from it', LIMIT, async (t) => {
+  const r = await cutShort(t, { done: false });
+  assert.deepEqual([r.s['05-01'].state, r.s['05-01'].tests, r.s['05-02'].state, r.s['05-02'].tests], ['merged', 'green', 'merged', 'green'], r.lines.join('\n'));
+  assert.deepEqual([times(r, '05-01'), times(r, '05-02')], [1, 2], 'its first builder was ended with the build');
+  assert.ok(holds(r, r.s['05-01'].merge, r.s['05-02'].base), 'the next run knows no older tested commit');
+  assert.equal(Number(r.git('rev-list', '--merges', '--count', 'HEAD')), 2);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+});
+
+test('#62: the same with the slice finished beside the tests: it is merged, never built twice', LIMIT, async (t) => {
+  const r = await cutShort(t, { done: true });
+  assert.deepEqual([r.s['05-01'].state, r.s['05-01'].tests, r.s['05-02'].state, r.s['05-02'].tests], ['merged', 'green', 'merged', 'green'], r.lines.join('\n'));
+  assert.deepEqual([times(r, '05-01'), times(r, '05-02')], [1, 1]);
+  assert.equal(Number(r.git('rev-list', '--merges', '--count', 'HEAD')), 2);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+});
+
+test('#62: a slice waits for the end of the tests when the last tested commit lacks something of it, or none is known', LIMIT, async (t) => {
+  // the merge under test takes a second; 05-02 is ready and has a seat all the while
+  const slow = (more = {}) => ({ ...slowTest('a', mark('none'), { cap: 1000 }), ...more });
+  const run = async ({ files = slow(), merged = () => {}, ended = () => {}, first = null, one = false, outcome = 'done' }) => {
+    const r = await rig(t, { onEnd: (id) => id === '05-01' && ended(r), plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') }, slices: { '05-01': { files }, '05-02': { files: sliceFiles('b') } } });
+    first?.(r);
+    secondSeatAt(r, '05-01', () => {
+      if (one) r.ctx.settings.maxBuilders = 1;
+      merged(r);
+    });
+    assert.equal(await runStep(r.ctx, 'build'), outcome, r.lines.join('\n'));
+    assert.ok(!r.lines.some((l) => /dispatch 05-02 \(from/.test(l)), r.lines.join('\n'));
+    return { r, s: r.ctx.state.slices };
+  };
+  // its worktree links the packages of the phase's checkout, which are the merged lockfile's now
+  const lock = await run({ files: slow({ 'package-lock.json': '{}\n' }) });
+  assert.ok(holds(lock.r, lock.s['05-01'].merge, lock.s['05-02'].base), 'a lockfile');
+  // its plan changed on the branch since: the older commit has the old one
+  let changed = null;
+  const other = await run({ merged: (r) => {
+    r.write(`${REL}/05-02-PLAN.md`, plan('05-02', 'b', { files: ['src/b.js', 'test/b.test.js', 'src/more.js'] }));
+    changed = r.commit('docs: 05-02 takes src/more.js');
+  } });
+  assert.ok(holds(other.r, changed, other.s['05-02'].base), 'its own plan');
+  // it waited for a file: it takes it in a commit on the phase branch, never under a running test
+  const waited = await run({ first: (r) => Object.assign(r.ctx.state.slices['05-02'], { waitsFor: ['05-00'], notTaken: [{ path: 'src/more.js', why: 'part', parts: ['05-00'] }] }) });
+  assert.ok(holds(waited.r, waited.s['05-01'].merge, waited.s['05-02'].base) && waited.r.lines.some((l) => /it takes src\/more\.js/.test(l)), 'a file it waited for');
+  // merged already when this run came to it (a git that lost its lock after the commit): the branch before that merge was not
+  // read, and its HEAD holds the merge under test
+  const already = await run({ ended: (r) => r.git('merge', '-q', '--no-ff', '-m', 'chore(phase-5): merge slice 05-01', 'turbo-build/05-01') });
+  assert.equal(allGreen(already.r), true, 'merged already');
+  // build.max_builders 1: the builder and the tests take turns, as before
+  const one = await run({ one: true });
+  assert.ok(holds(one.r, one.s['05-01'].merge, one.s['05-02'].base), 'one seat');
+  // the owner's stop, written while the merge is tested (#13)
+  const stop = await run({ merged: (r) => writeOwnerStop(r.root), outcome: 'paused' });
+  assert.deepEqual([stop.s['05-01'].tests, stop.s['05-02'].state, times(stop.r, '05-02')], ['green', 'waiting', 0]);
+});
+
+test('#62: with two merges whose tests have no result yet a slice starts from the commit before both', LIMIT, async (t) => {
+  const merged = mark('merged-01');
+  const started = mark('started-03');
+  const r = await rig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b'), '05-03': plan('05-03', 'c') },
+    config: { build: { max_builders: 2 } },
+    slices: { '05-01': { files: sliceFiles('a') }, '05-02': { files: slowTest('b', started), waitFor: merged }, '05-03': { files: sliceFiles('c') } },
+    onStart: (id) => id === '05-03' && put(started),
+  });
+  // the packages are gone once 05-01 is merged: the install waits for 05-02's builder, 05-01 stays untested, and nothing starts
+  fs.writeFileSync(path.join(r.root, '.git', 'turbo-deps.json'), '{"v":1,"entries":{}}');
+  const s = r.ctx.state.slices;
+  let installed = false;
+  Object.assign(r.ctx.deps, {
+    depsPlan: () => [{ dir: '', sha256: 'one', ...(s['05-01'].state === 'merged' && !installed ? { action: 'install', gone: true } : { action: 'unchanged' }) }],
+    ensureDeps: () => {
+      installed = true;
+      return [{ dir: '', action: 'installed' }];
+    },
+    checkpoint: (n) => n === 'merged:05-01' && put(merged),
+  });
+  const base = r.git('rev-parse', 'HEAD');
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.deepEqual([allGreen(r), capped(started), installed], [true, false, true], r.lines.join('\n'));
+  assert.equal(s['05-03'].base, base);
+});
+
+test('#62: a start beside the tests that fails is no failed try of the slice: it starts the usual way after them', LIMIT, async (t) => {
+  const r = await rig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') },
+    slices: { '05-01': { files: slowTest('a', mark('none'), { cap: 1500 }) }, '05-02': { files: sliceFiles('b') } },
+  });
+  secondSeatAt(r, '05-01', () => r.git('branch', 'turbo-build/05-02'));
+  every(t, () => {
+    if (!r.lines.some((l) => /slice 05-02 could not start beside the tests after 05-01/.test(l))) return false;
+    r.git('branch', '-D', 'turbo-build/05-02');
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const s = r.ctx.state.slices['05-02'];
+  assert.deepEqual([s.state, s.tests, s.retries, times(r, '05-02')], ['merged', 'green', 0, 1], r.lines.join('\n'));
+  assert.ok(holds(r, r.ctx.state.slices['05-01'].merge, s.base));
+  assert.equal(r.lines.filter((l) => /could not start beside/.test(l)).length, 1);
+});
+
+// How long a seat stood empty with a slice ready for it, from the first merge on, in seconds: the integral of min(free seats,
+// ready slices not started) over the time.
+function emptySeats(r, { seats, ready, from }) {
+  const start = Object.fromEntries(ready.map((id) => [id, r.sessions.find((s) => s.id === id).at]));
+  const to = Math.max(...Object.values(start));
+  const points = [...new Set([from, to, ...r.sessions.flatMap((s) => [s.at, s.end])])].filter((x) => x >= from && x <= to).sort((a, b) => a - b);
+  let sum = 0;
+  for (let i = 1; i < points.length; i++) {
+    const at = (points[i - 1] + points[i]) / 2;
+    const working = r.sessions.filter((s) => s.at <= at && s.end > at).length;
+    sum += Math.min(Math.max(0, seats - working), ready.filter((id) => start[id] > at).length) * (points[i] - points[i - 1]);
+  }
+  return { empty: sum / 1000, span: (to - from) / 1000, most: Math.max(...points.map((p) => r.sessions.filter((s) => s.at <= p && s.end > p).length)) };
+}
+
+test('#62: five seats, three slices finished at once, two at work, five ready: the ready ones do not wait for the three merges', LIMIT, async (t) => {
+  const TEST_MS = 3000;
+  const all = mark('all-started');
+  const ready = ['05-07', '05-08', '05-09', '05-10', '05-11'];
+  const finished = ['05-02', '05-03', '05-04'];
+  const slow = (name) => slowTest(name, mark('none'), { cap: TEST_MS });
+  const ids = Object.fromEntries(['p', 'a', 'b', 'c', 'x', 'y', 'q', 'r', 's', 'u', 'v'].map((n, i) => [`05-${String(i + 1).padStart(2, '0')}`, n]));
+  const started = new Set();
+  let from = null;
+  const r = await rig(t, {
+    plans: Object.fromEntries(Object.entries(ids).map(([id, n]) => [id, plan(id, n, ready.includes(id) ? { deps: ['05-01'] } : {})])),
+    config: { build: { max_builders: 5, max_sessions: 12 } },
+    before: doneBefore('05-01', 'p'),
+    slices: {
+      ...Object.fromEntries(finished.map((id) => [id, { files: slow(ids[id]) }])),
+      '05-05': { files: sliceFiles('x'), waitFor: all, waitCapMs: 90000 },
+      '05-06': { files: sliceFiles('y'), waitFor: all, waitCapMs: 90000 },
+      ...Object.fromEntries(ready.map((id) => [id, { files: sliceFiles(ids[id]), delayMs: 500 }])),
+    },
+    onStart: (id) => {
+      if (ready.includes(id) && started.add(id).size === ready.length) put(all);
+    },
+  });
+  r.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('merged:')) from ??= Date.now();
+  };
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.ok(allGreen(r), JSON.stringify(r.ctx.state.slices));
+  const m = emptySeats(r, { seats: 5, ready, from });
+  t.diagnostic(`empty seat time ${m.empty.toFixed(1)} s over ${m.span.toFixed(1)} s from the first merge to the last start (${TEST_MS / 1000} s of tests per merge), at most ${m.most} builders at once`);
+  assert.ok(m.most <= 5, `${m.most} builders at once`);
+  // (before: all five after the three merges and their tests; measured then 57 s of empty seats in 23 s, now 3 s in 4 s)
+  const s = r.ctx.state.slices;
+  const last = finished.reduce((a, b) => (s[a].at.merged > s[b].at.merged ? a : b));
+  assert.deepEqual(ready.filter((id) => holds(r, s[last].merge, s[id].base)), [], 'started after the last of the three merges');
+  assert.deepEqual(Object.keys(ids).slice(1).filter((id) => times(r, id) !== 1), []);
+});

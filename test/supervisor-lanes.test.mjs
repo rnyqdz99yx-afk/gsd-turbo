@@ -11,6 +11,7 @@ import { laneSessionName } from '../lib/claude.mjs';
 import { requestResume, writeAttend } from '../lib/attend.mjs';
 import { acquireGate, releaseGate } from '../lib/gate-locks.mjs';
 import { msg } from '../lib/messages.mjs';
+import { nextLine } from '../lib/lanes-state.mjs';
 
 test('two independent phases start together, each in its own slot, with the control root in its session; the dependent one waits (spec §5, §13)', async () => {
   const h = lanesHarness({ phases: [P('1'), P('2'), P('3', ['1'])], lanes: annotated({ 1: A('src/a/**'), 2: A('src/b/**'), 3: A('src/a/**') }) });
@@ -784,4 +785,27 @@ test('a build that ends at each start is stopped with the error of its log, not 
   }
   assert.deepEqual([s.lanes['1'].halted.why, s.lanes['1'].halted.error], ['noProgress', 'Error: phase 1: findingsPath is required']);
   assert.equal(h.notes.find((x) => x.key === 'laneStopped').vars.error, 'Error: phase 1: findingsPath is required');
+});
+
+// v0.13.2 (journal of a live run): a session had the main folder on a branch of its own when the next phase came due
+test('the main folder on another branch than the run\'s: nothing new starts, told once with both branches; back on it, the phase starts', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2')], slots: 2, maxLanes: 1, merge: () => ({ outcome: 'merged', sha: 'a'.repeat(40) }) });
+  let on = 'main';
+  h.ctx.deps.slots.branches = () => ({ on, jobs: h.slots.some((x) => x.job?.state === 'active') ? 'main' : null });
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1']);
+  on = 'fix/x';
+  h.phases[0].complete = true;
+  h.release(1, 'merged');
+  s.lanes = {};
+  for (let i = 0; i < 3; i++) { h.advance(1); s = await tick(s, h.ctx); }
+  assert.deepEqual(Object.keys(s.lanes), []);
+  assert.equal(s.finished, false, 'a phase that waits is no end of the run');
+  assert.deepEqual(h.notes.filter((x) => x.key === 'startWaits').map((x) => x.vars), [{ phase: '2', on: 'fix/x', want: 'main' }]);
+  assert.equal(nextLine(s.next), 'phase 2 waits for the main folder: it is on fix/x, this run works on main');
+  on = 'main';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['2']);
+  assert.equal(h.notes.filter((x) => x.key === 'startWaits').length, 1);
 });

@@ -19,7 +19,7 @@ import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv 
 import { loadPhases, normalizePhaseId, readVersion, steadyPhases, versionClass } from '../lib/gsd.mjs';
 import { NOT_READ_AT_START, PAGE_BREAK, SESSION_START_HEAD, briefText, capPage, leadPages, phasesKey, slotsFolderLine, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
-import { closeRefused, heldAfterMerge, mergeSettled, mergeState } from '../lib/merge.mjs';
+import { closeRefused, failedBeforeMain, heldAfterMerge, mergeSettled, mergeState } from '../lib/merge.mjs';
 import { asideAllowed } from '../lib/prep.mjs';
 import { doctor } from '../lib/doctor.mjs';
 import { runDaemon, resumableLane, resumableLanes, sweepLeftoverTmp } from '../lib/supervisor.mjs';
@@ -39,7 +39,7 @@ import { ANSWERS_IGNORE_REL, answersRel, deliveryState, readQuestions } from '..
 import { commitAnswerPaths } from '../lib/answers.mjs';
 import { attendFile, attendGates, attendedPhases, sweepLateLanes, clearResumeRequest, handBack, openPlans, releaseStops, requestResume, resumeRequests, writeAttend } from '../lib/attend.mjs';
 import { LANES_USAGE, runLanesCommand } from '../lib/cli-lanes.mjs';
-import { listSlots, maxLanes, prepareSlot, releasePhaseDone, releaseSlot, setupSlots, slotForPhase, slotPath, slotPaths, slotsDir, SETTINGS_LOCAL } from '../lib/slots.mjs';
+import { listSlots, maxLanes, prepareSlot, releasePhaseDone, releaseSlot, runBranches, setupSlots, slotForPhase, slotPath, slotPaths, slotsDir, SETTINGS_LOCAL } from '../lib/slots.mjs';
 import { clearInstallFailures, failedInstallFor, installState, launchInstall, stopInstalls } from '../lib/slot-install.mjs';
 import { runInstallHost } from '../lib/install-host.mjs';
 import { trustLine, trustState } from '../lib/trust.mjs';
@@ -712,6 +712,7 @@ function slotDeps(root, config, { salvageDone = null } = {}) {
     // the slot of a phase finished outside turbo (lib/slots.mjs releasePhaseDone)
     releaseDone: (phase) => releasePhaseDone(root, phase, { config }),
     forJob: (phase, kind) => slotForPhase(root, config, phase, { kind }),
+    branches: () => runBranches(root, config),
   };
 }
 
@@ -1183,7 +1184,10 @@ async function resumePhase(root, id, andStart) {
   if (live?.lanes && !live.planOnly && !live.halted && !live.finished && supAlive(live, pollOf(root))) {
     clearOwnerStop(root);
     requestResume(root, id);
-    const what = !laneForPhase(live, root, id) ? 'clears the phase' : held ? 'clears the phase and redoes the end of its merge' : 'clears the phase and relaunches its lane';
+    // v0.13.2: a merged phase asks for its push again (one that fixes a red CI is relaunched: laneStep), a merge that failed
+    // before it reached main is done again
+    const mr = mergeState(root, id);
+    const what = !laneForPhase(live, root, id) ? 'clears the phase' : held ? 'clears the phase and redoes the end of its merge' : mr?.state === 'merged' && mr.ciRed == null ? 'clears the phase and, when its push or CI stopped, asks for the push of the main branch again (its lane is not relaunched)' : failedBeforeMain(mr) ? 'clears the phase and merges it again (its lane is not relaunched)' : 'clears the phase and relaunches its lane';
     out(`phase ${id}: handed to the running supervisor (pid ${live.pid}): at its next check it ${what}; the other lanes keep running`);
     return 0;
   }

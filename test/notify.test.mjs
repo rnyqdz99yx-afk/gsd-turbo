@@ -263,6 +263,24 @@ test('push and CI messages exist in en and ru with the same placeholders (S2)', 
   }
 });
 
+// v0.13.2: a merged phase asks for no push by itself, and it waits for its CI: the texts promised another try that never
+// came and said «the phase goes on» of a phase that stood
+test('the push and CI notices of a merged phase that waits say so and name the way on; a lane\'s own stay as they were', () => {
+  const vars = { phase: '3', remote: 'origin', branch: 'main', error: 'no login', sha: 'a', commit: 'a', repo: '', minutes: 30 };
+  for (const lang of ['en', 'ru']) {
+    for (const key of ['pushDiverged', 'pushFailed']) {
+      const held = msg(lang, key, { ...vars, held: 'yes' }).body;
+      assert.match(held, /git push origin main/, `${lang} ${key}`);
+      assert.match(held, /turbo-autonomous resume 3/, `${lang} ${key}`);
+      assert.doesNotMatch(held, /next request|следующем запросе/, `${lang} ${key}`);
+      assert.match(msg(lang, key, vars).body, /next request|следующем запросе/, `${lang} ${key}`);
+      assert.doesNotMatch(msg(lang, key, { ...vars, held: 'yes' }, { lead: true }).body, /next request|следующем запросе|turbo-run/, `${lang} ${key}`);
+    }
+    assert.doesNotMatch(msg(lang, 'ciTimeout', { ...vars, held: 'yes' }).body, /The phase goes on|Фаза идёт дальше/, lang);
+    assert.match(msg(lang, 'ciTimeout', vars).body, /The phase goes on|Фаза идёт дальше/, lang);
+  }
+});
+
 test('laneStalled exists in en and ru with the same placeholders (S1)', () => {
   const keep = new Proxy({}, { get: (_, k) => `{${String(k)}}` });
   const holes = (m) => [...`${m.title}\n${m.body}`.matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort();

@@ -10,7 +10,7 @@ import { setMergeHold } from '../lib/integrate.mjs';
 import { STEPS, completeStep, readProgress } from '../lib/phase-progress.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 import { readSlotRecord } from '../lib/slots.mjs';
-import { pushTick, recordFile } from '../lib/push.mjs';
+import { pushTick, recordFile, requestFile, requestPush } from '../lib/push.mjs';
 import { readJson, writeJsonAtomic } from '../lib/fsx.mjs';
 import { PHASE_DIR, fakeDigest } from './helpers/lane-merge.mjs';
 
@@ -320,4 +320,208 @@ test('the hold, the step and the lane record are settled before the slot is rele
   const ctx = { ...m.ctx, deps: { ...m.ctx.deps, releaseSlot: () => { seen.push([mergeHolds(p.root).length, readLaneStatus(p.root, '3').status, readProgress(p.root, '3').done.includes('integrate')]); throw new Error('stopped here'); } } };
   await assert.rejects(mergeFollowUp(ctx, laneOf(p)), /stopped here/);
   assert.deepEqual(seen, [[0, 'done', true]]);
+});
+
+// --- v0.13.2 (the hunt of 2026-12-24): what held a merged phase for good -------------------------------------------
+const START = Date.parse('2026-10-13T13:01:00.000Z');
+const at = (min) => new Date(START + min * 60000);
+const CI = { mode: 'after-phase', ci: 'github' };
+// gh as the CI watch calls it: the runs of a commit, by its sha (state: a conclusion, or 'running')
+function fakeGh(runs) {
+  const calls = [];
+  const gh = (args) => {
+    calls.push(args);
+    if (args[1] === 'view') return 'test\tRun\t2026-10-13T10:00:00Z boom';
+    const state = args.includes('--commit') ? runs[args[args.indexOf('--commit') + 1]] : null;
+    return JSON.stringify(state ? [{ databaseId: 7, name: 'CI', status: state === 'running' ? 'in_progress' : 'completed', conclusion: state === 'running' ? '' : state }] : []);
+  };
+  return { gh, calls };
+}
+const lastPushOf = (p, phase = '3') => readJson(recordFile(p.root, phase)).lastPush;
+// The push of sha whose CI did not end in time, as turbo leaves it (its repository on GitHub).
+function timedOut(p, sha, o = {}) {
+  ciRecord(p, sha, 'timeout', o);
+  const file = recordFile(p.root, o.phase ?? '3');
+  const rec = readJson(file);
+  writeJsonAtomic(file, { ...rec, lastPush: { ...rec.lastPush, repo: 'acme/app', ci: { ...rec.lastPush.ci, checkedAt: at(0).toISOString() } } });
+}
+
+test('a CI that ends after push.ci_timeout_minutes is still taken: the merged phase goes on by itself, green released, red to the lane', async () => {
+  for (const [conclusion, outcome] of [['success', 'released'], ['failure', 'ci-red']]) {
+    const { p, m, sha } = await merged({ push: CI });
+    timedOut(p, sha);
+    const runs = { [sha]: 'running' };
+    const g = fakeGh(runs);
+    m.ctx.deps.gh = g.gh;
+    assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'needs-owner');
+    await pushTick(m.ctx, at(1));
+    assert.equal(g.calls.length, 0, 'looked at every few minutes, not at every check');
+    await pushTick(m.ctx, at(6));
+    assert.equal(lastPushOf(p).ci.state, 'timeout', 'still running: still held');
+    assert.ok(g.calls.length > 0);
+    runs[sha] = conclusion;
+    await pushTick(m.ctx, at(12));
+    const r = await mergeFollowUp(m.ctx, laneOf(p));
+    assert.equal(r.outcome, outcome, r.reason);
+    assert.deepEqual(m.notes.filter(([k]) => k === 'ciTimeout'), [], 'the timeout was told when it came');
+  }
+});
+
+test('a timed-out CI watch nobody waits for is not looked at again', async () => {
+  const { p, m, sha } = await merged({ push: CI });
+  timedOut(p, sha);
+  writeJsonAtomic(path.join(p.root, '.planning', 'turbo', 'run', 'p3-merge.json'), { ...mergeState(p.root, '3'), state: 'released' });
+  const g = fakeGh({ [sha]: 'success' });
+  m.ctx.deps.gh = g.gh;
+  await pushTick(m.ctx, at(60));
+  assert.deepEqual([g.calls.length, lastPushOf(p).ci.state], [0, 'timeout']);
+});
+
+test('the owner\'s resume after a CI timeout: a new request, and the CI of that very commit is watched again', async () => {
+  const { p, m, sha } = await merged({ push: CI, remote: true });
+  p.inMain('push', '-q', 'origin', 'main');
+  timedOut(p, sha);
+  const old = mergeState(p.root, '3').pushRequestId;
+  const g = fakeGh({ [sha]: 'running' });
+  m.ctx.deps.gh = g.gh;
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'needs-owner');
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p), { again: true })).outcome, 'wait');
+  const id = mergeState(p.root, '3').pushRequestId;
+  assert.notEqual(id, old);
+  assert.equal(readJson(requestFile(p.root, '3')).id, id);
+  await pushTick(m.ctx, at(1));
+  assert.deepEqual([lastPushOf(p).requestId, lastPushOf(p).sha, lastPushOf(p).ci.state], [id, sha, 'pending']);
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'wait', 'never released before its CI has a word');
+  // it does not end within the time again: told again, and held again
+  await pushTick(m.ctx, at(40));
+  assert.deepEqual(m.notes.map(([k]) => k), ['ciTimeout']);
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'needs-owner');
+});
+
+test('a CI that never ends: with push.ci none the resume lets the phase go', async () => {
+  const { p, m, sha } = await merged({ push: CI, remote: true });
+  p.inMain('push', '-q', 'origin', 'main');
+  timedOut(p, sha);
+  m.ctx.config.push = { ...m.ctx.config.push, ci: 'none' };
+  await mergeFollowUp(m.ctx, laneOf(p), { again: true });
+  await pushTick(m.ctx, at(1));
+  assert.deepEqual(await mergeFollowUp(m.ctx, laneOf(p)), { outcome: 'released', sha });
+});
+
+test('turbo-run push-request after a CI timeout asks anew for the same commit; while the CI runs it keeps its request', async () => {
+  const { p, m, sha } = await merged({ push: CI });
+  const ask = () => requestPush({ root: p.root, phase: '3', settings: m.ctx.config.push, git: m.ctx.deps.git });
+  const id = mergeState(p.root, '3').pushRequestId;
+  ciRecord(p, sha, 'pending');
+  assert.equal(ask().request.id, id);
+  timedOut(p, sha);
+  assert.notEqual(ask().request.id, id);
+});
+
+test('a superseded CI watch whose later push timed out waits for the owner, not in silence; that push\'s verdict or a push found by hand releases it', async () => {
+  const setup = async () => {
+    const x = await merged({ push: CI });
+    ciRecord(x.p, x.sha, 'superseded');
+    x.p.writeMain('src/next.js', 'export const next = 1;\n');
+    x.later = x.p.commitMain('Merge phase 4 (turbo lane 2)');
+    timedOut(x.p, x.later, { phase: '4', requestId: 'r4' });
+    return x;
+  };
+  const a = await setup();
+  const r = await mergeFollowUp(a.m.ctx, laneOf(a.p));
+  assert.equal(r.outcome, 'needs-owner');
+  assert.match(r.reason, new RegExp(`the CI of the later push ${a.later.slice(0, 12)}, which holds this merge, did not end in time`));
+  assert.equal(readLaneStatus(a.p.root, '3').status, 'needs-owner', 'status and the brief name it');
+  ciRecord(a.p, a.later, 'green', { phase: '4', requestId: 'r4' });
+  assert.equal((await mergeFollowUp(a.m.ctx, laneOf(a.p))).outcome, 'released');
+  // phase 4 was let go by a later request that found its commit on the remote already
+  const b = await setup();
+  const rec = readJson(recordFile(b.p.root, '4'));
+  writeJsonAtomic(recordFile(b.p.root, '4'), { ...rec, requestId: 'r5', at: '2026-10-13T14:00:00.000Z', already: true });
+  assert.equal((await mergeFollowUp(b.m.ctx, laneOf(b.p))).outcome, 'released');
+});
+
+// Another clone's commit on the remote branch, before the merge was pushed.
+function otherPush(p, bare) {
+  const dir = path.join(tmpDir('other'), 'clone');
+  gitIn(p.root, 'clone', '-q', bare, dir);
+  gitIn(dir, 'config', 'user.name', 'other');
+  gitIn(dir, 'config', 'user.email', 'other@example.invalid');
+  fs.writeFileSync(path.join(dir, 'other.txt'), 'x\n');
+  gitIn(dir, 'add', '-A');
+  gitIn(dir, 'commit', '-q', '-m', 'from another computer');
+  gitIn(dir, 'push', '-q', 'origin', 'HEAD:main');
+}
+
+test('a diverged push of the merge: the remote merged by hand and pushed releases the phase; merged and resumed, turbo pushes it', async () => {
+  const setup = async () => {
+    const x = await merged({ push: { mode: 'after-phase', ci: 'none' }, remote: true });
+    otherPush(x.p, x.bare);
+    await pushTick(x.m.ctx, at(0));
+    assert.equal(readJson(recordFile(x.p.root, '3')).outcome, 'diverged');
+    assert.equal((await mergeFollowUp(x.m.ctx, laneOf(x.p))).outcome, 'needs-owner');
+    x.p.inMain('pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main');
+    return x;
+  };
+  const a = await setup();
+  a.p.inMain('push', '-q', 'origin', 'main');
+  await pushTick(a.m.ctx, at(1));
+  assert.equal((await mergeFollowUp(a.m.ctx, laneOf(a.p))).outcome, 'released');
+  const b = await setup();
+  await pushTick(b.m.ctx, at(1));
+  assert.equal((await mergeFollowUp(b.m.ctx, laneOf(b.p))).outcome, 'needs-owner', 'nothing goes out without the owner\'s word');
+  assert.equal((await mergeFollowUp(b.m.ctx, laneOf(b.p), { again: true })).outcome, 'wait');
+  await pushTick(b.m.ctx, at(2));
+  assert.equal(gitIn(b.bare, 'rev-parse', 'main'), b.p.inMain('rev-parse', 'HEAD'));
+  assert.equal((await mergeFollowUp(b.m.ctx, laneOf(b.p))).outcome, 'released');
+});
+
+test('a push of the merge that failed for good, its cause mended: the resume pushes; from another branch, or with the merge gone from main, it says so and asks for nothing', async () => {
+  const { p, m, sha, bare } = await merged({ push: { mode: 'after-phase', ci: 'none' }, remote: true });
+  p.inMain('remote', 'set-url', 'origin', `${bare}-gone`);
+  await pushTick(m.ctx, at(0));
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'needs-owner');
+  const id = mergeState(p.root, '3').pushRequestId;
+  p.inMain('remote', 'set-url', 'origin', bare);
+  p.inMain('checkout', '-q', '-b', 'side');
+  let r = await mergeFollowUp(m.ctx, laneOf(p), { again: true });
+  assert.deepEqual([r.outcome, r.notified ?? false], ['needs-owner', false], 'told: the resume did nothing');
+  assert.match(r.reason, /the main checkout is on side, not on main/);
+  p.inMain('checkout', '-q', 'main');
+  p.inMain('update-ref', 'refs/heads/keep', sha);
+  p.inMain('checkout', '-q', '-B', 'main', `${sha}~2`);
+  r = await mergeFollowUp(m.ctx, laneOf(p), { again: true });
+  assert.match(r.reason, /no longer holds the merge/);
+  p.inMain('checkout', '-q', '-B', 'main', sha);
+  assert.equal(mergeState(p.root, '3').pushRequestId, id);
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p), { again: true })).outcome, 'wait');
+  await pushTick(m.ctx, at(1));
+  assert.equal(gitIn(bare, 'rev-parse', 'main'), sha);
+  assert.deepEqual(await mergeFollowUp(m.ctx, laneOf(p)), { outcome: 'released', sha });
+});
+
+// five sightings in live runs to 2026-12-17: «the push went through; the lane waits for its CI again», 6 ms later «phase
+// 48 needs the owner» with the refusal that was over
+test('the lane record written back after a stop is the ready record the merge took, not a new one', async () => {
+  const { p, m, sha } = await merged({ push: CI });
+  const ready = readLaneStatus(p.root, '3');
+  const id = mergeState(p.root, '3').pushRequestId;
+  writeJsonAtomic(recordFile(p.root, '3'), { requestId: id, phase: '3', remote: 'origin', at: 'x', outcome: 'failed', branch: 'main', sha, reason: 'no login' });
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'needs-owner');
+  ciRecord(p, sha, 'pending', { requestId: id });
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'wait');
+  const back = readLaneStatus(p.root, '3');
+  assert.deepEqual([back.status, back.at, back.base, back.head, back.branch, back.slot], ['ready', ready.at, ready.base, ready.head, ready.branch, ready.slot]);
+});
+
+test('a push whose CI runs all ended without testing anything is released with CI none and says why, never green', async () => {
+  const { p, m, sha } = await merged({ push: CI });
+  ciRecord(p, sha, 'pending', { at: at(0).toISOString() });
+  m.ctx.deps.gh = fakeGh({ [sha]: 'action_required' }).gh;
+  await pushTick(m.ctx, at(1));
+  assert.equal(lastPushOf(p).ci.state, 'pending', 'another workflow may still start');
+  await pushTick(m.ctx, at(6));
+  assert.deepEqual([lastPushOf(p).ci.state, lastPushOf(p).ci.reason], ['none', 'no CI run tested it: action_required']);
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'released');
+  assert.equal(readLaneStatus(p.root, '3').reason, `merged into main at ${sha.slice(0, 12)}; CI none`);
 });

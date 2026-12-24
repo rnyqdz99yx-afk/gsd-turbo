@@ -628,14 +628,14 @@ test('issue #50 (b): a lost record whose committed merge is gone from the clone 
 // round below is a real conflict (the check runs on conflicted files only), resolved as the resolver's prompt asks:
 // main's change kept, the lane's redone on top of it. before: the lane's files before its edits (git mv first when
 // renamed); lane, main: their edits; result: the resolution staged. -> the second integrate's answer
-const resolvedRound = ({ before = {}, renamed = null, lane, main, result }) => {
+const resolvedRound = ({ before = {}, renamed = null, lane, main, result, conflicts = Object.keys(result) }) => {
   const p = laneProject({ files: before });
   if (renamed) p.inSlot('mv', ...renamed);
   finishPhase(p, { code: lane });
   for (const [rel, text] of Object.entries(main)) p.writeMain(rel, text);
   p.commitMain('main side');
   const r = integrateMain(p.slot, '3', { git: p.git });
-  assert.deepEqual([r.state, r.conflicts], ['conflicts', Object.keys(result)], 'a real conflict');
+  assert.deepEqual([r.state, r.conflicts], ['conflicts', conflicts], 'a real conflict');
   for (const [rel, text] of Object.entries(result)) {
     p.writeSlot(rel, text);
     p.inSlot('add', rel);
@@ -956,4 +956,132 @@ test('issue #50 (b), EXP4 by design: the lane\'s note on a line main changed, co
     result: { 'src/app.js': 'export const app = 2; // lane note\n' },
   });
   assert.deepEqual([r.state, r.lost.map((l) => l.entries)], ['lost', [['line 1: «export const app = 1; // lane note»']]]);
+});
+
+// v0.13.2 (the hunt of 2026-12-24): git printed such a name quoted and in octal, so the check asked for a file that is not
+// there and a resolution that dropped the phase's change went into main without a word (#50 again)
+test('a conflicted file whose name is not plain ASCII is named as it is and its resolution checked like any other', () => {
+  for (const name of ['docs/план.md', 'docs/two words.md', 'docs/café "x".md'.replaceAll('"', process.platform === 'win32' ? '' : '"')]) {
+    const setup = (result) => resolvedRound({
+      before: { [name]: '# Plan\n\none\n' },
+      lane: { [name]: '# Plan\n\none, as the phase has it\n' },
+      main: { [name]: '# Plan\n\none, as main has it\n' },
+      result: { [name]: result },
+    });
+    const lost = setup('# Plan\n\none, as main has it\n');
+    assert.deepEqual([lost.state, lost.lost?.map((l) => [l.file, l.entries])], ['lost', [[name, ['Plan']]]], name);
+    assert.equal(setup('# Plan\n\none, as the phase has it\none, as main has it\n').state, 'merged', name);
+  }
+});
+
+// v0.13.2: a deletion of the phase's conflicts only because main edited inside the deleted part, and a resolution that
+// keeps main's edited part no longer holds the removed lines as they were: it passed, and the removed code was back
+const FN = (name, n, from = 1) => `export function ${name}(x) {\n${Array.from({ length: n }, (_, k) => `  ${name}Step${k + from}(x);\n`).join('')}}\n`;
+test('a deletion of the phase that a resolution takes back is lost also where main had edited inside it; the deletion kept is merged', () => {
+  const KEEP = FN('kept', 2);
+  const GONE = FN('gone', 6);
+  const EDITED = GONE.replace('goneStep3(x);', 'goneStep3(x, 2);');
+  const round = (result) => resolvedRound({
+    before: { 'src/run.js': KEEP + GONE },
+    lane: { 'src/run.js': KEEP },
+    main: { 'src/run.js': KEEP + EDITED },
+    result: { 'src/run.js': result },
+  });
+  const back = round(KEEP + EDITED);
+  assert.deepEqual([back.state, back.lost?.map((l) => [l.file, l.hunks])], ['lost', [['src/run.js', 1]]]);
+  assert.match(back.lost[0].entries[0], /^line \d+: removed «export function gone\(x\) \{»$/);
+  assert.equal(round(KEEP).state, 'merged', 'main edited what the phase removed: the removal stands');
+  // main used one of the removed lines in a new place of its own: that is main's line, not the removed one
+  const OWN = FN('own', 3).replace('ownStep2(x);', 'goneStep2(x);');
+  const reused = resolvedRound({
+    before: { 'src/run.js': KEEP + GONE },
+    lane: { 'src/run.js': KEEP },
+    main: { 'src/run.js': KEEP + EDITED + OWN },
+    result: { 'src/run.js': KEEP + OWN },
+  });
+  assert.equal(reused.state, 'merged');
+});
+
+test('a file the phase deleted and a resolution kept is lost, named so; the file deleted, or main\'s own new file, is merged', () => {
+  const round = (keep) => {
+    const p = laneProject({ files: { 'src/old.js': FN('old', 6) } });
+    p.inSlot('rm', '-q', 'src/old.js');
+    finishPhase(p, { code: {} });
+    p.writeMain('src/old.js', FN('old', 6).replace('oldStep3(x);', 'oldStep3(x, 2);'));
+    p.commitMain('main side');
+    const r = integrateMain(p.slot, '3', { git: p.git });
+    assert.deepEqual([r.state, r.conflicts], ['conflicts', ['src/old.js']]);
+    p.inSlot(...(keep ? ['add', 'src/old.js'] : ['rm', '-q', 'src/old.js']));
+    return { p, r: integrateMain(p.slot, '3', { git: p.git }) };
+  };
+  const { p, r } = round(true);
+  assert.deepEqual([r.state, r.lost?.map((l) => [l.file, l.entries])], ['lost', [['src/old.js', ['the whole file, which the phase deleted']]]]);
+  assert.equal(integrateMain(p.slot, '3', { git: p.git, keepResolution: true }).state, 'merged', 'the owner\'s word keeps it');
+  assert.equal(round(false).r.state, 'merged');
+});
+
+// v0.13.2: the other side of #50. The resolver keeps the phase's line where main had changed it too: the merged work of
+// another phase was undone in the lane, and the lane went into main
+test('a resolution that keeps the phase\'s side as it is and drops main\'s edit of the same place is lost, named as the main branch\'s', async () => {
+  const round = (o) => resolvedRound(o);
+  const A = (v) => `one();\n${v}\nthree();\n`;
+  const same = (result) => round({ before: { 'src/run.js': A('two();') }, lane: { 'src/run.js': A('two(lane);') }, main: { 'src/run.js': A('two(main);') }, result: { 'src/run.js': result } });
+  const lost = same(A('two(lane);'));
+  assert.deepEqual([lost.state, lost.lost?.map((l) => [l.file, l.side, l.entries])], ['lost', [['src/run.js', 'main', ['the main branch\'s line 2: «two(main);»']]]]);
+  assert.equal(same(A('two(lane);\ntwo(main);')).state, 'merged', 'both kept');
+  // both appended to one list, main's entry left out
+  const L = (...x) => `# List\n\n- a\n${x.map((y) => `- ${y}\n`).join('')}`;
+  const list = (result) => round({ before: { 'docs/list.md': L() }, lane: { 'docs/list.md': L('of the phase') }, main: { 'docs/list.md': L('of main') }, result: { 'docs/list.md': result } });
+  assert.deepEqual(list(L('of the phase')).lost?.map((l) => [l.side, l.entries]), [['main', ['the main branch\'s: List']]]);
+  assert.equal(list(L('of main', 'of the phase')).state, 'merged');
+});
+
+test('good resolutions main\'s side is not asked about: a rewritten form, the phase\'s removal, its larger rewrite, another number, a line taken along to another file', () => {
+  const one = (before, lane, main, result, more = {}) => resolvedRound({ before: { 'src/run.js': before }, lane: { 'src/run.js': lane, ...more.lane }, main: { 'src/run.js': main }, result: { 'src/run.js': result, ...more.result }, conflicts: ['src/run.js'] });
+  // the phase wrapped the lines main changed; main's edit redone inside (the phase's own lines are not as they were)
+  const W = (body) => `start();\n${body}\nend();\n`;
+  assert.equal(one(W('go(a);'), W('if (ready) {\n  go(a);\n}'), W('go(a, b);'), W('if (ready) {\n  go(a, b);\n}')).state, 'merged');
+  // the phase removed what main edited
+  assert.equal(one(FN('a', 2) + FN('b', 4), FN('a', 2), FN('a', 2) + FN('b', 4).replace('bStep2(x)', 'bStep2(x, 1)'), FN('a', 2)).state, 'merged');
+  // the phase rewrote the whole function main touched in one line
+  const NEW = FN('b', 14, 101);
+  assert.equal(one(FN('b', 14), NEW, FN('b', 14).replace('bStep7(x)', 'bStep7(x, 1)'), NEW).state, 'merged');
+  // a version both raised: one of the two is the choice to make
+  const V = (v) => `{\n  "name": "app",\n  "version": "${v}"\n}\n`;
+  assert.equal(one(V('1.2.0'), V('1.3.0'), V('1.2.1'), V('1.3.0')).state, 'merged');
+  // the phase moved the line to a file of its own, and main's edit went along
+  const moved = one(W('const limit = pick(small);'), W('import { limit } from \'./limit.js\';'), W('const limit = pick(large);'), W('import { limit } from \'./limit.js\';'), {
+    lane: { 'src/limit.js': 'export const limit = pick(small);\n' }, result: { 'src/limit.js': 'export const limit = pick(large);\n' },
+  });
+  assert.equal(moved.state, 'merged');
+});
+
+// v0.13.2: two phases at once, each with STATE.md over its budget: both appended their trimmed rows to the archive, and
+// the second one's integrate stopped in a conflict over a file nobody reads
+test('STATE-ARCHIVE.md, to which both sides appended, is no conflict: both blocks are kept, also in a file new on both sides', () => {
+  const ARCHIVE = '.planning/STATE-ARCHIVE.md';
+  for (const had of [true, false]) {
+    const head = '# STATE archive\n\n- row 1\n';
+    const p = laneProject(had ? { files: { [ARCHIVE]: head } } : {});
+    p.writeSlot(ARCHIVE, `${head}\n## 2026-12-24, phase 3\n\n- row of the lane\n`);
+    finishPhase(p);
+    p.writeMain(ARCHIVE, `${head}\n## 2026-12-24, phase 2\n\n- row of main\n`);
+    p.commitMain('phase 2');
+    const r = integrateMain(p.slot, '3', { git: p.git });
+    assert.equal(r.state, 'merged', String(r.conflicts));
+    const text = read(p.slot, ARCHIVE);
+    assert.match(text, /- row of the lane/);
+    assert.match(text, /- row of main/);
+    assert.doesNotMatch(text, /<<<<|>>>>/);
+    assert.equal(integrateMain(p.slot, '3', { git: p.git }).state, 'up-to-date');
+  }
+});
+
+test('the branch a phase was started on is gone from the main folder: a refusal that names it, never git\'s error', () => {
+  const p = laneProject();
+  finishPhase(p);
+  p.inMain('branch', '-m', 'main', 'trunk');
+  assert.throws(() => integrateMain(p.slot, '3', { git: p.git }), (e) => e instanceof IntegrateRefused && /the branch main, on which this phase was started, is not in the main folder any more/.test(e.message));
+  p.inMain('branch', 'main');
+  assert.equal(integrateMain(p.slot, '3', { git: p.git }).state, 'shared');
 });

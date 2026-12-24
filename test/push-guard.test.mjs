@@ -298,6 +298,52 @@ test('#44, N1: in a code file a random literal default of a lookup is a finding,
   assert.deepEqual(over, []);
 });
 
+// J4-1 of the hunt of 2026-12-24: a value that is a name or a property path did not match the shared rule at all, so the
+// literal after || or ?? was never judged: a password written as the default of an environment variable was pushed.
+test('v0.13.2: in a code file a literal fallback of a name or a property path is a credential; a word the code looks up is not', () => {
+  const lit = `Made${'up4'.repeat(3)}x`;
+  const found = [
+    `const ${kv('password', `process.env.DB_PASSWORD || "${lit}";`)}`,
+    `const ${kv('DB_PASSWORD', `process.env.DB_PASSWORD ?? '${lit}';`)}`,
+    kv('DB_PASSWORD', `env.PW ?? "${lit}"`),
+    kv('password', `process.env.PW||\`${lit}\`,`, ': '),
+    kv('password', `process.env.PW ? process.env.PW : "${lit}",`, ': '),
+    `const ${kv('password', `PW || "${lit}";`)}`,
+    `const ${kv('password', `opts.pw || PW || "${lit}";`)}`,
+    kv('password', `settings.pw or "${lit}"`),
+    kv('password', `settings.pw if settings.pw else "${lit}"`),
+    // a mail server's pass, and the end of DB_PASS
+    `auth: { user, ${kv('pass', `process.env.SMTP_PASS || "${lit}"`, ': ')} }`,
+    kv('DB_PASS', `env.PW || "${lit}"`),
+    // letters only, but no key: a random mix of cases
+    kv('token', `env.TOKEN || "${['xKqPzRt', 'WmNvBcDfG'].join('')}"`),
+  ];
+  for (const line of found) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), true, line);
+  }
+  const code = [
+    kv('host', 'process.env.DB_HOST || "localhost"', ': '),
+    kv('token', 'this.authToken || "none";'),
+    kv('token', 'this.authToken || "anonymous";'),
+    kv('DB_PASSWORD', 'process.env.DB_PASSWORD || "postgres";'),
+    kv('token', 'opts.auth ? opts.auth : "access_token_v2"', ': '),
+    // another property of the same object, an arrow function's body, a comparison
+    `{ ${kv('token', 'authToken', ': ')}, name: "${lit}" }`,
+    `list.map((token) => names[token] || "${lit}")`,
+    `if (token === other || "${lit}")`,
+  ];
+  for (const line of code) assert.equal(SHARED.test(line) && codeCredential(line), false, line);
+});
+
+test('v0.13.2: in prose a quoted line of code counts by the literal its fallback holds', () => {
+  const lit = `Made${'up4'.repeat(3)}x`;
+  assert.equal(proseCredential(`\`${kv('password', `process.env.PW || "${lit}"`)}\` is what the file holds`), true);
+  assert.equal(proseCredential(`\`${kv('token', 'this.authToken || "anonymous"')}\` stays`), false);
+  // a bare value before the fallback is a value as before
+  assert.equal(proseCredential(`${kv('TOKEN', `${lit} || "https://host.example/a1"`, '=')}`), true);
+});
+
 test('#44: code files by their extension, any case; env, ini, yaml, properties, shell, json, markdown and extensionless files are not', () => {
   for (const file of ['src/a.mjs', 'A.JS', 'b.ts', 'c.tsx', 'd.py', 'e.go', 'f.rb', 'g.java', 'h.cs', 'i.php', 'j.rs', 'k.kt']) assert.equal(isCodeFile(file), true, file);
   for (const file of ['.env', 'app/.env.local', 'cfg/app.ini', 'k8s/app.yaml', 'x.yml', 'db.properties', 'run.sh', 'a.json', 'README.md', 'Dockerfile', '.dbrc', '.js', 'notes.txt', '']) {

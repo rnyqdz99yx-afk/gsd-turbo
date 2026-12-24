@@ -550,6 +550,19 @@ test('#44, M1: in a Python or Ruby file a literal default of an environment look
   assert.deepEqual([...fps.values()].map((w) => [w.file, w.line]).sort(), [['app/settings.py', 2], ['app/settings.py', 3], ['config/app.rb', 1]]);
 });
 
+// J4-1 of the hunt of 2026-12-24: the most common way a JS project hardcodes a password was pushed without a word
+test('v0.13.2: a literal fallback of an environment variable is refused in a code file and in a workflow; a plain default is not', () => {
+  const r = pushRepo();
+  const lit = `Made${'up4'.repeat(3)}x`;
+  const line = (key, value, sep) => [key, value].join(sep);
+  r.commit('src/db.mjs', `export const ${line('password', `process.env.DB_PASSWORD || "${lit}";`, ' = ')}\n`);
+  r.commit('src/api.ts', `const ${line('token', "process.env.API_TOKEN ?? 'anonymous';", ' = ')}\n`);
+  r.commit('.github/workflows/ci.yml', `env:\n  ${line('DB_PASSWORD', `\${{ secrets.PW || '${lit}' }}`, ': ')}\n`);
+  assert.deepEqual(scanRange(r.git, 'origin/main', r.sh('rev-parse', 'HEAD')), [
+    { file: '.github/workflows/ci.yml', kind: 'credential assignment' }, { file: 'src/db.mjs', kind: 'credential assignment' },
+  ]);
+});
+
 test('#44: a root commit in the range is scanned whole with log.showRoot off, and a project in a subfolder reads every path with diff.relative on', () => {
   const r = pushRepo();
   const tip = r.sh('rev-parse', 'HEAD');
@@ -951,6 +964,18 @@ test('a refusal recorded under older scan rules is scanned again: a range only t
   assert.deepEqual(notes, []);
 });
 
+// J4-19 of the hunt of 2026-12-24: 0.11.16 read a sentence in a Markdown file as prose and kept the number of its rules,
+// so a phase refused for one by the version before stood refused after the update
+test('v0.13.2: a refusal recorded under the rules of 0.11.14 and 0.11.15 (scan 3) is scanned again', async () => {
+  const r = pushRepo();
+  const { ctx, notes } = supervisorCtx(r);
+  const sha = r.commit('docs/handbook.md', `${['This is no secret', 'published in the handbook'].join(': ')}\n`);
+  const req = ask(r, ctx.config.push).request;
+  writeJsonAtomic(recordFile(r.root, '3'), { requestId: req.id, phase: '3', remote: 'origin', at: NOW.toISOString(), outcome: 'refused', branch: 'main', sha, findings: [{ file: 'docs/handbook.md', kind: 'credential assignment' }], refusal: '0123abcd', allowable: [], lines: [], scan: 3, allowSeen: readAllowed(r.root).stamp });
+  await pushTick(ctx, later(1));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, r.remoteHead(), notes], ['pushed', sha, []]);
+});
+
 // The read of 0.11.14 (R5): the update scans a refusal recorded under older rules again at its first tick, and a
 // line the old guard refused but the new rules missed (B1) went out with no one answering. Each line the read found
 // stays held: the refusal 0.11.13 recorded (scan 2), its allow file untouched, is scanned again and refused again.
@@ -1033,7 +1058,7 @@ for (const [what, make, findings] of heldCases) {
     await pushTick(ctx, later(1));
     assert.ok(logs.includes(`push p3: the refusal of ${sha.slice(0, 7)} was made under older scan rules; scanning it again`), logs.join('\n'));
     const rec = readJson(recordFile(r.root, '3'));
-    assert.deepEqual([rec.outcome, rec.scan, rec.findings, r.remoteHead()], ['refused', 3, findings, before]);
+    assert.deepEqual([rec.outcome, rec.scan, rec.findings, r.remoteHead()], ['refused', 4, findings, before]);
     assert.deepEqual(notes.map((n) => n.key), ['pushRefused']);
   });
 }

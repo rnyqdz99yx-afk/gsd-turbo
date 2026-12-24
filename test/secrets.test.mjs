@@ -103,6 +103,20 @@ test('credential assignment: quoted literals, entropy-bearing and plain-word val
   for (const line of hits) assert.equal(CRED.test(line), true, line);
 });
 
+// J4-1 of the hunt of 2026-12-24: a name or a property path ended the reading, so the literal after || or ?? was shown in
+// the pane as it stood. A literal that is one plain word (a key, a default such as "postgres") stays no finding.
+test('v0.13.2: the literal fallback of a name or a property path is masked with its key', () => {
+  const v = 'hunter2'.repeat(2);
+  const P = 'pass' + 'word';
+  for (const line of [`const ${P} = process.env.PW || "${v}";`, `${P}: env.PW ?? '${v}',`, `${P} = PW ? PW : \`${v}\``, `${P} = settings.pw or "${v}"`, `  pass: opts.smtpPass || '${v}'`]) {
+    assert.equal(CRED.test(line), true, line);
+    assert.equal(maskSecrets(line).includes(v), false, line);
+  }
+  for (const line of [`${P}: process.env.PW || "postgres"`, `{ ${P}: proxyPass, name: "${v}" }`, `(${P}) => names[x] || "${v}"`, `${P} === other || "${v}"`]) {
+    assert.equal(CRED.test(line), false, line);
+  }
+});
+
 // live run 2026-11-10: the push of phase 33 was refused for a generated test value (a quoted prefix + Date.now()) — a quoted prefix joined to code at run time holds no stored secret.
 test('credential assignment: a quoted prefix concatenated with code is not a finding; literals joined to literals stay findings', () => {
   const [S, T, P] = ['sec' + 'ret', 'tok' + 'en', 'pass' + 'word'];

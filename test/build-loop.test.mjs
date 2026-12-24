@@ -1349,12 +1349,15 @@ test('v0.11.7: a phase base faulty twice with other red tests each time keeps no
 });
 
 // v0.13.2: the ids of a run of several entries hold the entry's directory now; a list of before the update names none right
-test('with several test.full entries a base list an older turbo kept is taken anew, once', async (t) => {
+// (one entry with a directory has it in its ids as well)
+for (const [what, full, dir] of [['several test.full entries', ['node --test', { dir: 'web', command: 'node --test' }], ''], ['one test.full entry in a directory', [{ dir: 'web', command: 'node --test' }], 'web/']]) test(`with ${what} a base list an older turbo kept is taken anew, once`, async (t) => {
   const old = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('reads the settings', () => assert.equal(1, 2));\n";
+  const at = (list) => Object.fromEntries(Object.entries(list).map(([k, v]) => [`${dir}${k}`, v]));
+  const part = (id, name, o) => compactPlan({ id, files: Object.keys(at(files(name))), ...o });
   const r = await loopRig(t, {
-    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { wave: 2, deps: ['05-01'] }) },
-    config: { build: { flake_rerun: false }, test: { full: ['node --test', { dir: 'web', command: 'node --test' }] } },
-    slices: { '05-01': { files: files('a') }, '05-02': { files: files('b') } },
+    plans: { '05-01': part('05-01', 'a'), '05-02': part('05-02', 'b', { wave: 2, deps: ['05-01'] }) },
+    config: { build: { flake_rerun: false }, test: { full } },
+    slices: { '05-01': { files: at(files('a')) }, '05-02': { files: at(files('b')) } },
     before: (x) => {
       x.write('web/test/config.test.js', old);
       x.write('test/config.test.js', old.replace('1, 2', '1, 1'));

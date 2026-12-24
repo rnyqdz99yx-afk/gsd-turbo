@@ -14,7 +14,7 @@ import { msg } from '../lib/messages.mjs';
 import { readQuestions, askOwner, laneQuestion } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
-import { applyUatResults, parseUat } from '../lib/uat.mjs';
+import { applyUatResults, humanChecks, parseUat } from '../lib/uat.mjs';
 import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { mergeFile } from '../lib/merge.mjs';
@@ -1458,6 +1458,41 @@ test('close in a slot: a report the verifier run again leaves with no status sti
   assert.deepEqual([a.ctx.state.gapRounds, slicersOf(a.r.f).length, readQuestions(a.p.slot, '5').length], [0, 0, 0]);
 });
 
+// v0.13.2: the first verification passed, so there was no UAT; another phase was merged, and the verifier run again at the
+// close asked for a check by hand. The close failed the lane, and so did every resume: no step could make that check.
+test('close in a slot: a verification run again that asks for a check by hand goes back to the uat step, which makes it; the lane never fails (v0.13.2)', async (t) => {
+  const h = { stale: 1 };
+  const uatRel = `${REL}/05-UAT.md`;
+  const inSlot = (rel) => path.join(h.p.slot, ...rel.split('/'));
+  const gsd = (args) => {
+    if (args[0] === 'init') return { phase_name: 'Demo Feature', padded_phase: '05' };
+    if (args[0] === 'verification') return { status: h.stale-- > 0 ? 'stale' : statusIn(h.p.slot) };
+    if (args[0] === 'phase' && args[1] === 'uat-passed') return JSON.stringify({ passed: fs.existsSync(inSlot(uatRel)) && parseUat(fs.readFileSync(inSlot(uatRel), 'utf8')).tests.every((x) => x.result === 'pass'), blockers: [] });
+    if (args[1] === 'frontmatter.set') fs.writeFileSync(reportIn(h.p.slot), fs.readFileSync(reportIn(h.p.slot), 'utf8').replace(/^status: .*$/m, 'status: passed'));
+    if (args[0] === 'commit' && h.p.inSlot('status', '--porcelain')) {
+      h.p.commitSlot(String(args[1]));
+      return '{"committed":true}';
+    }
+    return '{"committed":false,"reason":"nothing_to_commit"}';
+  };
+  const report = ['---', 'phase: 05-demo', 'status: human_needed', 'human_verification:', '  - test: "the greeting shows"', '    expected: "it reads hello"', '---', '', '# Verification', ''].join('\n');
+  const a = await slotRig(t, {
+    gsd, script: { verifications: [{ path: `${REL}/05-VERIFICATION.md`, text: report }], uatResult: { path: uatRel, text: uatFile([[1, 'the greeting shows', 'pass']]) } },
+    turbo: { 'uat plan': () => json({ items: [{ test: 1 }] }), 'uat owner-request': json({ needsOwner: false, sign: [] }) },
+  });
+  h.p = a.p;
+  for (const s of BUILD_STEPS.slice(0, -1)) setStep(a.ctx.state, s, { state: s === 'uat' ? 'skipped' : 'done' });
+  a.ctx.state.step = 'close';
+  a.ctx.save();
+  a.ctx.release();
+  const out = await runBuild({ root: a.p.slot, phase: '5', resume: true, deps: { ...a.ctx.deps } });
+  assert.deepEqual([out.outcome, out.step], ['closed', 'close'], out.why);
+  assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
+  assert.deepEqual([sessionsOf(a.r.f, 'gsd-verifier'), sessionsOf(a.r.f, 'turbo-uat')], [1, 1]);
+  const at = a.p.inSlot('log', '-1', '--format=%H', '--grep=persist human verification items as UAT');
+  assert.match(a.p.inSlot('show', `${at}:${uatRel}`), /### 1\. the greeting shows\nexpected: it reads hello\nresult: \[pending\]/);
+});
+
 // #33, at the end of the UAT step: the report the UAT left stale, run again, finds a goal not met. Its body quotes a test
 // list in a UAT file's shape: the gap round from the report re-tests UAT rows only, never in the report.
 const UAT_GAP = `${gapReport(['the keys are rotated'], 'after UAT')}\n## Tests\n\n### 1. the keys are rotated\nresult: issue\n`;
@@ -1593,10 +1628,12 @@ test('uat: gaps accepted at the verify card never skip the report\'s human items
 const UAT_REL = `${REL}/05-UAT.md`;
 const NO_UAT = { code: 1, out: 'no UAT file in 05-demo (GSD writes it when verification is human_needed)' };
 const humanReport = (words) => ['---', 'phase: 05-demo', `verified: ${words}`, 'status: human_needed', 'human_verification:', '  - test: "the greeting shows"', '    expected: "it reads hello"', '---', '', '# Verification', ''].join('\n');
+// statuses: what gsd-tools answers in turn (null: what the report on disk says)
 async function uatStart(t, { statuses = ['stale'], report = humanReport('first run'), reports = [], rounds = 0, uat = null } = {}) {
   const h = { statuses: [...statuses] };
   const gsd = (args, { json = true } = {}) => {
-    if (args[0] === 'verification' && h.statuses.length) return { status: h.statuses.shift() };
+    const told = args[0] === 'verification' ? h.statuses.shift() : null;
+    if (told) return { status: told };
     const core = gsdCoreDir(h.root);
     return json ? runGsdJson(core, args, { cwd: h.root }) : gsdText(core, h.root, args);
   };
@@ -1707,6 +1744,62 @@ test('uat: with no UAT file, a status the step cannot run UAT on fails before UA
   const g = await uatStart(t, { statuses: [], report: gapsAndHuman });
   assert.equal(await runStep(g.ctx, 'uat'), 'gap');
   assert.deepEqual(g.turbo.calls, []);
+});
+
+// v0.13.2: only a missing UAT file was written from the report. With one there (the first round's rows, all closed), a
+// check by hand a later verification added was in no row and on no card, GSD's predicate passed the old rows, and turbo
+// set the report to passed: the phase closed on a check nobody made.
+const humanWith = (...tests) => ['---', 'phase: 05-demo', 'status: human_needed', 'human_verification:', ...tests.flatMap((x) => [`  - test: "${x}"`, '    expected: "it works"']), '---', '', '# Verification', ''].join('\n');
+const pendingRows = (file) => parseUat(fs.readFileSync(file, 'utf8')).tests.filter((x) => x.result === 'pending');
+const uatByRows = (h) => ({
+  'uat plan': () => json({ items: pendingRows(path.join(h.root, ...UAT_REL.split('/'))).map((x) => ({ test: x.number })) }),
+  'uat owner-request': json({ needsOwner: false, sign: [] }),
+});
+test('uat: a check by hand a later verification adds becomes a pending row and is made; the report never passes without it (v0.13.2)', async (t) => {
+  // the report at the start of the step has an item the UAT file lacks
+  const h = {};
+  const made = uatFile([[1, 'the greeting shows', 'pass'], [2, 'the farewell shows', 'pass']]);
+  const a = await closeRig(t, {
+    script: { uatResult: { path: UAT_REL, text: made } }, turbo: uatByRows(h),
+    setup: (x) => {
+      h.root = x.root;
+      x.write(`${REL}/05-VERIFICATION.md`, humanWith('The greeting  shows.', 'the farewell shows'));
+      x.write(UAT_REL, uatFile([[1, 'the greeting shows', 'pass']]));
+      x.commit('docs: v and uat');
+    },
+  });
+  assert.equal(await runStep(a.ctx, 'uat'), 'done');
+  assert.deepEqual(agentsOf(a.f), ['turbo-uat']);
+  const added = a.git('log', '-1', '--format=%H', '--grep=new human verification items as pending UAT rows');
+  assert.deepEqual(parseUat(a.git('show', `${added}:${UAT_REL}`)).tests.map((x) => [x.number, x.name, x.result]), [[1, 'the greeting shows', 'pass'], [2, 'the farewell shows', 'pending']]);
+  assert.match(fs.readFileSync(reportIn(a.root), 'utf8'), /^status: passed$/m);
+
+  // the verifier that runs again after UAT adds one: the step goes round once more before it ends
+  const b = await uatStart(t, { statuses: ['stale', 'stale'], report: humanWith('the greeting shows'), reports: [humanWith('the greeting shows', 'the farewell shows')], uat: uatFile([[1, 'the greeting shows', '[pending]']]) });
+  const rows = b.a;
+  rows.set({ uatResult: { path: UAT_REL, text: uatFile([[1, 'the greeting shows', 'pass']]) } });
+  b.ctx.deps.log = (l) => {
+    b.lines.push(l);
+    if (l.includes('added, to be checked')) rows.set({ uatResult: { path: UAT_REL, text: made } });
+  };
+  assert.equal(await runStep(b.ctx, 'uat'), 'done', b.lines.join('\n'));
+  assert.deepEqual(agentsOf(b.f), ['turbo-uat', 'gsd-verifier', 'turbo-uat']);
+  // the verifier is told to keep the words of the rows it means
+  assert.ok(b.f.calls()[1].stdin.includes(`${UAT_REL} holds the checks by hand of this phase so far`));
+
+  // one that words its checks anew each time ends in a stop, never in an endless round
+  const c = await uatStart(t, { statuses: ['stale', 'stale', null, 'stale', null, 'stale', null], report: humanWith('the greeting shows'), reports: ['one', 'two', 'three', 'four'].map((x) => humanWith(`check ${x}`)), uat: uatFile([[1, 'the greeting shows', 'pass']]) });
+  await assert.rejects(runStep(c.ctx, 'uat'), /the verifier asks for new checks by hand each time/);
+  assert.equal(agentsOf(c.f).filter((x) => x === 'gsd-verifier').length, 3);
+});
+
+test('humanChecks: every entry of human_verification is a check, whatever its form (v0.13.2)', () => {
+  const fm = (...l) => ['---', 'status: human_needed', 'human_verification:', ...l, 'score: 3/3', '---', '', '- test: not in the frontmatter', ''].join('\n');
+  assert.deepEqual(humanChecks(fm('  - test: "say \\"hi\\""', '    expected: \'it greets\'', '    why_human: "taste"', '  - test: plain: with a colon')), [{ test: 'say "hi"', expected: 'it greets' }, { test: 'plain: with a colon', expected: '' }]);
+  assert.deepEqual(humanChecks(fm('- test: at the first column', '  expected: read')), [{ test: 'at the first column', expected: 'read' }]);
+  assert.deepEqual(humanChecks(fm('  - test: >-', '      the page', '      shows it', '    expected: |', '      yes')), [{ test: 'the page shows it', expected: 'yes' }]);
+  assert.deepEqual(humanChecks(fm('  - "look at the page"', '  - name: the sound', '    expected: plays')), [{ test: 'look at the page', expected: '' }, { test: 'the sound', expected: 'plays' }]);
+  assert.deepEqual(humanChecks('---\nstatus: human_needed\n---\n'), []);
 });
 
 test('uat: a stale report with a UAT file already written goes to UAT first, as before; the verifier runs again after it (#37)', async (t) => {

@@ -54,6 +54,11 @@ function writeLock(root, obj) {
 const readLines = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const pidExists = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
+// A yes to turbo's work in a fakeProject: in the commands' home, and in this process's.
+function yes(root) {
+  for (const home of [path.join(root, 'claude-home'), undefined]) agree(root, { home });
+}
+
 function plainProject() {
   const root = tmpDir('cli');
   fs.mkdirSync(path.join(root, '.planning'));
@@ -184,7 +189,7 @@ function fakeProject({
   fs.mkdirSync(path.join(home, 'agents'), { recursive: true });
   fs.writeFileSync(path.join(home, 'agents', 'turbo-uat.md'), 'x');
   const env = { ...process.env, TURBO_LANE: '', TURBO_ATTEND_SETTLE_MS: '0', [PATH_KEY]: `${bin}${path.delimiter}${process.env[PATH_KEY]}`, CLAUDE_CONFIG_DIR: path.join(root, 'claude-home') };
-  for (const home of [env.CLAUDE_CONFIG_DIR, undefined]) agree(root, { home }); // the commands' home, and this process's
+  yes(root);
   return {
     root,
     bin,
@@ -1225,6 +1230,7 @@ test('doctor --json --full-test runs the phase-base run at HEAD for real: red as
   fs.writeFileSync(path.join(p.root, '.planning', 'turbo', '.gitignore'), 'run/\nlogs/\nlocks/\n');
   fs.writeFileSync(path.join(p.root, '.gitignore'), '.claude/\nclaude-home/\n');
   git('init', '-q');
+  yes(p.root);
   for (const [k, v] of [['user.email', 'test@example.invalid'], ['user.name', 'test'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) git('config', k, v);
   git('add', '-A');
   git('commit', '-q', '-m', 'init');
@@ -1282,13 +1288,14 @@ test('init aborts before config-set when config-get fails, and on a corrupt turb
 
 // --- 0.2.2: nested packages and test.full as a list ---------------------------------------------
 
-// Writes the files and tracks them in a new git repository in the project.
+// Writes the files and tracks them in a new git repository in the project (a new repository: a new yes).
 function tracked(root, files) {
   for (const [rel, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), text);
   }
   execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
+  yes(root);
   execFileSync('git', ['add', '--', ...Object.keys(files)], { cwd: root, stdio: 'ignore' });
 }
 const pkgJson = (test) => JSON.stringify({ scripts: { test } });
@@ -1956,6 +1963,7 @@ function parkedStartProject(t) {
   fs.writeFileSync(path.join(p.root, '.planning', 'turbo', '.gitignore'), 'run/\nlogs/\nlocks/\n');
   fs.writeFileSync(path.join(p.root, '.planning', 'ROADMAP.md'), '# Roadmap\n');
   git('init', '-q', '-b', 'main');
+  yes(p.root);
   git('config', 'user.email', 'test@example.invalid');
   git('config', 'user.name', 'test');
   git('config', 'commit.gpgsign', 'false');

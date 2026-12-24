@@ -36,6 +36,43 @@ test('the yes is one file outside the project, for the folder\'s real path: a li
   }
 });
 
+test('a yes is for the project that was there: another one at the same path has none, a project moved there and back keeps it, and nobody is asked twice', () => {
+  const env = newHome();
+  const { root } = theirs();
+  const hour = new Date(Date.now() - 3600 * 1000);
+  fs.utimesSync(path.join(root, '.git', 'description'), hour, hour);
+  agreeHere(root, { deploy: true, env });
+  const away = path.join(tmpDir('away'), 'app');
+  fs.renameSync(root, away);
+  const other = theirs();
+  gitIn(path.dirname(root), 'clone', '-q', other.source.root, root);
+  assert.deepEqual([agreedHere(root, env), cli(root, ['status', '--json'], env).out.includes('"asks": "work"')], [null, true]);
+  assert.match(cli(root, ['start'], env).err, /^nothing was started: nobody has agreed on this computer yet/);
+  // one that is older than the yes, moved in
+  const old = theirs().root;
+  const before = new Date(Date.now() - 48 * 3600 * 1000);
+  fs.utimesSync(path.join(old, '.git', 'description'), before, before);
+  fs.renameSync(root, path.join(tmpDir('away'), 'other'));
+  fs.renameSync(old, root);
+  assert.equal(agreedHere(root, env), null);
+  fs.renameSync(root, path.join(tmpDir('away'), 'old'));
+  fs.renameSync(away, root);
+  assert.deepEqual(agreedHere(root, env), { deploy: true }, 'back again');
+
+  // dates a clock that was wrong left: the one question, then never again
+  const b = theirs().root;
+  const ahead = new Date(Date.now() + 400 * 24 * 3600 * 1000);
+  fs.utimesSync(path.join(b, '.git', 'description'), ahead, ahead);
+  assert.equal(agreed(b, env), false);
+  agreeToWork(b, env);
+  for (let i = 0; i < 2; i++) assert.equal(JSON.parse(cli(b, ['status', '--json'], env).out).asks, undefined);
+  // a copy that got new dates: once more
+  fs.utimesSync(path.join(b, '.git', 'description'), before, before);
+  assert.equal(JSON.parse(cli(b, ['status', '--json'], env).out).asks, 'work');
+  assert.equal(cli(b, ['config', 'agree', '--yes'], env).code, 0);
+  assert.equal(JSON.parse(cli(b, ['status', '--json'], env).out).asks, undefined);
+});
+
 test('who leads, and whether they deploy, is said with the yes and taken back alone', () => {
   const env = newHome();
   const { root } = theirs();
@@ -74,14 +111,25 @@ test('a project turbo ran in before counts as agreed, with the old yes to being 
 test('its slots beside it prove it too; a slot and a worktree of an agreed project are the project', () => {
   const env = newHome();
   const { root } = theirs();
-  const beside = (dir, control) => {
-    fs.mkdirSync(path.join(dir, 'lane-1', '.git'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'lane-1', '.git', 'turbo-lane.json'), JSON.stringify({ k: 1, control }));
+  const beside = (dir, control, from = control) => {
+    const slot = path.join(dir, 'lane-1');
+    fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(slot)) gitIn(dir, 'clone', '-q', '--no-checkout', from, slot);
+    fs.writeFileSync(path.join(slot, '.git', 'turbo-lane.json'), JSON.stringify({ k: 1, control, createdAt: new Date().toISOString() }));
   };
-  beside(`${root}.turbo`, path.join(tmpDir('else'), 'app'));
+  beside(`${root}.turbo`, path.join(tmpDir('else'), 'app'), root);
   assert.equal(agreed(root, env), false, 'the slots of another project');
   beside(`${root}.turbo`, root);
   assert.equal(agreed(root, env), true);
+  // left at a path where another project lies now
+  const after = theirs().root;
+  beside(`${after}.turbo`, after, root);
+  assert.equal(agreed(after, env), false, 'a slot that holds nothing of this project');
+  const again = theirs().root;
+  beside(`${again}.turbo`, again);
+  const late = new Date(Date.now() + 5000);
+  fs.utimesSync(path.join(again, '.git', 'description'), late, late);
+  assert.equal(agreed(again, env), false, 'a slot from before the repository was cloned here');
   // lanes.dir names another folder: outside the project it counts, inside it does not
   const away = path.join(tmpDir('slots'), 's');
   const b = theirs({ config: { ...CONFIG, lanes: { dir: away } } }).root;

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
+import { agree } from './helpers/agree.mjs';
 import { ISOLATED } from './helpers/slots.mjs';
 import { PREFLIGHT_FAILED, PREFLIGHT_STOP, checkoutPlace, preflightWords, runPreflight, slotEnv, startPreflight, whyWords } from '../lib/lane-env.mjs';
 import { preflight, runRefresh, runTestChanged } from '../lib/test-changed.mjs';
@@ -275,6 +276,7 @@ function slotted({ full = 'node --test', preflight: pf } = {}) {
   const git = (dir, ...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', stdio: 'pipe', env: ISOLATED }).trim();
   git(control, 'add', '-A');
   git(control, 'commit', '-q', '-m', 'c1');
+  agree(control);
   const slot = path.join(slots, 'lane-2');
   git(control, 'clone', '-q', '--local', control, slot);
   fs.writeFileSync(path.join(slot, '.git', 'turbo-lane.json'), JSON.stringify({ k: 2, control }));

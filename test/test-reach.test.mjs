@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isTestFile, planEntries, planRun, relatedTests } from '../lib/test-changed.mjs';
-import { reachOf, stringsOf } from '../lib/test-reach.mjs';
+import { pathsOf, reachOf, stringsOf } from '../lib/test-reach.mjs';
 
 // v0.13.2, H6-12 of the hunt of 2026-12-24: which files lead to a changed file. Every case is asked of planRun, as a merge asks.
 const T = "import { test } from 'node:test'; ";
@@ -470,6 +470,10 @@ test('the scanner: comments, regular expressions, nested templates and text it c
   assert.deepEqual(texts("const re = /['\"`]/g; const a = s.split(/\\/'/)[0] / 2; const b = 'x';"), ['x']);
   assert.deepEqual(texts('const a = `one ${two ? `in ${three}` : \'four\'} five`; const b = \'x\';').sort(), ['four', 'in *', 'one * five', 'x']);
   assert.equal(stringsOf("a('x') // b('y')\n").code.trim(), "a('x')");
+  // a long comment before a type: 10 s for this one file
+  const t0 = performance.now();
+  pathsOf(`const x: /* ${'c'.repeat(4000)} */ { a: 1 } = {};`);
+  assert.ok(performance.now() - t0 < 1000, `${Math.round(performance.now() - t0)} ms`);
   // a template that never ends: read as all that stands between two quote characters, so nothing is lost
   assert.ok(texts("const a = `never; import x from './x.js';").includes('./x.js'));
 });

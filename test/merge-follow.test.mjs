@@ -513,3 +513,15 @@ test('the lane record written back after a stop is the ready record the merge to
   const back = readLaneStatus(p.root, '3');
   assert.deepEqual([back.status, back.at, back.base, back.head, back.branch, back.slot], ['ready', ready.at, ready.base, ready.head, ready.branch, ready.slot]);
 });
+
+test('a push whose CI runs all ended without testing anything is released with CI none and says why, never green', async () => {
+  const { p, m, sha } = await merged({ push: CI });
+  ciRecord(p, sha, 'pending', { at: at(0).toISOString() });
+  m.ctx.deps.gh = fakeGh({ [sha]: 'action_required' }).gh;
+  await pushTick(m.ctx, at(1));
+  assert.equal(lastPushOf(p).ci.state, 'pending', 'another workflow may still start');
+  await pushTick(m.ctx, at(6));
+  assert.deepEqual([lastPushOf(p).ci.state, lastPushOf(p).ci.reason], ['none', 'no CI run tested it: action_required']);
+  assert.equal((await mergeFollowUp(m.ctx, laneOf(p))).outcome, 'released');
+  assert.equal(readLaneStatus(p.root, '3').reason, `merged into main at ${sha.slice(0, 12)}; CI none`);
+});

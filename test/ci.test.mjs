@@ -35,6 +35,8 @@ test('ciVerdict: pending until every run completed; red only for failure, timed_
   for (const c of ['cancelled', 'neutral', 'action_required', 'stale']) assert.equal(ciVerdict([run('completed', 'success'), run('completed', c)]), 'green', c);
   for (const c of RED_CONCLUSIONS) assert.equal(ciVerdict([run('completed', 'success'), run('completed', c)]), 'red', c);
   // nothing passed: every run cancelled (a skipped one beside it changes nothing) is neither green nor red
+  // v0.13.2: nothing ran, so nothing is green
+  for (const c of ['skipped', 'action_required', 'stale', 'neutral']) assert.equal(ciVerdict([run('completed', c), run('completed', 'skipped')]), 'none', c);
   assert.equal(ciVerdict([run('completed', 'cancelled')]), 'cancelled');
   assert.equal(ciVerdict([run('completed', 'cancelled'), run('completed', 'skipped')]), 'cancelled');
   assert.equal(ciVerdict([run('completed', 'cancelled'), run('completed', 'failure')]), 'red');

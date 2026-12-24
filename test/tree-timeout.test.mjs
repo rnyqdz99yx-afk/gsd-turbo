@@ -30,6 +30,24 @@ test('the time limit ends the whole process tree, not only the command', async (
   assert.equal(alive(pid), false, `grandchild ${pid} survived the time limit`);
 });
 
+// #63: only a test run's own output says that it turned out to be the whole suite: the limit it has then
+test('a run whose output has the line asked for has the longer limit; one without it, or with no longer limit, the first', () => {
+  const run = (say, ...more) => {
+    const log = path.join(tmpDir('tree-log'), 'run.log');
+    const fd = fs.openSync(log, 'w');
+    const child = `process.stdout.write(${JSON.stringify(say)}); setTimeout(() => console.log('done'), 2500);`;
+    const r = spawnSync(process.execPath, [TREE, '1000', `--log=${log}`, ...more, process.execPath, '-e', child], { stdio: ['ignore', fd, fd], timeout: 30000, windowsHide: true });
+    fs.closeSync(fd);
+    return [r.status, fs.readFileSync(log, 'utf8').split('\n').at(-2)];
+  };
+  const line = '--full-line=^\\[t\\] (?:.+: )?full: ';
+  const ended = 'turbo: timed out, process tree ended';
+  assert.deepEqual(run('[t] warn: x\n[t] web: full: a config changed\n', '--full-ms=20000', line), [0, 'done']);
+  assert.deepEqual(run('[t] web: full: a config changed\n', '--full-ms=1500', line), [124, ended], 'the longer one holds as well');
+  assert.deepEqual(run('[t] targeted: 2 files\n', '--full-ms=20000', line), [124, ended]);
+  assert.deepEqual(run('[t] full: x\n'), [124, ended]);
+});
+
 // review 2 of 0.11.10: on Windows the tree is ended with taskkill, which ran with no time limit of its own: one that
 // hangs on a loaded machine held the command's time limit open for good. It gets the one lib/headless.mjs killTree
 // gives it. Preloaded with --require: taskkill is recorded and played by a kill.

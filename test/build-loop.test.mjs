@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { buildRig, claudeHome, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { adoptRound, conditionFiles, distinctTests, endedByShutdown, neededPaths, planWithFiles, openBuild, resetTime, runBuild, runStep, setStep } from '../lib/build.mjs';
+import { adoptRound, conditionFiles, distinctTests, endedByShutdown, neededPaths, planWithFiles, openBuild, resetTime, runBuild, runStep, setStep, wideningOf } from '../lib/build.mjs';
 import { askOwner, markDelivered, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
@@ -789,9 +789,32 @@ test('planWithFiles: inline, block, CRLF, a comment, an empty list, no list', ()
   assert.equal(planWithFiles('---\nfiles_modified: $&.js\n---\n', ['c.js']), null, 'a plain word is no list');
 });
 
-test('a builder blocked for a file another unmerged slice lists, or GSD\'s own: the plan stays; one retry, then the owner', async (t) => {
+test('#54: a file listed only by slices built on the blocked one, directly or through others, joins its list', async (t) => {
+  const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'c', { wave: 2, deps: ['05-01'] }), '05-03': plan('05-03', 'b', { wave: 3, deps: ['05-02'] }) };
+  const first = { ...files('a'), 'src/b.js': 'module.exports = 0;\n' };
+  const r = await loopRig(t, { plans, slices: { '05-01': { files: first, blocked: 'src/b.js' }, '05-02': { files: files('c') }, '05-03': { files: files('b') } } });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const s = r.ctx.state.slices;
+  assert.deepEqual([s['05-01'].state, s['05-01'].widened, s['05-01'].notTaken, s['05-03'].state], ['merged', ['src/b.js'], undefined, 'merged']);
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+  // the order the two slices had still holds
+  const at = (id) => r.a.acts().findIndex((x) => x.role === 'builder' && x.plan === id);
+  assert.ok(at('05-01') < at('05-03'), JSON.stringify(r.a.acts()));
+});
+
+test('wideningOf: what a blocked slice takes, and why not the rest', () => {
+  const phaseDir = '.planning/phases/05-demo';
+  const w = (needs, others = {}) => wideningOf({ needs, own: ['src/a.js'], others, phaseDir });
+  assert.deepEqual(w(['src/x.js', 'src/a.js']), { take: ['src/x.js'], left: [] });
+  assert.deepEqual(w(['src/x.js', 'src/y.js'], { '05-02': ['src/x.js'], '05-03': ['src/z.js'], '05-04': ['src/x.js'] }),
+    { take: ['src/y.js'], left: [{ path: 'src/x.js', why: 'part', parts: ['05-02', '05-04'] }] });
+  const own = w(['.planning/STATE.md'], { '05-02': ['.planning/STATE.md'] });
+  assert.deepEqual([own.take, own.left.map((x) => [x.path, x.why, typeof x.detail])], [[], [['.planning/STATE.md', 'path', 'string']]]);
+});
+
+test('a builder blocked for a file of GSD\'s own: the plan stays; one retry, then the owner, and the card says why', async (t) => {
   const plans = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { wave: 2, deps: ['05-01'] }) };
-  for (const needed of ['src/b.js', '.planning/STATE.md']) {
+  for (const needed of ['.planning/STATE.md']) {
     const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a'), blocked: needed, blockedTimes: 2 }, '05-02': { files: files('b') } } });
     every(t, () => {
       const q = openCard(r.root);
@@ -799,7 +822,10 @@ test('a builder blocked for a file another unmerged slice lists, or GSD\'s own: 
       // v0.8.1: the card quotes the builder's Blocked line (the owner's helper sees which file it is)
       assert.match(q.context, /^Its builder needs files that are not in its list/);
       assert.ok(q.details.includes(`Blocked: needs \`${needed}\` because the slice cannot pass without it`), q.details.join(' | '));
-      answer(r.root, q.id, 2);
+      // v0.13.1: the file by its name, and no «Try again» recommended while the list is the same
+      assert.ok(q.context.includes(`turbo may not add \`${needed}\` to the list by itself.`), q.context);
+      assert.deepEqual([q.options[0].label, q.options[0].recommended], ['Stop here', true]);
+      answer(r.root, q.id, 1);
       return true;
     });
     assert.equal(await runStep(r.ctx, 'build'), 'stopped', needed);

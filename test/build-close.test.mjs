@@ -221,11 +221,36 @@ test('uat: a stop past the gap rounds names the open UAT rows and, for an issue,
   });
   u.ctx.state.gapRounds = 1;
   u.ctx.save();
-  answerNext(t, u.root, '5', 2);
+  // (v0.13.2: the assistant's Go on; the owner's own accepts the rows as they are, the next test)
+  every(t, () => Boolean(readQuestions(u.root, '5').find((x) => x.state === 'open')) && Boolean(answerQuestion({ root: u.root, phase: '5', id: 'ask-1', option: 2, by: 'agent', laneRunning: true })));
   await assert.rejects(runStep(u.ctx, 'uat'), (e) => {
     assert.equal(e.message, 'verification human_needed after UAT: UAT rows still open: 1 (issue), 2 (issue). Row 1 reports an issue in a shared planning file (.planning/STATE.md, .planning/ROADMAP.md or .planning/REQUIREMENTS.md), which no lane can edit: the controller does that work on the main branch, then turbo-run uat attest 5 <row> --commit <sha> --file <file> --grep <added text> --grep-absent <removed text> from the main checkout, then turbo-run resume 5 --start');
     return true;
   });
+});
+
+// v0.13.2: the card's Go on («accept it as it is and go to the next step») could only fail the lane, and every resume asked
+// the same card again
+test('uat past the gap rounds: the owner\'s own Go on takes the failed checks on record as open follow-ups, and the step ends (v0.13.2)', async (t) => {
+  const u = await closeRig(t, {
+    setup: (x) => {
+      x.write(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
+      x.write(`${REL}/05-UAT.md`, ['---', 'status: testing', 'phase: 05-demo', '---', '', '## Tests', '', '### 1. the greeting shows', 'expected: it works', 'result: issue', 'reported: "it reads Hi"', 'source: turbo-uat', 'class: A', '', '### 2. the farewell shows', 'expected: it works', 'result: pass', '', '## Summary', '', 'issues: 1', ''].join('\n'));
+      x.commit('docs: v and uat');
+    },
+    turbo: { 'uat plan': json({ items: [] }), 'uat owner-request': json({ needsOwner: false, sign: [] }) },
+  });
+  u.ctx.state.gapRounds = 1;
+  u.ctx.save();
+  const seen = answerNext(t, u.root, '5', 2);
+  assert.equal(await runStep(u.ctx, 'uat'), 'done', u.lines.join('\n'));
+  assert.match(seen[0].context, /Your own Go on leaves the problem as it is/);
+  const text = fs.readFileSync(path.join(u.root, ...`${REL}/05-UAT.md`.split('/')), 'utf8');
+  const [row] = parseUat(text).tests;
+  assert.deepEqual([row.result, row.fields.reported], ['skipped', '"it reads Hi"']);
+  assert.match(row.fields.reason, /^"Deferred follow-up: accepted as it is by the owner's Go on at ask-1: the check failed and nothing was fixed since; it stays open"$/);
+  assert.match(text, /## Deferred Follow-Ups\n\n- test: 1\n/);
+  assert.match(fs.readFileSync(reportIn(u.root), 'utf8'), /^status: passed$/m);
 });
 
 // #5 (a milestone adopted while a phase was verifying): plain GSD planned and executed gap plans for UAT issues but never

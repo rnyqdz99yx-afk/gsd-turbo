@@ -87,6 +87,10 @@ const SINCE_STAGE5 = {
     '`passed` → done, unless a row of the UAT file is `[pending]` (`turbo-run uat plan N` lists items): then point 2;',
     '`passed` → done;',
   ], [
+    // v0.13.2: a sign-off card signs only the rows it shows whole
+    " A card signs only the rows it shows whole: `not on this card: …` names the others, which wait in `sign` again when this step starts again; exit 1 saying that no card can show a row whole → `turbo-run lane-status N needs-owner --reason \"<that some items are too long for a card, and the owner request file that has them>\"`. The owner's Accept signs exactly the card's rows",
+    " The owner's Accept signs exactly those rows",
+  ], [
     ', then `turbo-run uat retest N`, and commit the UAT file as in point 0: a gap plan\'s SUMMARY alone proves no fix, and only a `[pending]` row is checked again. Then repeat points 1–5;',
     ', then repeat points 1–5;',
   ], [WINDOW_LINE, '']],

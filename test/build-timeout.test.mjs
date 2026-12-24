@@ -9,6 +9,7 @@ import { compactPlan } from './helpers/slices.mjs';
 import { sandboxTmp, tmpDir } from './helpers/tmp.mjs';
 import { adoptRound, haltQuestion, openBuild, runStep, setStep } from '../lib/build.mjs';
 import * as queue from '../lib/build-queue.mjs';
+import { NO_JOB } from '../lib/win-job.mjs';
 import { laneQuestion, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
@@ -576,7 +577,7 @@ test('#39 the test runs of a build get the guards the config names, each with it
   for (const [i, name] of [[0, /^tests-[0-9a-f]{7}\.log$/], [1, /^tests-full-\d+\.log$/]]) {
     // (#63) a merge's run knows the longer limit too, and the line of its log that gives it that
     const [ms, whole, silence, log, memory, ...rest] = runs[i];
-    assert.equal(whole, '--whole-tree', 'its processes are kept together (#64)');
+    assert.equal(whole, `--whole-tree=${NO_JOB}`, 'its processes are kept together (#64)');
     const command = rest.indexOf(process.execPath);
     assert.deepEqual([ms, silence, memory, rest.slice(0, command).map((x) => x.split('=')[0])], i ? ['7200000', '--silence-ms=600000', '--memory-pct=80', []] : ['1800000', '--silence-ms=600000', '--memory-pct=80', ['--log', '--full-ms', '--full-line']]);
     if (!i) assert.deepEqual(rest.slice(0, 3), [log, '--full-ms=7200000', `--full-line=${queue.RAN_FULL.source}`]);

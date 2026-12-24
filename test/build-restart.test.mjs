@@ -2,7 +2,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { buildRig, claudeHome, sliceFiles, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
@@ -11,6 +11,7 @@ import { readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { loadBuildState, setSlice } from '../lib/build-queue.mjs';
 import { runDir, slotRecordFile } from '../lib/paths.mjs';
+import { lintSlices } from '../lib/slice-lint.mjs';
 
 // What a build that was ended at a bad moment leaves behind (0.13.2, a reader of the live runs, 2026-12-24): the next run of
 // it loses no finished work and no answer of the owner, and asks nothing about its own leftovers.
@@ -161,4 +162,55 @@ test('a finished slice whose merge a held lock blocked is merged after Try again
   assert.match(out.cards[0].context, /not built again/);
   assert.ok(out.cards[0].details.some((l) => /index\.lock/.test(l)), JSON.stringify(out.cards[0].details));
   assert.deepEqual([slices(r)['05-01'].state, slices(r)['05-01'].tests, builders(r)], ['merged', 'green', 0]);
+});
+
+const QUESTION = 'Need you.\n## OWNER QUESTION\nQuestion: Which greeting should the bot use?\nContext: Two styles fit.\nOptions:\n1. Formal: Hello, Ann (recommended)\n2. Casual: Hi, Ann';
+// The first two plans alone pass the check of the work plan: they cite every requirement and decision of the phase.
+const PART = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'], decisions: ['D-02'] }) };
+const WHOLE = { ...PART, '05-03': plan('05-03', 'c'), '05-04': plan('05-04', 'd') };
+const planFiles = (plans) => Object.fromEntries(Object.entries(plans).map(([id, text]) => [`${REL}/${id}-PLAN.md`, text]));
+const BUILT = Object.fromEntries(Object.keys(WHOLE).map((id, i) => [id, { files: sliceFiles('abcd'[i]) }]));
+const slicers = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the slicer') || c.argv.includes('--resume'));
+const planned = (r) => r.git('show', '--format=', '--name-only', r.git('log', '-1', '--format=%H', '--grep=slice plans')).split('\n').filter(Boolean).map((f) => path.basename(f).slice(0, 5));
+const endAt = (name) => (n) => {
+  if (n === name) throw new Error('the run ends here');
+};
+const goesOn = (r, deps = {}) => assert.rejects(runBuild({ root: r.root, phase: '5', resume: true, deps: { ...r.deps, ...deps, checkpoint: endAt('step:slice') } }), /the run ends here/);
+
+test('a build that ended while its slicer took the owner\'s answer: the answer goes to that session first, its first plans are not the whole plan', { timeout: 120000 }, async () => {
+  const r = await buildRig({ script: { plans: planFiles(WHOLE), slices: BUILT, slicers: [{ answer: { result: QUESTION } }] } });
+  // the plans that are done are written before it asks (roles/slicer.md); the run ends as the answer is on its way
+  const deps = { ...r.deps, resumeSession: async () => { throw new Error('the run ends here'); }, checkpoint: (n) => {
+    if (n !== 'owner:ask-1') return;
+    for (const [f, text] of Object.entries(planFiles(PART))) r.write(f, text);
+    answer(r.root, 'ask-1', 2);
+  } };
+  await assert.rejects(runBuild({ root: r.root, phase: '5', deps }), /the run ends here/);
+  assert.equal(loadBuildState(runDir(r.root), '5').steps.slice.answering, 'ask-1');
+  await goesOn(r);
+  const calls = slicers(r);
+  assert.equal(calls.length, 2, r.lines.join('\n'));
+  assert.match(calls[1].stdin, /Casual: Hi, Ann/);
+  assert.deepEqual(planned(r), Object.keys(WHOLE));
+});
+
+test('a build that ended in the middle of its slicer\'s work slices again: half a plan is never committed as the whole', { timeout: 120000 }, async () => {
+  const r = await buildRig({ script: { plans: planFiles(WHOLE), slices: BUILT } });
+  const deps = { ...r.deps, runSession: async (o) => {
+    o.onStart({ sessionId: 'b4000000-0000-4000-8000-000000000099', pid: spawnSync(process.execPath, ['-e', '']).pid, transcript: null });
+    for (const [f, text] of Object.entries(planFiles(PART))) r.write(f, text);
+    throw new Error('the run ends here');
+  } };
+  await assert.rejects(runBuild({ root: r.root, phase: '5', deps }), /the run ends here/);
+  await goesOn(r);
+  assert.equal(slicers(r).length, 1, r.lines.join('\n'));
+  assert.deepEqual(planned(r), Object.keys(WHOLE));
+});
+
+test('plans of a slicer session that had ended are taken by the next run as they are, no second session', { timeout: 120000 }, async () => {
+  const r = await buildRig({ script: { plans: planFiles(WHOLE), slices: BUILT } });
+  await assert.rejects(runBuild({ root: r.root, phase: '5', deps: { ...r.deps, lint: () => { throw new Error('the run ends here'); } } }), /the run ends here/);
+  await goesOn(r, { lint: lintSlices });
+  assert.equal(slicers(r).length, 1, r.lines.join('\n'));
+  assert.deepEqual(planned(r), Object.keys(WHOLE));
 });

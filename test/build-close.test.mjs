@@ -784,6 +784,73 @@ test('push: off by default; on, push-request --wait until it ends; CI red → on
   assert.equal(c.f.calls().filter((x) => x.stdin.startsWith('You are the fixer')).length, 2);
 });
 
+// v0.13.2: in a slot the phase is merged before its CI runs, so every ci-red comes to a relaunched build. The relaunch
+// threw the tests record away and with it the count of the rounds: a CI no fixer cured went round for ever.
+test('push in a slot: the CI fix rounds are counted across relaunches, and the fixer runs before any full run; past them the owner is asked (v0.13.2)', async (t) => {
+  const a = await slotRig(t, { files: { '.planning/turbo/config.json': `${JSON.stringify({ lang: 'en', push: { mode: 'after-phase', ci_fix_rounds: 2 }, build: { enabled: true }, test: { full: 'node --test' } })}\n` }, script: { fixes: [1, 2, 3].map((n) => ({ files: { 'src/fix.js': `export const n = ${n};\n` }, message: `fix(05): CI ${n}`, result: 'CI — fixed' })) } });
+  assert.equal(a.ctx.config.push?.ci_fix_rounds, 2, 'the slot reads the config of the test');
+  for (const s of BUILD_STEPS) setStep(a.ctx.state, s, { state: 'done', ...(s === 'tests' ? { phase: 'push', ciRounds: 0 } : {}) });
+  a.ctx.state.step = 'close';
+  a.ctx.save();
+  a.ctx.release();
+  const fixersRun = () => a.r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer')).length;
+  const red = async () => {
+    appendInbox(a.p.slot, '5', { kind: 'ci-red', sha: 'e'.repeat(40), run: 9, tail: [] });
+    const from = a.turbo.calls.length;
+    const before = fixersRun();
+    const out = await runBuild({ root: a.p.slot, phase: '5', resume: true, deps: { ...a.ctx.deps, turbo: async (args, o) => { if (args[0] === 'test-changed' && fixersRun() === before) early.push(a.turbo.calls.length); return a.turbo.fn(args, o); } } });
+    return { out, calls: a.turbo.args().slice(from) };
+  };
+  const early = [];
+  for (const n of [1, 2]) {
+    const { out } = await red();
+    assert.equal(out.outcome, 'closed', out.why);
+    assert.equal(fixersRun(), n);
+  }
+  assert.deepEqual(early, [], 'no full run of the code the close had passed');
+  const seen = answerNext(t, a.p.slot, '5', 2);
+  const { out } = await red();
+  assert.equal(out.outcome, 'failed');
+  assert.match(seen[0].question, /CI stays red after the allowed fix rounds/);
+  assert.equal(fixersRun(), 2);
+});
+
+test('push: a stop during the full run after a CI fix owes that run before any push; a relaunch while the ci card waits keeps that card (v0.13.2)', async (t) => {
+  const on = (rounds) => ({ push: { mode: 'after-phase', ci_fix_rounds: rounds } });
+  const red = (root) => appendInbox(root, '5', { kind: 'ci-red', sha: 'b'.repeat(40), run: 8, tail: [] });
+  const FIX = [{ files: { 'src/fix.js': 'export const n = 1;\n' }, message: 'fix(05): CI', result: 'CI — fixed' }];
+  // the full run after the CI fixer is cut short
+  let runs = 0;
+  const a = await closeRig(t, { config: on(2), script: { fixes: FIX }, turbo: { 'test-changed': () => { runs += 1; if (runs === 1) throw new Error('the run ended here'); return { code: 0, out: '' }; } } });
+  setStep(a.ctx.state, 'tests', { phase: 'push', ciRounds: 0 });
+  red(a.root);
+  await assert.rejects(runStep(a.ctx, 'tests'), /the run ended here/);
+  a.ctx.release();
+  const again = await openBuild(a.root, '5', { resume: true, deps: a.ctx.deps });
+  t.after(() => again.release());
+  assert.equal(await runStep(again, 'tests'), 'done');
+  const names = a.turbo.args().map((x) => x[0]);
+  assert.deepEqual(names, ['test-changed', 'test-changed', 'push-request']);
+  assert.equal(again.state.steps.tests.ciRounds, 1);
+
+  // ci_fix_rounds 0: the card waits, the build is stopped and goes on
+  const b = await closeRig(t, { config: on(0) });
+  for (const s of BUILD_STEPS.slice(0, BUILD_STEPS.indexOf('tests'))) setStep(b.ctx.state, s, { state: 'done' });
+  setStep(b.ctx.state, 'tests', { state: 'running', phase: 'push', ciRounds: 0 });
+  red(b.root);
+  b.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) throw new Error('crash');
+  };
+  await assert.rejects(runStep(b.ctx, 'tests'), /crash/);
+  b.ctx.release();
+  answerQuestion({ root: b.root, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+  const out = await runBuild({ root: b.root, phase: '5', resume: true, deps: { ...b.ctx.deps, checkpoint: () => {} } });
+  assert.deepEqual([out.outcome, out.step], ['failed', 'tests']);
+  assert.match(out.why, /CI stays red after the allowed fix rounds/);
+  assert.equal(b.turbo.args().length, 0, 'no full run and no push');
+  assert.deepEqual(readQuestions(b.root, '5').filter((q) => q.id !== 'ask-1'), []);
+});
+
 test('close in a checkout: phase.complete, one commit, the done record', async (t) => {
   for (const lane of ['', '1']) {
     const saved = process.env.TURBO_BUILD_LANE;

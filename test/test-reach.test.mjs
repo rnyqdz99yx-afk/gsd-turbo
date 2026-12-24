@@ -302,6 +302,39 @@ test('#61: a document runs the tests that name its folder by a path, never the o
   assert.deepEqual(vitestOf(files, 'docs/letters/site/one.md'), all);
 });
 
+// The read before the release: a merge that added an English page without its Russian one was green, with no test run: v0.13.1 took
+// any mention of the folder, and the paths that took its place held nothing whose last part only the run knows
+test('a document runs the tests and the sources that list its folder, however the folder is written', () => {
+  const files = { 'docs/en/setup.md': '', 'docs/ru/setup.md': '', 'src/a.js': '', 'test/a.test.js': `${T}import '../src/a.js'`, 'test/plain.test.js': `${T}if (kind === 'docs' || o['docs']) run();` };
+  const reads = [
+    "const root = path.resolve(import.meta.dirname, '..');\nfor (const lang of ['en', 'ru']) readdirSync(path.join(root, 'docs', lang));",
+    "readdirSync(path.join(process.cwd(), 'docs', lang));", 'readdirSync(`docs/${lang}`);', 'const ROOT = path.join(import.meta.dirname, \'..\');\nreaddirSync(`${ROOT}/docs/${lang}`);', 'readdirSync(`${ROOT}/docs/${lang}`);',
+    "import { ROOT } from './paths.js';\nreaddirSync(path.join(ROOT, 'docs'));", "const DOCS = 'docs';\nreaddirSync(DOCS);", "const DIRS = { docs: 'docs' };\nreaddirSync(DIRS.docs);", "const dir = process.env.DOCS || 'docs';\ncheck(dir);",
+    "readdirSync('./docs');", "for (const f of globSync('./docs/**/*')) check(f);", "const DOCS = './docs/en';\nreaddirSync(DOCS);", 'readdirSync(`./docs/${lang}`);',
+    "globSync('**/*', { cwd: 'docs' });", "globSync('**/*.{md,mdx}');", "globSync(\"**/*.{txt, md}\");",
+  ];
+  for (const say of reads) assert.deepEqual(chosen({ ...files, 'test/x.test.js': T + say }, 'docs/en/setup.md'), ['test/x.test.js'], say);
+  // a site's posts are listed by a source, and its test leads to them
+  const site = { 'posts/first.md': '', 'posts/deep/last.md': '', 'test/posts.test.js': `${T}import { all } from '../lib/posts.js'`, 'test/kind.test.js': `${T}import '../lib/kind.js'`, 'lib/kind.js': "export const kinds = ['posts', 'pages'];" };
+  for (const say of ["const dir = path.join(process.cwd(), 'posts');\nexport const all = () => fs.readdirSync(dir);", "export const all = () => fs.readdirSync('posts');", "const POSTS = 'posts';\nexport const all = () => fs.readdirSync(POSTS);", "export const all = () => globSync('**/*.md', { cwd: base });"]) {
+    for (const f of ['posts/first.md', 'posts/deep/last.md']) assert.deepEqual(chosen({ ...site, 'lib/posts.js': say }, f), ['test/posts.test.js'], `${f}: ${say}`);
+  }
+});
+
+test('a test that lists a folder of code by its name, or one below it by a name only the run knows, runs for the files there', () => {
+  const files = { 'src/routes/a.js': '', 'test/a.test.js': `${T}import '../src/routes/a.js'`, 'lib/b.js': '', 'test/b.test.js': `${T}import '../lib/b.js'` };
+  for (const say of ["const SRC = 'src';\nfor (const f of readdirSync(SRC)) check(f);", "readdirSync(path.join(process.cwd(), 'src'));", "readdirSync(path.join(ROOT, 'src', part));", 'readdirSync(`src/${part}`);']) {
+    assert.deepEqual(chosen({ ...files, 'test/x.test.js': T + say }, 'src/routes/a.js'), ['test/a.test.js', 'test/x.test.js'], say);
+    assert.deepEqual(chosen({ ...files, 'test/x.test.js': T + say }, 'lib/b.js'), ['test/b.test.js'], say);
+  }
+  // from the folder the tests run in, a package's own; a dot or an import is no folder that is listed
+  const two = { 'web/src/a.js': '', 'web/lib/b.js': '', 'web/test/x.test.js': "readdirSync('./src');", 'web/test/y.test.js': "readdirSync(tmp); name.split('.'); join('./'); require('../lib/b.js');", 'web/test/z.test.js': "readdirSync(tmp); import '../src/a.js';" };
+  const g = reachOf({ files: Object.keys(two), packages: [{ dir: '' }, { dir: 'web' }], readFile: (f) => two[f], isTest: isTestFile });
+  assert.deepEqual([[...g.readersOf('web/src/a.js')], [...g.readersOf('web/lib/b.js')]], [['web/test/x.test.js'], []]);
+  // a folder has to be named: '..' with an unknown part behind it is not the whole project
+  assert.deepEqual(chosen({ ...files, 'test/x.test.js': `${T}readdirSync(path.join(__dirname, '..', part));` }, 'lib/b.js'), ['test/b.test.js']);
+});
+
 // what no import leads to (the issue's last point): what turbo sees by itself, and what the project names (test.merge_always)
 test('#61: a test that starts a built program is found by the program\'s name, one that reads the tree by the directory it lists; past that nothing is seen', () => {
   const files = {

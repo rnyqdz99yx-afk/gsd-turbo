@@ -269,6 +269,19 @@ test('v0.10.0: brief keeps GSD\'s phase list while the roadmap and the phase fil
   assert.match(run('--cached-only').stdout, /## Milestone v2\.0\n/);
 });
 
+test('a project set up and never run gets no page at a session start, whatever was looked at by hand', () => {
+  const root = tmpDir('never-run');
+  const dir = path.join(root, '.planning', 'turbo', 'run');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), '{}');
+  for (const f of ['brief-phases.json', 'closed-phases.json']) fs.writeFileSync(path.join(dir, f), '{}');
+  const env = { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', TURBO_UPDATE_CHECK: 'off', CLAUDE_CONFIG_DIR: tmpDir('home') };
+  const start = () => spawnSync(process.execPath, [BIN, 'brief', '--session-start'], { cwd: root, encoding: 'utf8', windowsHide: true, env, timeout: 60000 }).stdout;
+  assert.equal(start(), '');
+  fs.writeFileSync(path.join(dir, 'p1.json'), '{"status":"done"}');
+  assert.match(start(), /^gsd-turbo shows this page at each session start/);
+});
+
 test('v0.10.0: the session-start page is capped at a line, and says where the whole page is', () => {
   const page = Array.from({ length: 400 }, (_, i) => `- line ${i} ${'x'.repeat(40)}`).join('\n');
   const capped = capPage(page, 8192);

@@ -1405,7 +1405,8 @@ function briefAtStart(root) {
   if (!fs.existsSync(path.join(root, '.planning', 'turbo'))) return false;
   let ran = false;
   try {
-    ran = fs.readdirSync(runDir(root)).some((n) => !['lead.json', 'full-told.json'].includes(n));
+    // what the set-up and a look (brief, status) leave there is no run
+    ran = fs.readdirSync(runDir(root)).some((n) => !['lead.json', 'full-told.json', 'brief-phases.json', 'closed-phases.json'].includes(n));
   } catch { /* no run directory: turbo never ran here */ }
   const config = loadConfig(root);
   // v0.13.0: a led project gets it from its first session on: that session leads it

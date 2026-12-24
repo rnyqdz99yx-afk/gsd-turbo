@@ -1814,7 +1814,8 @@ test('F5: resume N in slots mode with a running supervisor hands the phase to it
   assert.match(done.stdout, /^phase 4: handed to the running supervisor /m);
   assert.ok(fs.existsSync(path.join(runDir, 'p4-resume.json')));
   assert.equal(await exited(child, 300), false);
-  // a phase without a lane: only cleared
+  // a phase without a lane: only cleared (one the project has: another is refused, test/cli-project-arg.test.mjs)
+  fs.mkdirSync(path.join(p.root, '.planning', 'phases', '07-seven'), { recursive: true });
   assert.match((await runAsync(['resume', '7'], p.root, env)).stdout, /^phase 7: handed to the running supervisor \(pid \d+\): at its next check it clears the phase; the other lanes keep running$/m);
 });
 

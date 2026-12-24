@@ -96,6 +96,9 @@ test('park, note and resume refuse a phase the milestone does not have, naming t
     assert.equal(r.stderr, `turbo-run ${cmd[0]}: there is no phase ${cmd[1]} in this milestone (open: 2, 44.10); nothing was done\n`);
     assert.deepEqual([r.stdout, files(root)], ['', before], cmd.join(' '));
   }
+  // a phase turbo has a record of, though GSD does not list it now
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'run', 'p7.json'), '{"status":"failed","reason":"x"}');
+  assert.equal(any(['note', '7', 'the fix is in'], root).status, 0);
   // by GSD's list, and by the ROADMAP alone
   for (const phase of ['44.10', '2']) assert.equal(any(['note', phase, 'the fix is in'], root).status, 0, phase);
 });

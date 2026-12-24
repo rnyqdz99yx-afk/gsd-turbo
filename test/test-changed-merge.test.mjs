@@ -145,6 +145,40 @@ test('--merge: a merge that changed no files', async () => {
   assert.equal(markerText(repo), before);
 });
 
+test('#53 --merge: a package script with no package.json ever committed has nothing to run; one that is gone, or a full run, is red', async () => {
+  const repo = tmpGitRepo();
+  const git = gitIn(repo);
+  const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), s); };
+  const commit = (m) => { git('add', '-A'); git('commit', '-q', '-m', m); };
+  const main = git('rev-parse', '--abbrev-ref', 'HEAD');
+  w('.planning/turbo/config.json', JSON.stringify({ test: { full: 'npm test' } }));
+  commit('c1');
+  const merge = (name, change) => {
+    git('checkout', '-q', '-b', name);
+    change();
+    commit(name);
+    git('checkout', '-q', main);
+    git('merge', '-q', '--no-ff', '-m', name, name);
+    return git('rev-parse', 'HEAD');
+  };
+  const run = async (o = {}, env = {}) => {
+    const logs = [];
+    const code = await runTestChanged({ root: repo, env, stdio: 'ignore', log: (l) => logs.push(l), ...o });
+    return { code, text: logs.join('\n') };
+  };
+  const spike = await run({ merge: merge('spike', () => w('docs/spike.md', 'x\n')) });
+  assert.equal(spike.code, 0, spike.text);
+  assert.match(spike.text, /skip: no package\.json yet: `npm test` has nothing to run/);
+  assert.equal(markerText(repo), null, 'nothing ran, so nothing is recorded as green');
+  assert.notEqual((await run({}, { TURBO_FULL: '1' })).code, 0, 'the full run still says that the manifest is missing');
+
+  const made = await run({ merge: merge('manifest', () => w('package.json', JSON.stringify({ name: 't', scripts: { test: 'node -e 0' } }))) });
+  assert.equal(made.code, 0, made.text);
+  assert.doesNotMatch(made.text, /no package\.json yet/);
+  const gone = await run({ merge: merge('gone', () => fs.rmSync(path.join(repo, 'package.json'))) });
+  assert.notEqual(gone.code, 0, gone.text);
+});
+
 test('--merge refuses what is no merge on this branch', async () => {
   const { repo, git, w } = greenRepo();
   const r = runner(repo);

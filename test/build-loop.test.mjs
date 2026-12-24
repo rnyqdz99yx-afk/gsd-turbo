@@ -529,6 +529,32 @@ const guarded = (...names) => (x) => {
 const fixersOf = (r) => r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer'));
 const settled = (r) => [r.ctx.state.red, r.ctx.state.pendingRed ?? null];
 
+// (the same read) jest names a failing file on a line of its own and its tests below it with no file: no list ever counted
+test('expected_red under a runner that names the file apart from its tests (jest): put off when every failing file is listed', async (t) => {
+  // prints what jest prints for each red file: the guard of a, and c's test
+  const jest = "const fs = require('node:fs');\nlet red = 0;\nconst check = (file, name, ok) => { if (ok) return console.log('PASS ' + file); red = 1; console.log('FAIL ' + file + '\\n  \u25cf ' + name + '\\n\\n    expect(received).toBe(expected)\\n'); };\ncheck('test/a.test.js', 'guard \u203a compares', require('./src/a.js')() === Number(fs.readFileSync('data/a.txt', 'utf8')));\ncheck('test/c.test.js', 'c \u203a is 1', require('./src/c.js')() === 1);\nprocess.exit(red);\n";
+  const r = await loopRig(t, {
+    plans: {
+      '05-01': listing('05-01', 'a', { until: ['05-03: test/a.test.js'], files: ['src/a.js', 'src/c.js'] }),
+      '05-02': listing('05-02', 'a', { until: ['05-03: test/a.test.js'], deps: ['05-01'] }),
+      '05-03': compactPlan({ id: '05-03', files: ['data/a.txt'], deps: ['05-02'] }),
+    },
+    config: { test: { full: 'node jest.cjs' } },
+    before: (x) => {
+      x.write('jest.cjs', jest);
+      for (const [f, text] of Object.entries({ ...src('a', 1), ...src('c', 1), ...report('a', 1), 'test/a.test.js': '', 'test/c.test.js': '' })) x.write(f, text);
+      x.commit('feat: a project under jest');
+    },
+    // the first merge breaks c as well: its red is not all listed, so it gets its fixer; the second one's is
+    slices: { '05-01': { files: { ...src('a', 2), ...src('c', 2) } }, '05-02': { files: src('a', 3) }, '05-03': { files: report('a', 3) } },
+    script: { fixes: [{ files: src('c', 1), message: 'fix(05): c', result: 'fixed' }] },
+  });
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([asked, fixerActs(r), settled(r)], [[], 1, [null, null]]);
+  assert.match(logOf(r), /the plan of 05-01 lists it as expected until 05-03; put off/);
+});
+
 test('expected_red beside another red of the same merge: the listed one is put off at once, the other goes to the run alone and the fixer', async (t) => {
   const plans = { '05-01': listing('05-01', 'a', { until: ['05-02: test/a.test.js'], files: ['src/a.js', 'src/c.js'] }), '05-02': compactPlan({ id: '05-02', files: ['data/a.txt'], deps: ['05-01'] }) };
   const before = (x) => {

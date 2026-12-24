@@ -1348,6 +1348,44 @@ test('v0.11.7: a phase base faulty twice with other red tests each time keeps no
   assert.deepEqual(readQuestions(r.root, '5'), []);
 });
 
+// v0.13.2: the base run is started by a red merge, on a machine its builders load; one ended by a limit was the record for
+// good, and every test red before the phase counted as the phase's own at every merge after it
+test('a phase base run that a limit ended runs once more; ended again it is final only for the suite\'s own time, a machine short of memory is asked again', async (t) => {
+  const late = (by) => ({ green: false, code: 124, log: null, tests: [], whole: 'the run ended with exit code 124', leftover: null, signs: {}, timedOut: by === 'memory' ? { started: null, by, asked: '40', total: '32', free: '1', min: 120 } : { started: null, ...(by ? { by, quiet: '20' } : {}), min: 120 } });
+  const red = { green: false, code: 1, log: null, tests: ['old is red', 'test/old.test.js > old is red'], whole: null, leftover: null, signs: null, timedOut: null };
+  const go = async (runs, fixes = []) => {
+    const asked = [];
+    const r = await loopRig(t, {
+      plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { wave: 2, deps: ['05-01'] }) },
+      config: { build: { flake_rerun: false } },
+      slices: { '05-01': { files: files('a') }, '05-02': { files: files('b') } },
+      script: { fixes },
+      before: redBase,
+    });
+    r.ctx.deps.baseTests = async () => {
+      asked.push(runs.length);
+      return runs.shift() ?? assert.fail('one base run too many');
+    };
+    const cards = stopOnCard(t, r);
+    const out = await runStep(r.ctx, 'build');
+    return { r, out, cards, runs: asked.length, log: logOf(r), base: r.ctx.state.baseRed };
+  };
+  const once = await go([late(), red]);
+  assert.deepEqual([once.out, once.runs, once.cards, fixerActs(once.r)], ['done', 2, [], 0], once.log);
+  assert.match(once.log, /the tests at the phase base ran out of time: the test run was ended at its limit of 120 min: that run is no base; the dependencies are made ready and the base runs once more/);
+
+  // twice short of memory: this red is the phase's (a fixer, which leaves it red), the retest asks the base again
+  const memory = await go([late('memory'), late('memory'), red], [{ files: {}, result: 'nothing to change' }]);
+  assert.deepEqual([memory.out, memory.runs, memory.cards, fixerActs(memory.r)], ['done', 3, [], 1], memory.log);
+  assert.match(memory.log, /the next red run takes the base again \(build\.test_memory_pct changes that limit\)/);
+
+  // twice out of time: that is the suite on this machine; no third run
+  const time = await go([late(), late()], [{ files: {}, result: 'nothing to change' }]);
+  assert.deepEqual([time.out, time.runs, time.cards.length], ['stopped', 2, 1], time.log);
+  assert.deepEqual([time.base.known, time.base.fault], [false, undefined]);
+  assert.match(time.log, /every red test counts as the phase's from now on \(build\.timeout_min changes that limit\)/);
+});
+
 test('v0.11.7: a phase base faulty once runs again and is taken from the second run; a base red that passes alone is not kept', async (t) => {
   const flag = path.join(tmpDir('base-fault'), 'once').replace(/\\/g, '/');
   // red only in the base's worktree, only the first time: «Cannot find module» of a bare package

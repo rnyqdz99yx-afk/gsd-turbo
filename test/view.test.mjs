@@ -753,6 +753,10 @@ test('#8: a lane that waits for the account\'s usage limit to reset says so with
   // #35: with the command that ends the wait when the limit was renewed sooner
   assert.ok(formatView(v).split('\n').includes(`  waits for the account's usage limit to reset (about ${hhmm(ahead)}; renewed sooner: turbo-run limit-reset)`), formatView(v));
   assert.ok(formatView({ ...v, ui: { lang: 'ru' } }).split('\n').includes(`  ждёт сброса лимита подписки (около ${hhmm(ahead)}; если его обновили раньше: turbo-run limit-reset)`));
+  // v0.13.2: a reset turbo could not read (lib/supervisor.mjs limitStep, lane.limit.unread)
+  const blind = view({ ...prep, limit: { ...prep.limit, resets: 'some day', blind: 1, unread: true } });
+  assert.equal(blind.lanes[2].limitBlind, true);
+  for (const text of [formatView(blind), pane.paneLines(pane.render(blind)).join('\n')]) assert.ok(text.includes(`turbo could not read when: it tries again about ${hhmm(ahead)}, then every hour`), text);
   assert.equal(view({ ...prep, limit: { ...prep.limit, until: new Date(NOW.getTime() - 1000).toISOString() } }).lanes[2].limitAt, null, 'the reset is past');
   assert.equal(view({ ...prep, limit: { ...prep.limit, until: null } }).lanes[2].limitAt, null, 'resumed');
   assert.equal(view({ ...prep, sessionId: 'ffff0000' }).lanes[2].limitAt, null, 'a wait of a session the lane no longer runs');

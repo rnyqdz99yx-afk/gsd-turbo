@@ -1656,6 +1656,11 @@ test('#8: status names a lane that waits for the account\'s usage limit to reset
   const text = run(['status'], p.root, env);
   // #35: and the command that ends the wait when the limit was renewed sooner
   assert.ok(text.includes(`  waits for the account's usage limit to reset (resets Dec 5, 5am (Asia/Bangkok)): the supervisor resumes session abc333 after ${until}; renewed sooner: turbo-run limit-reset`), text);
+  // v0.13.2: a reset turbo could not read: the time is the next try's, no reset
+  sup.lanes['prep-6'].limit = { id: 'abc333', waits: 1, blind: 1, unread: true, resets: 'some day', until, at: ago(1) };
+  writeSup(p.root, sup);
+  const blind = run(['status'], p.root, env);
+  assert.ok(blind.includes(`  waits for the account's usage limit to reset (resets some day, which turbo cannot read): the supervisor tries session abc333 again after ${until}, then every hour; renewed sooner: turbo-run limit-reset`), blind);
   // #35: no supervisor runs: nothing waits (a start relaunches a session the stop ended)
   writeSup(p.root, { ...sup, pid: DEAD_PID });
   assert.doesNotMatch(run(['status'], p.root, env), /waits for the account's usage limit/);

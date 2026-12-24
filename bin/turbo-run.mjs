@@ -457,7 +457,7 @@ function printStatus(sup, running, { root = null, rangeLine = true, attended = [
 function limitLine(lane, running, w) {
   const lim = lane?.limit;
   if (!running || !lim || typeof lim !== 'object' || !lane.sessionId || lim.id !== lane.sessionId || !(Date.parse(lim.until) > Date.now())) return null;
-  return `  ${w.limit(lim.resets || 'at a time it did not name', lane.sessionId, lim.until)}`;
+  return `  ${w.limit(lim)}`;
 }
 
 // v0.11.5: what a phase lane whose merge waits for its close says (lib/status-words.mjs closeHeld, closeResumed); null for

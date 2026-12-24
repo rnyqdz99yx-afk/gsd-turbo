@@ -17,7 +17,7 @@ const SR = 'b4000000-0000-4000-8000-000000000009';
 
 // A checkout whose supervisor runs phase 5 on the build path: 05-01 merged, 05-02 building (its session edits
 // src/b.js, started 6 min ago), 05-03 waiting for the owner's card ask-1, 05-04 waiting. s2: fields of 05-02's record.
-function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, s2 = {}, role = 'reviewer', at = 'review', steps = {} } = {}) {
+function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, limitUnread = undefined, s2 = {}, role = 'reviewer', at = 'review', steps = {} } = {}) {
   const root = tmpDir('view-build');
   const run = path.join(root, '.planning', 'turbo', 'run');
   fs.mkdirSync(run, { recursive: true });
@@ -29,7 +29,7 @@ function buildLaneProject({ step = 'build', red = null, pendingRed = null, path:
   const slice = (st, fields = {}) => ({ state: st, plan: '', summary: '', base: null, sessions: [], pid: null, worktree: null, branch: null, links: [], merge: null, tests: null, question: null, ownerQuestion: null, reason: null, retries: 0, rebuilds: 0, salvage: [], leftover: null, at: {}, ...fields });
   if (state) {
     fs.writeFileSync(path.join(run, 'build-p5.json'), JSON.stringify({
-      v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, edges: [], order: ['05-01', '05-02', '05-03', '05-04'], red, pendingRed, hold: null, ...(limitWaits ? { limitWaits } : {}),
+      v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, edges: [], order: ['05-01', '05-02', '05-03', '05-04'], red, pendingRed, hold: null, ...(limitWaits ? { limitWaits } : {}), ...(limitUnread ? { limitUnread } : {}),
       slices: {
         '05-01': slice('merged', { tests: 'green' }),
         '05-02': slice('running', { worktree: wt, pid: 777, sessions: [{ id: S2, role: 'builder', at: ago(6), transcript: t2 }], ...s2 }),
@@ -164,6 +164,14 @@ test('the text view and the pane print the same build lines', async () => {
   assert.deepEqual(pane.buildRows(lim.lanes[0].build, 'ru')[0], buildRows(lim.lanes[0].build, 'ru')[0]);
   assert.deepEqual(pane.buildRows(lim.lanes[0].build, 'en')[0], buildRows(lim.lanes[0].build, 'en')[0]);
   assert.equal(viewOf(buildLaneProject({ limitWaits: { 'slice 05-02': new Date(NOW.getTime() - 1000).toISOString() } })).lanes[0].build.limitAt, null, 'a wait already over is not shown');
+  // v0.13.2: a wait whose reset turbo could not read names the next try, never a reset
+  const waits = { 'slice 05-02': new Date(ahead).toISOString(), 'step review': new Date(NOW.getTime() + 60000).toISOString() };
+  const blind = viewOf(buildLaneProject({ limitWaits: waits, limitUnread: { 'slice 05-02': true } }));
+  assert.deepEqual([blind.lanes[0].build.limitAt, blind.lanes[0].build.limitBlind], [hhmm(ahead), true]);
+  assert.ok(formatView(blind).split('\n').includes(`  waits for the account's usage limit to reset (turbo could not read when: it tries again about ${hhmm(ahead)}, then every hour; renewed sooner: turbo-run limit-reset)`), formatView(blind));
+  assert.match(buildRows(blind.lanes[0].build, 'ru')[0], /ждёт сброса лимита подписки \(когда именно, turbo прочитать не смог: пробует снова около \d\d:\d\d, дальше каждый час; если его обновили раньше: turbo-run limit-reset\)$/);
+  for (const lang of ['ru', 'en']) assert.deepEqual(pane.buildRows(blind.lanes[0].build, lang)[0], buildRows(blind.lanes[0].build, lang)[0]);
+  assert.equal('limitBlind' in viewOf(buildLaneProject({ limitWaits: waits, limitUnread: { 'step review': true } })).lanes[0].build, false, 'the latest wait is one with a reset');
   // #35: a build that no longer runs (its runner's record left by turbo-run stop twice) waits for nothing: the build
   // resumed later drops the waits of the run before
   const gone = buildLaneProject({ limitWaits: { 'slice 05-02': new Date(ahead).toISOString() } });

@@ -293,6 +293,54 @@ test('#8: a phase lane the usage limit stopped waits for the reset, no stall wak
   assert.match(h.resumed[2].prompt, /^This session was interrupted: nothing was written for 17 minutes/);
 });
 
+// v0.13.2: «resets 4am» read after 4am (the supervisor was down, or its checks failed) meant the 4am of the next day.
+test('a lane\'s usage limit read after its reset goes on at once, not a day later', async () => {
+  const h = harness();
+  let stop = null;
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { limit: '5-hour', resets: '4am (UTC)', atMs: stop.atMs } : null);
+  let s = await tick(fresh(), h.ctx);
+  h.advance(180);
+  stop = { atMs: h.now().getTime() };
+  h.agents[0].state = 'blocked';
+  h.activity = { lastMs: h.now().getTime(), active: 0 };
+  h.advance(65);
+  s = await tick(s, h.ctx);
+  assert.equal(s.lane.limit.until, '2026-01-01T04:06:00.000Z', 'the reset of 04:00 is over');
+  h.advance(2);
+  s = await tick(s, h.ctx);
+  assert.equal(h.resumed.length, 1);
+});
+
+// v0.13.2: a reset turbo cannot read: 8 waits of 15 minutes, then the lane was woken as silent into the same limit, and a
+// card said that waking did not help, days before the reset.
+test('a lane whose reset cannot be read tries again for days, says so, and never counts as one the limit gave up on', async () => {
+  const h = harness();
+  let stop = null;
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { limit: 'weekly', resets: stop.resets, atMs: stop.atMs } : null);
+  let s = await tick(fresh(), h.ctx);
+  const hit = async (resets) => {
+    h.advance(1);
+    stop = { resets, atMs: h.now().getTime() };
+    h.agents[0].state = 'blocked';
+    h.activity = { lastMs: h.now().getTime(), active: 0 };
+    s = await tick(s, h.ctx);
+    return (Date.parse(s.lane.limit.until) - h.now().getTime()) / 60000;
+  };
+  const minutes = [];
+  for (let n = 0; n < 12; n++) {
+    minutes.push(await hit('some day'));
+    assert.equal(s.lane.limit.unread, true);
+    h.advance(minutes.at(-1) + 1);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual(minutes, [15, 15, 15, 15, 60, 60, 60, 60, 60, 60, 60, 60]);
+  assert.deepEqual([h.resumed.length, h.notes.map((x) => x.key), s.lane.limit.gaveUp], [12, [], undefined]);
+  assert.equal(h.logs.filter((l) => l === "phase 2: turbo cannot read when that limit resets («some day»): it tries the session again at that time, then every hour, for about 8 days (renewed sooner: turbo-run limit-reset)").length, 1, h.logs.join('\n'));
+  // a stop that names its reset after them has its own waits
+  assert.equal(await hit('9am (UTC)') > 0, true);
+  assert.deepEqual([s.lane.limit.unread, s.lane.limit.gaveUp], [undefined, undefined]);
+});
+
 // #35 (turbo 0.11.10): the account's usage limit can be renewed before the time Claude Code named (an upgrade, extra
 // usage); turbo-run limit-reset is the owner's word (lib/limit-reset.mjs). A lane whose session the limit stopped (limit:
 // the probe's answer since a time; hit: the stop now) waits for the word or the time, whichever comes first.

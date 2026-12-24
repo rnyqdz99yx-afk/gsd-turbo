@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { agree } from './agree.mjs';
 import { tmpDir, tmpGitRepo } from './tmp.mjs';
 import { gitIn } from './slots.mjs';
 import { planText } from './whatif.mjs';
@@ -29,5 +30,6 @@ export function buildRepo({ phase = '33', plans = [], config = {} } = {}) {
   write('package.json', `${JSON.stringify({ name: 'demo', type: 'module', scripts: { test: 'node --test' } })}\n`);
   write('.gitignore', 'node_modules/\n.env\n');
   commit(`docs(${phase}): plans`);
+  agree(root); // lanes.dir counts only then
   return { root, rel, lanesDir, git, write, commit };
 }

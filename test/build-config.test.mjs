@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { agree } from './helpers/agree.mjs';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { controlProject, gitIn, mainProject, slotFixture } from './helpers/slots.mjs';
 import { apartLines, runnerFile, settingsApart } from '../lib/build-lane.mjs';
@@ -68,6 +69,7 @@ test('a main config that cannot be read, or that does not fit the slot\'s, chang
 test('status names what a phase that is on still works with: its own test settings, and what its running build took before a change', () => {
   const p = mainProject({ files: { 'package.json': '{"name":"app"}\n' } });
   const t = slotFixture(p.root);
+  agree(p.root);
   const main = (cfg) => {
     p.write('.planning/turbo/config.json', `${JSON.stringify({ max_lanes: 2, lanes: { dir: t.config.lanes.dir }, ...cfg })}\n`);
     return loadConfig(p.root);

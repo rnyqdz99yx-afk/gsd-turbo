@@ -6,7 +6,7 @@ import { agree } from './helpers/agree.mjs';
 import { CONFIG, RUN, cli, newHome, put, theirs } from './helpers/clone.mjs';
 import { fakeSlot, gitIn } from './helpers/slots.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { agreeHere, agreeToWork, agreed, agreedHere, disagreeHere, trackedRecords, yesFile } from '../lib/agreed.mjs';
+import { agreeHere, agreeToWork, agreed, agreedHere, disagreeHere, settleYes, trackedRecords, yesFile } from '../lib/agreed.mjs';
 import { FLAGS, NEEDS_YES } from '../lib/cli-flags.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { asks, asksHere } from '../lib/lead.mjs';
@@ -249,4 +249,26 @@ test('a yes is not taken while git tracks turbo\'s own records: they are another
   put(root, `${RUN}/p1.json`, '{}');
   gitIn(root, 'add', '-f', `${RUN}/p1.json`);
   assert.match(cli(root, ['doctor'], env).out, /^warn git keeps 1 of turbo's own records/m);
+});
+
+test('the folder of the slots counts only after the yes, and a network path among the settings is not opened to look for them', () => {
+  const env = newHome();
+  const dir = WINDOWS ? '//192.0.2.1/share/slots' : '/nowhere/slots';
+  const { root } = theirs({ config: { lanes: { dir } } });
+  const asked = [];
+  const real = fs.readdirSync;
+  fs.readdirSync = (p, ...a) => {
+    asked.push(String(p));
+    return real(p, ...a);
+  };
+  try {
+    assert.equal(loadConfig(root).lanes.dir, '');
+    settleYes(root, env);
+  } finally {
+    fs.readdirSync = real;
+  }
+  assert.ok(asked.length > 0);
+  if (WINDOWS) assert.deepEqual(asked.filter((p) => /^[\\/]{2}/.test(p)), []);
+  agree(root);
+  assert.equal(loadConfig(root).lanes.dir, dir);
 });

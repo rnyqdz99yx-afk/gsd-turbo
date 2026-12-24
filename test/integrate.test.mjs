@@ -356,6 +356,31 @@ test('v0.13.1: a line with the words of both sides in another order holds neithe
   assert.equal(lost('app = 1;', 'app = 1; // note', 'app = 2;', 'app = 2; // note'), true, 'a note beside a value main changed');
 });
 
+// v0.13.2: what the read of the 0.13.1 round found in the joined lines (RR-6, RR-7, RR-9)
+test('one joined line of the result holds one line of the lane, not every equal one', () => {
+  const text = (...lines) => `${lines.join('\n')}\n`;
+  const base = ['jobs a', 'needs: [lint]', 'jobs b', 'needs: [lint]'];
+  const lane = ['jobs a', 'needs: [lint, unit]', 'jobs b', 'needs: [lint, unit]'];
+  const main = ['jobs a', 'needs: [lint, e2e]', 'jobs b', 'needs: [lint, e2e]'];
+  const hunks = [2, 4].map((n) => ({ old: n, at: n, del: [base[n - 1]], add: [lane[n - 1]] }));
+  const lost = (...result) => missingHunks(hunks, text(...result), text(...lane), { main: text(...main), base: text(...base) }).map((h) => h.at);
+  const both = 'needs: [lint, unit, e2e]';
+  assert.deepEqual(lost('jobs a', both, 'jobs b', 'needs: [lint, e2e]'), [4], "main's line for the second: until v0.13.2 nobody was asked");
+  assert.deepEqual(lost('jobs a', both, 'jobs b', both), []);
+  assert.equal(lost('jobs a', 'needs: [lint, e2e]', 'jobs b', 'needs: [lint, e2e]').length, 2);
+});
+
+test('the check of a joined line is quick on a file kept on one line, and a sign stays with its word', () => {
+  const lost = (b, l, m, r) => missingHunks([{ old: 1, at: 1, del: [b], add: [l] }], `${r}\n`, `${l}\n`, { main: `${m}\n`, base: `${b}\n` }).length === 1;
+  const words = Array.from({ length: 20000 }, (_, i) => `k${i}`).join(',');
+  const from = Date.now();
+  assert.equal(lost(`{${words}}`, `{${words},lane}`, `{${words},main}`, `{${words},main,lane}`), false);
+  assert.ok(Date.now() - from < 5000, `${Date.now() - from} ms (21 s until v0.13.2)`);
+  assert.equal(lost('f(a);', 'f(a, b);', 'f(a, !c);', 'f(a, !b, c);'), true, "main's «not» went to the lane's word");
+  assert.equal(lost('f(a);', 'f(a, b);', 'f(a, !c);', 'f(a, b, !c);'), false);
+  assert.equal(lost('at(x);', 'at(x, y - 1);', 'at(x, z);', 'at(x, y - 1, z);'), false);
+});
+
 test('issue #50 (a): the phase\'s own lines of ROADMAP.md and REQUIREMENTS.md, as the merge marks them; an unreadable Requirements field counts every hunk', () => {
   const h = (old, at, del, add) => ({ old, at, del, add });
   const lane = ownRoadmap(ROADMAP_BASE);

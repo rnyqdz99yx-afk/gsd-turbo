@@ -1348,6 +1348,28 @@ test('v0.11.7: a phase base faulty twice with other red tests each time keeps no
   assert.deepEqual(readQuestions(r.root, '5'), []);
 });
 
+// v0.13.2: the ids of a run of several entries hold the entry's directory now; a list of before the update names none right
+test('with several test.full entries a base list an older turbo kept is taken anew, once', async (t) => {
+  const old = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('reads the settings', () => assert.equal(1, 2));\n";
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { wave: 2, deps: ['05-01'] }) },
+    config: { build: { flake_rerun: false }, test: { full: ['node --test', { dir: 'web', command: 'node --test' }] } },
+    slices: { '05-01': { files: files('a') }, '05-02': { files: files('b') } },
+    before: (x) => {
+      x.write('web/test/config.test.js', old);
+      x.write('test/config.test.js', old.replace('1, 2', '1, 1'));
+      x.commit('test: a test red before the phase, and its namesake');
+    },
+  });
+  const sha = r.ctx.state.base;
+  r.ctx.state.baseRed = { sha, green: false, tests: ['reads the settings', 'test/config.test.js > reads the settings'], known: true, why: null, log: null, signs: {}, at: '2026-12-01T00:00:00.000Z' };
+  const cards = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([cards, fixerActs(r)], [[], 0]);
+  assert.deepEqual(distinctTests(r.ctx.state.baseRed.tests), ['web/test/config.test.js > reads the settings']);
+  assert.equal((logOf(r).match(/the tests at the phase base [0-9a-f]{7} run once/g) ?? []).length, 1);
+});
+
 // v0.13.2: the base run is started by a red merge, on a machine its builders load; one ended by a limit was the record for
 // good, and every test red before the phase counted as the phase's own at every merge after it
 test('a phase base run that a limit ended runs once more; ended again it is final only for the suite\'s own time, a machine short of memory is asked again', async (t) => {

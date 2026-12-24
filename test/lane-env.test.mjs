@@ -284,6 +284,21 @@ test('checkoutPlace and slotEnv: a slot is its number, a build worktree b_<name>
   assert.deepEqual(slotEnv({}, x.slot, { git: () => { throw new Error('no git call without lanes.env'); } }), { slot: null, env: {} });
 });
 
+test('checkoutPlace: a project below the top of its repository is its own checkout, and a worktree of it belongs to that project', () => {
+  const git = (dir, ...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const top = tmpGitRepo();
+  const app = path.join(top, 'app');
+  fs.mkdirSync(path.join(app, '.planning'), { recursive: true });
+  fs.writeFileSync(path.join(app, '.planning', 'STATE.md'), 'x\n');
+  git(top, 'add', '-A');
+  git(top, 'commit', '-q', '-m', 'app');
+  assert.deepEqual(checkoutPlace(app), { control: app, slot: null });
+  const wt = path.join(tmpDir('mono-wt'), 'wt');
+  git(top, 'worktree', 'add', '-q', '-b', 'other', wt);
+  const place = checkoutPlace(path.join(wt, 'app'));
+  assert.deepEqual([dirKey(place.control), place.slot], [dirKey(app), null]);
+});
+
 test('a test run in a slot: its lanes.env values reach the preflight and the tests; the log names them, never their values', { skip: !hasBash() && 'bash not available' }, async () => {
   const pf = { check: 'test "$TEST_DB" = app_test_2', timeout_seconds: 5 };
   const x = slotted({ full: 'test "$TEST_DB" = app_test_2 && test "$FIXED" = 1', preflight: pf });

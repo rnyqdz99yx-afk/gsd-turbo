@@ -172,7 +172,7 @@ test('chosenWay and changedSince: only a known name is a choice; a toggle change
 });
 
 test('describeConfig: the topics in plain words, for the defaults and a project of its own; a wrong value is a config error', () => {
-  assert.deepEqual(describeConfig(DEFAULTS).map((t) => t.id), ['decides', 'lanes', 'build', 'tests', 'push', 'notices', 'prep', 'lead']);
+  assert.deepEqual(describeConfig(DEFAULTS).map((t) => t.id), ['decides', 'lanes', 'build', 'tests', 'push', 'notices', 'prep', 'effort', 'lead']);
   assert.match(topic(DEFAULTS, 'decides'), /deploying is yours; .*60 minutes/);
   assert.equal(topic(DEFAULTS, 'push'), 'turbo sends nothing there');
   assert.ok(topic(DEFAULTS, 'tests').includes(FULL_RUN));

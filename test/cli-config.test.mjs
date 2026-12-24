@@ -57,8 +57,15 @@ test('config show: a project just set up is standard and not chosen; an own set-
   const own = project({ max_lanes: 2, way: 'careful', push: { mode: 'after-wave' } });
   assert.match(own.run(['show']).out, /^way of working: your own settings \(.*\)\nchosen: careful \(the settings were changed since\)\n/);
   const j = JSON.parse(own.run(['show', '--json']).out);
-  assert.deepEqual([j.configured, j.way, j.chosen, j.changedSince, j.toggles.github, j.busy, j.telegram.state, j.topics.length], [true, 'custom', 'careful', true, null, null, 'off', 8]);
+  assert.deepEqual([j.configured, j.way, j.chosen, j.changedSince, j.toggles.github, j.busy, j.telegram.state, j.topics.length], [true, 'custom', 'careful', true, null, null, 'off', 9]);
   assert.deepEqual(j.topics.find((t) => t.id === 'push').settings, { 'push.mode': 'after-wave', 'push.remote': 'origin', 'push.ci': 'github' });
+  // #56: the model and the level of every role in one line, in the project's language; the levels an old set-up wrote
+  assert.match(r.out, /\nhow hard turbo's sessions think: .*: xhigh; .*: high\. Turbo's settings decide this; your own \/effort does not reach these sessions\n {2}slicer opus xhigh · builder opus high · fixer opus xhigh · researcher opus high · reviewer opus xhigh · verifier opus xhigh · lanes your default model high\n/);
+  const old = project({ lang: 'ru', lane_model: 'sonnet', build: { effort: { slicer: 'high', builder: 'high', fixer: 'high', researcher: 'medium', reviewer: 'high', verifier: 'medium' } } });
+  assert.match(old.run(['show']).out, /\nнасколько глубоко думают сессии turbo: .*ваш собственный \/effort на эти сессии не действует\n {2}slicer opus high · .* · verifier opus medium · lanes sonnet high\n {2}эти уровни записаны в \.planning\/turbo\/config\.json при настройке проекта; с v0\.13\.2 свои уровни у turbo выше \(slicer xhigh, /);
+  assert.deepEqual([JSON.parse(old.run(['show', '--json']).out).oldEffort, j.oldEffort], [true, false]);
+  // one level of the owner's own among them: a choice, nothing to say
+  assert.ok(!project({ build: { effort: { slicer: 'max', builder: 'high', fixer: 'high', researcher: 'medium', reviewer: 'high', verifier: 'medium' } } }).run(['show']).out.includes('were written into'));
   // a toggle switched by hand after the choice is a change too
   const flipped = project({ way: 'standard', way_toggles: WAYS.standard.toggles, prep: { lookahead: 3 } });
   assert.match(flipped.run(['show']).out, /^way of working: standard, with prep on\nchosen: standard \(the settings were changed since\)\n/);

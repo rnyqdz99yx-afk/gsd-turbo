@@ -371,6 +371,28 @@ test('an answer the owner gave in Telegram is read before turbo takes its own; w
   assert.deepEqual(readAnswers(busy.root, '3'), []);
 });
 
+test('while a phase is attended turbo never answers another phase\'s question over a press that waits in Telegram; the press counts at the hand-back (v0.13.2)', async () => {
+  const min = (n) => new Date(NOW.getTime() + n * 60000);
+  const { root, ctx, bot } = project();
+  ctx.config.owner = { auto_answer_minutes: 60 };
+  ctx.deps.commitAnswers = () => ({ committed: true });
+  const ask = (id) => Q(id, { phase: '4', askedAt: NOW.toISOString(), question: 'Which cache to use?', context: '', options: [OPT('Memory', { recommended: true }), OPT('Disk')], source: 'lane', autoOk: true, classified: true, plan: null, task: null, header: '' });
+  writeQuestions(root, '4', [ask('ask-1')]);
+  await ownerTick(ctx, NOW, {});
+  writeAttend(root, '3', { now: NOW });
+  bot.updates.push(press(`t3:${shortId('4', 'ask-1')}:2:00000002`, 7));
+  // longer than a dead connection is waited for
+  for (const m of [10, 61, 200]) await ownerTick(ctx, min(m), {});
+  assert.deepEqual([readAnswers(root, '4'), bot.updates.length], [[], 1]);
+  clearAttend(root, '3');
+  await ownerTick(ctx, min(201), {});
+  assert.deepEqual(readAnswers(root, '4').map((a) => [a.by, a.label]), [['telegram', 'Disk']]);
+  // nobody pressed: turbo's turn comes with the hand-back
+  writeQuestions(root, '4', [ask('ask-2')]);
+  await ownerTick(ctx, min(202), {});
+  assert.deepEqual(readAnswers(root, '4').filter((a) => a.id === 'ask-2').map((a) => a.by), ['auto']);
+});
+
 test('every channel of an answer has its words in both languages: none reads as if the owner had given it', () => {
   for (const L of Object.values(TEXTS)) for (const by of CHANNELS) assert.ok(L.channel[by], by);
 });

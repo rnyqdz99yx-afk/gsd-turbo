@@ -312,3 +312,33 @@ test('planning files the build had written and not committed when it ended are c
   assert.match(res.cards[0]?.question ?? '', /cannot be merged/);
   assert.match(o.git('status', '--porcelain'), /^ M \.planning\/ROADMAP\.md$/m, 'nothing is committed beside it');
 });
+
+test('a card that is in no file any more is asked again, never waited for without end', { timeout: 60000 }, async (t) => {
+  const r = await rig();
+  const s = r.ctx.state;
+  r.ctx.dead = false;
+  setSlice(s, '05-01', 'dispatched', {});
+  setSlice(s, '05-01', 'running', {});
+  setSlice(s, '05-01', 'failed', { reason: 'the builder timed out' });
+  s.slices['05-01'].halt = { kind: 'slice', question: 'ask-7' };
+  r.ctx.save();
+  const out = await resume(t, r);
+  assert.equal(out.outcome, 'failed');
+  assert.match(out.cards[0]?.question ?? '', /one part of the work did not get built/);
+  assert.ok(r.lines.some((l) => /card ask-7 \(slice 05-01\) is in no file any more: it is asked again/.test(l)), r.lines.join('\n'));
+});
+
+test('a gap round whose plans were committed when the build ended is taken as it is, no second slicer for the same gaps', { timeout: 60000 }, async (t) => {
+  const r = await rig();
+  r.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
+  r.write(`${REL}/05-02-PLAN.md`, compactPlan({ id: '05-02', files: ['src/b.js'], reqs: ['DEMO-02'], decisions: ['D-02'] }));
+  r.write(`${REL}/05-02-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-02' }));
+  r.write(`${REL}/05-VERIFICATION.md`, '---\nphase: 05-demo\nstatus: gaps_found\ngaps:\n  - truth: "the size limit holds"\n    status: failed\n---\n');
+  r.write(`${REL}/05-03-PLAN.md`, compactPlan({ id: '05-03', files: ['src/c.js'], extra: ['gap_closure: true'] }));
+  r.commit('docs(phase-5): gap slices (round 1)');
+  const ctx = await openBuild(r.root, '5', { resume: true, deps: r.deps });
+  t.after(() => ctx.release());
+  setStep(ctx.state, 'verify', { state: 'running', phase: 'slice', gapRound: 1, findingsPath: `${REL}/05-VERIFICATION.md`, wrote: '5-slice-r1', session: { id: 'b4000000-0000-4000-8000-000000000066', role: 'slicer', key: '5-slice-r1', pid: null, cwd: r.root } });
+  assert.equal(await runStep(ctx, 'verify'), 'gap', r.lines.join('\n'));
+  assert.deepEqual([slicers(r).length, ctx.state.round, Object.keys(ctx.state.slices)], [0, 1, ['05-03']]);
+});

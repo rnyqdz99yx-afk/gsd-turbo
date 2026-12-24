@@ -31,7 +31,7 @@ description: How the user's own Claude Code session works with gsd-turbo — thi
 
 Turbo's cards and status name no command here; these are yours:
 
-- the run is down, or `state damaged`: the start flow of `turbo-autonomous`; a stopped lane, a merged phase GSD refused, acceptance: remove the cause, `turbo-run resume <N> --start`;
+- the run is down, or `state damaged`: the start flow of `turbo-autonomous`; a stopped lane, a merge git refused, a merged phase GSD refused or whose push or CI stopped, acceptance: remove the cause, `turbo-run resume <N> --start`;
 - `attended:` rule 5 (`attend <N> --done` hands it back); `parked:` `park <N> --undo`; an automatic answer taken back: `answer <N> <id> --undo`; the user is back: `turbo-run back`;
 - `push refused`: `push-allow <N>` lists the findings; look with the user; only on their word `push-allow <N> <refusal>`;
 - untested acceptance rows that may wait: `uat defer <N> <rows>`; the limit was renewed: `limit-reset`; `gates off`, `docs commits off`: `gates restore <N>`, `gates docs-restore <N>`;

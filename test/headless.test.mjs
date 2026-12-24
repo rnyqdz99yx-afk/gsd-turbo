@@ -304,6 +304,8 @@ test('limitWait: a reset that cannot be read is no reason for eight short waits 
   assert.deepEqual([min(limitWait('9am (UTC)', { nowMs, atMs: nowMs - 2 * 3600000 })), min(limitWait('9am (UTC)', { nowMs }))], [1, 23 * 60 + 1]);
   assert.deepEqual([0, 1, 2, 3, 4, 5, 100].map((blind) => min(limitWait('soon', { nowMs, blind }))), [15, 15, 15, 15, 60, 60, 60]);
   assert.deepEqual([limitWait(null, { nowMs }).read, limitWait('soon', { nowMs }).read], [false, false]);
+  // the number Claude Code's entry carries (accountStop resetsAt) goes before the sentence
+  assert.deepEqual([limitWait('soon', { nowMs, resetsAt: nowMs + 3600000 }), limitWait('9pm (UTC)', { nowMs, resetsAt: nowMs + 3600000 })], Array(2).fill({ until: nowMs + 3660000, read: true }));
   let all = 0;
   for (let blind = 0; blind < LIMIT_BLIND_MAX_WAITS; blind++) all += min(limitWait('soon', { nowMs, blind }));
   assert.ok(all > 8 * 24 * 60 && all < 10 * 24 * 60, `${all / 1440} days: a weekly limit is over by then`);

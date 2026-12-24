@@ -125,6 +125,13 @@ test('the change list in its fixed order, and the plan digest: stable, and chang
   assert.deepEqual(c.changes.find((x) => x.kind === 'branching').value, { from: 'phase', to: 'none' });
 });
 
+// the project's own test.full stays (lib/project-init.mjs fullBesideGsd): the change list names the command left out
+test('the change list names GSD\'s test command that a test.full of the project\'s own keeps out', () => {
+  const x = adoptProject({ config: { test: { full: 'make check' } }, files: { '.planning/config.json': JSON.stringify({ workflow: { test_command: 'npm run old' } }) } });
+  const text = adoptPlan(x.root, { answers: { 'stale-closed': 'keep' }, deps: x.deps }).changes.find((c) => c.kind === 'test-command').text;
+  assert.match(text, /the full run stays: `make check` \(GSD's own `npm run old` is not taken over: `test\.full` is set already\)$/);
+});
+
 test('adoptQuestions: no closed-stale phase, no question', () => {
   assert.deepEqual(adoptQuestions({ staleClosed: [] }, {}), []);
 });

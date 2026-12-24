@@ -684,6 +684,32 @@ test('security: OPEN_THREATS with threats_open 0 (only threats below block_on) p
 // title) was read as 0 open threats, and an open verdict with 0 is secured: SECURITY.md said so, no fixer, no card, and the
 // phase closed on a blocking threat its own report named.
 const ROWS = '| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| T-5-01 | Spoofing | high | session check |\n';
+const OPEN1 = '## OPEN_THREATS\n\n**threats_open:** 1\n\n### Open (blocking)\n\n| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| T-5-01 | Spoofing | high | session check |\n';
+// v0.13.2: Try again ran the audit alone on the same code, and a kinder answer closed a threat two audits had confirmed
+test('security: Try again on a threat still open runs the fixer before the next audit (v0.13.2)', async (t) => {
+  const fix = (n) => ({ files: { 'src/a.js': `module.exports = ${n};\n` }, message: `fix(05): T-5-01 ${n}`, result: 'T-5-01 — fixed abc1234' });
+  const r = await gatesRig(t, { script: { audits: [OPEN1, OPEN1, '## SECURED\n\n**threats_open:** 0\n'], fixes: [fix(1), fix(2)] } });
+  const seen = answerCard(t, r.root, 'Try again');
+  assert.equal(await runStep(r.ctx, 'security'), 'done');
+  assert.equal(seen.length, 1);
+  assert.deepEqual(r.a.acts().map((x) => x.role), ['gsd-security-auditor', 'fixer', 'gsd-security-auditor', 'fixer', 'gsd-security-auditor']);
+  assert.match(fixers(r)[1].stdin, /Fix exactly these: T-5-01;/);
+});
+
+// v0.13.2: the only blocking threat was a key rotation on the server: a fixer that changed nothing, a retest, a second
+// audit, and a card that recommended the same once more
+test('security: a fixer that changes nothing goes to the card at once; it recommends Go on only for threats the fixer says wait for a live step (v0.13.2)', async (t) => {
+  for (const [why, recommended] of [['the key must be rotated on the production server', 'Go on'], ['the cause was not found', 'Try again']]) {
+    const r = await gatesRig(t, { script: { audits: [OPEN1, '## SECURED\n\n**threats_open:** 0\n'], fixes: [{ result: `T-5-01 — not fixed: ${why}` }] } });
+    const seen = answerCard(t, r.root, 'Stop here');
+    assert.equal(await runStep(r.ctx, 'security'), 'stopped');
+    assert.equal(byAgent(r, 'gsd-security-auditor').length, 1, 'no second audit of the same code');
+    assert.equal(r.lines.some((l) => /tests red|the retest/.test(l)), false);
+    assert.match(seen[0].context, /The fixer changed nothing/);
+    assert.equal(seen[0].options.find((o) => o.recommended).label, recommended, why);
+  }
+});
+
 test('security: OPEN_THREATS is never read as secured for the form its count or its table has (v0.13.2)', () => {
   const read = (body) => {
     const v = securityVerdict(`## OPEN_THREATS\n\n${body}`);

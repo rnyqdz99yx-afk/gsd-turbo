@@ -109,6 +109,24 @@ test('a build or a slicing ahead that still works refuses adopt, with what to do
   assert.equal(scanProject(root, { deps: deps(root, { sup: { alive: true, pid: 42, busy: 'the supervisor of this project is running' } }) }).refused.length, 1);
 });
 
+// Hunt of 2026-12-24: git names changed paths from the repository's top; in a project that is a folder of a bigger
+// repository turbo's own run files (the markup's brief, a re-check report) then read as the user's uncommitted changes
+test('a project below the top of its repository: turbo\'s run files and the re-check reports are no uncommitted changes, a file beside the project is', () => {
+  const top = tmpGitRepo();
+  const root = path.join(top, 'app');
+  write(top, 'app/.planning/ROADMAP.md', '# Roadmap\n');
+  write(top, 'app/.planning/turbo/config.json', JSON.stringify({ lanes: { mode: 'checkout' } }));
+  git(top)(['add', '-A']);
+  git(top)(['commit', '-q', '-m', 'project']);
+  write(root, '.planning/turbo/run/annotate/brief.json', '{}');
+  write(root, '.planning/phases/32-x/32-VERIFICATION.md', 'fresh\n');
+  write(root, '.planning/turbo/run/adopt-reverify.json', JSON.stringify({ 32: { status: 'passed', files: ['.planning/phases/32-x/32-VERIFICATION.md'] } }));
+  const r = scanProject(root, { deps: deps(root) });
+  assert.deepEqual([r.refused, r.dirty], [[], ['.planning/phases/32-x/32-VERIFICATION.md']]);
+  write(top, 'other/notes.txt', 'mine\n');
+  assert.match(scanProject(root, { deps: deps(root) }).refused.join('\n'), /^uncommitted changes: other\/notes\.txt:/);
+});
+
 test('a dirty tree is accepted only inside an adopt that stopped before its commit, or turbo run files', () => {
   const root = project();
   write(root, '.planning/config.json', '{"x":1}\n');

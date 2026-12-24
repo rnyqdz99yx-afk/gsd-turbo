@@ -2332,6 +2332,9 @@ test('a red put off that no slice ahead is known to change is said so: the log n
   });
   assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
   assert.match(logOf(r), /of the tests put off, no slice ahead is known to change test\/t1\.test\.js > t1: nobody planned that red/);
+  // (the fixer of that first red, whose plan said nothing of it: which test it may not ask for)
+  const asked = r.f.calls().find((c) => c.stdin.startsWith('You are the fixer')).stdin;
+  assert.match(asked, /one file belongs to a later slice of this phase, which is not built yet and works on this one's result: test\/t2\.test\.js \(slice 05-02\)\. Never change it and never ask to/);
   const { stdin } = r.f.calls().find((c) => /^You are a builder[\s\S]*plan 05-02,/.test(c.stdin));
   assert.match(stdin, /Tests red on this branch on purpose \(a later part of the work updates them\): test\/t2\.test\.js > t2\. /);
   assert.match(stdin, /Tests red on this branch already, which no later part is known to update: test\/t1\.test\.js > t1\. /);

@@ -358,6 +358,20 @@ test('a test that lists a folder of code by its name, or one below it by a name 
   assert.deepEqual(chosen({ ...files, 'test/x.test.js': `${T}readdirSync(path.join(__dirname, '..', part));` }, 'lib/b.js'), ['test/b.test.js']);
 });
 
+test('a test that lists every file of a kind runs for one of that kind, of its own package', () => {
+  const files = { 'src/a.js': '', 'test/a.test.js': `${T}import '../src/a.js'`, 'src/b.css': '', 'test/b.test.js': `${T}read('src/b.css')` };
+  for (const glob of ['**/*.js', '**/*.{js,ts}', './**/*.js', '**/src/*.js', '**/[a-z].js', '**/*.@(js|ts)', '**/?.js']) {
+    const all = { ...files, 'test/x.test.js': `${T}for (const f of globSync('${glob}')) check(f);` };
+    assert.deepEqual(chosen(all, 'src/a.js'), ['test/a.test.js', 'test/x.test.js'], glob);
+    if (!/[[@]/.test(glob)) assert.deepEqual(chosen(all, 'src/b.css'), ['test/b.test.js'], glob); // what is not read stands for anything
+  }
+  // a pattern that is no list of files (a linter's config) ties nothing
+  assert.deepEqual(chosen({ ...files, 'test/x.test.js': `${T}lint({ files: ['**/*.js'] });` }, 'src/a.js'), ['test/a.test.js']);
+  const two = { 'web/a.js': '', 'app/a.js': '', 'web/x.test.js': `${T}globSync('**/*.js')` };
+  const g = reachOf({ files: Object.keys(two), packages: [{ dir: 'web' }, { dir: 'app' }], readFile: (f) => two[f], isTest: isTestFile });
+  assert.deepEqual([[...g.readersOf('web/a.js')], [...g.readersOf('app/a.js')]], [['web/x.test.js'], []]);
+});
+
 // what no import leads to (the issue's last point): what turbo sees by itself, and what the project names (test.merge_always)
 test('#61: a test that starts a built program is found by the program\'s name, one that reads the tree by the directory it lists; past that nothing is seen', () => {
   const files = {

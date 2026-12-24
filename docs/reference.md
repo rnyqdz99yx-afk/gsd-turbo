@@ -680,7 +680,7 @@ A build may end at any moment: a second `turbo-run stop`, an update, a crash, a 
 - **Processes.** A session of the run before is ended only when it still is that session: never by a pid from before the computer started, and on Windows only when the process's command line names the session.
 - **Cards.** One that is in neither the questions nor the answers file any more is asked again.
 
-Packages that are gone from the slot's `node_modules` under the lockfile they were installed for (a builder's `npm ci` in its worktree empties the slot's folder through the link) are installed again before the next test run. A slice that waits for a file another part lists takes it when that part is merged; with several waiting for one file they go one after the other. A file turbo may never add to a slice goes to you at once, without a second build.
+Packages that are gone from the slot's `node_modules` under the lockfile they were installed for (a builder's `npm ci` in its worktree empties the slot's folder through the link) are installed again before the next test run; when the build found them gone during the tests of the phase base, also before the next builder starts. The install waits until no builder runs, and nothing new starts meanwhile. A slice that waits for a file another part lists takes it when that part is merged; with several waiting for one file they go one after the other. A file turbo may never add to a slice goes to you at once, without a second build.
 
 ### What runs beside the review
 

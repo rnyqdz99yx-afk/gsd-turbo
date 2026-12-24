@@ -332,7 +332,7 @@ test('Stage 5 B13: plan_drafts defaults, digit strings accepted, every invalid v
 test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strings, partial objects, every invalid value names its key', () => {
   assert.deepEqual(EFFORTS, ['low', 'medium', 'high', 'xhigh', 'max']);
   assert.deepEqual(BUILD_ROLES, ['slicer', 'builder', 'fixer', 'researcher', 'reviewer', 'verifier']);
-  const build = { enabled: true, maxBuilders: 4, maxSessions: 6, effort: { slicer: 'high', builder: 'high', fixer: 'high', researcher: 'medium', reviewer: 'high', verifier: 'medium' }, stallMin: 15, timeoutMin: 120, adoptPlans: false, flakeRerun: true };
+  const build = { enabled: true, maxBuilders: 4, maxSessions: 6, effort: { slicer: 'high', builder: 'high', fixer: 'high', researcher: 'medium', reviewer: 'high', verifier: 'medium' }, stallMin: 15, timeoutMin: 120, adoptPlans: false, flakeRerun: true, testSilenceMin: 0, testMemoryPct: 100 };
   assert.deepEqual(leanSettings(DEFAULTS), { enabled: true, stateBudgetKb: 16, keep: [] });
   assert.deepEqual(prepSettings(DEFAULTS), { lookahead: 1, sliceAhead: false });
   assert.equal(laneEffort(DEFAULTS), 'high');
@@ -356,6 +356,12 @@ test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strin
   assert.deepEqual(buildSettings(c).effort, { ...build.effort, builder: 'xhigh' });
   // direct partial objects too
   assert.deepEqual(buildSettings({ build: { effort: { builder: 'low' }, max_builders: ' 2 ' } }), { ...build, maxBuilders: 2, effort: { ...build.effort, builder: 'low' } });
+  // #39: the guards of a test run; 0 is off
+  const guards = (b, o = {}) => (({ testSilenceMin, testMemoryPct }) => [testSilenceMin, testMemoryPct])(buildSettings({ build: b, ...o }));
+  assert.deepEqual(guards({ test_silence_min: '10', test_memory_pct: 60 }), [10, 60]);
+  assert.deepEqual(guards({ test_silence_min: 0, test_memory_pct: '0' }), [0, 0]);
+  assert.deepEqual(guards({ test_silence_min: 10 }, { lanes: { preflight: { check: 'x', timeout_seconds: 599 } } }), [10, 100]);
+  assert.deepEqual(guards({}, { lanes: { preflight: { check: 'x', timeout_seconds: 600 } } }), [0, 100], 'off: no word about the preflight');
   const bad = [
     [{ lean: 'on' }, 'lean', /must be an object/],
     [{ lean: { enabled: 'yes' } }, 'lean.enabled', /must be true or false/],
@@ -382,6 +388,12 @@ test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strin
     [{ build: { stall_min: 60, timeout_min: 60 } }, 'build.stall_min', /must be less than build\.timeout_min/],
     [{ build: { adopt_plans: 'no' } }, 'build.adopt_plans', /must be true or false/],
     [{ build: { flake_rerun: 'yes' } }, 'build.flake_rerun', /must be true or false/],
+    [{ build: { test_silence_min: 4 } }, 'build.test_silence_min', /must be 0 \(off\) or a whole number of minutes from 5 to 720/],
+    [{ build: { test_silence_min: false } }, 'build.test_silence_min', /must be 0 \(off\)/],
+    [{ build: { test_silence_min: 60, timeout_min: 60 } }, 'build.test_silence_min', /must be less than build\.timeout_min/],
+    [{ build: { test_silence_min: 10 }, lanes: { preflight: { check: 'x', timeout_seconds: 600 } } }, 'build.test_silence_min', /must be longer than lanes\.preflight\.timeout_seconds \(600 s\)/],
+    [{ build: { test_memory_pct: 19 } }, 'build.test_memory_pct', /must be 0 \(off\) or a whole number \(percent of the machine's memory\) from 20 to 400/],
+    [{ build: { test_memory_pct: '90%' } }, 'build.test_memory_pct', /must be 0 \(off\)/],
     [{ lean: { keep: 'context_window' } }, 'lean.keep', /must be a list of lean keys \(workflow\.nyquist_validation, .*context_window\)$/],
     [{ lean: { keep: ['workflow.research'] } }, 'lean.keep', /names "workflow\.research", which is not a lean key/],
   ];

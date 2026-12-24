@@ -372,6 +372,30 @@ test('the slice card: the slice, its reason, its Blocked lines and its own numbe
   assert.equal(haltQuestion('slice', { phase: '5', lang: 'ru', facts: { slice: '05-01', reason: 'the builder timed out', tries: 1 } }).question, 'Фаза 5: одна часть работы не собралась (попыток: 1). Что делать сборке?');
 });
 
+// v0.13.1 (live run 2026-12-23): the card said that a retry ends the same way and recommended one
+test('the slice card of a file that did not join the list: its name, why, and no Try again recommended', () => {
+  const base = { ...HALT_FACTS.slice, salvage: null, plan: '.planning/phases/05-demo/05-02-PLAN.md' };
+  const card = (needs, lang = 'en') => haltQuestion('slice', { phase: '5', lang, facts: { ...base, needs } });
+  const part = { path: 'src/x.js', why: 'part', parts: ['05-04', '05-05'] };
+  assert.equal(card([part]).context, 'Its builder needs files that are not in its list; a retry with the same list ends the same way. `src/x.js` is also changed by another part of the work that is not merged yet: Try again helps once it is.');
+  assert.ok(card([part]).details.includes('not added: src/x.js: slice 05-04, 05-05 lists it too and is not merged yet'));
+  assert.ok(card([part]).details.includes("to add a file by hand: put it in files_modified of .planning/phases/05-demo/05-02-PLAN.md, commit that in the phase's working folder, then Try again"));
+  const own = card([{ path: '.planning/STATE.md', why: 'path', detail: "GSD's or turbo's own planning file" }]);
+  assert.ok(own.details.includes("not added: .planning/STATE.md: GSD's or turbo's own planning file"));
+  assert.ok(!own.details.some((d) => d.startsWith('to add a file by hand')), 'such a path is refused by hand too');
+  for (const lang of ['en', 'ru']) {
+    for (const why of ['part', 'path', 'spent', 'list']) {
+      const long = `packages/server/src/${'deep/'.repeat(12)}file.test.js`;
+      const h = card([{ ...part, path: long, why }, { ...part, path: `${long}x`, why }, part], lang);
+      assert.equal(h.options[h.recommended - 1].label, h.options.at(-1).label, `${lang} ${why}`);
+      assert.ok(h.context.includes(`\`${long}\``), `${lang} ${why}`);
+      const q = laneQuestion({ ...h, phase: '5', id: 'ask-1', lang, planIds: ['05-02', '05-04', '05-05'] });
+      assert.ok(q.context.includes(`\`${long}\``), `${lang} ${why}: ${q.context}`);
+    }
+    assert.equal(haltQuestion('slice', { phase: '5', lang, facts: HALT_FACTS.slice }).recommended, 1, 'no file named: as before');
+  }
+});
+
 // #47: a stopped builder's reason names what it was waiting for; the card's words come from the reason before it
 test('stoppedWhy: a timed-out or stalled builder with what it waited for; the card reads the reason, not the command', () => {
   const quoted = 'its Bash call in flight: echo timed out; git worktree add x';
@@ -411,6 +435,15 @@ test('the slice card names a working folder that could not be deleted yet', () =
 
 test('the red card: the same red, another red or a part of it; an environment signature is named as one', () => {
   const ctx = (facts, lang = 'en') => haltQuestion('red', { phase: '5', lang, facts }).context;
+  // v0.13.1: «the same result» only for the same tests
+  assert.match(ctx({ now: ['a'], retested: { same: true, both: 1 } }), /One more run gave the same result\./);
+  assert.match(ctx({ now: ['a'], retested: { same: false, both: 0 } }), /One more run of the same code failed in other tests; red in both runs: 0\./);
+  // the independent read of 0.13.1: «red in both runs: 0» of a second run that named no test (ended at its time limit)
+  const ended = ctx({ now: [], variant: 'timeout', timedOut: { min: 30 }, retested: { same: false, both: null } });
+  assert.match(ended, /One more run of the same code ended another way than the one before it\./);
+  assert.doesNotMatch(ended, /red in both runs/);
+  assert.match(ctx({ now: [], whole: true, retested: { same: false, both: null } }, 'ru'), /Повторный прогон того же кода закончился иначе, чем предыдущий\./);
+  assert.match(ctx({ now: ['a'], retested: { same: false, both: 2 } }, 'ru'), /упал на других тестах; красных в обоих прогонах: 2\./);
   assert.equal(ctx({ now: ['f.js > a', 'a'], before: ['f.js > a', 'a'] }), 'Red tests now: 1. They are the same tests as before the fix: it did not help.');
   assert.equal(ctx({ now: ['f.js > b', 'b'], before: ['f.js > a', 'a', 'g.js > c', 'c'] }), 'Red tests now: 1. They are other tests: the ones that failed before the fix (2) are green now.');
   assert.equal(ctx({ now: ['a', 'b', 'c'], before: ['a', 'd'] }), 'Red tests now: 3. Still red from before the fix: 1 of 2; new ones: 2.');

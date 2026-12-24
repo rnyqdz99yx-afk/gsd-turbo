@@ -81,10 +81,11 @@ test('ROLES names the three build-path roles', () => {
 });
 
 // 2026-12-04: 6656 (the no-window rule, 475 bytes; the builder had 4 bytes left)
-// v0.11.19: 7296 (the owner's product-decision rule in the owner-question section)
-test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 7296 bytes', () => {
+// v0.11.19: 7296 (the owner's product-decision rule in the owner-question section); v0.13.1: 144 more here and in every
+// budget below (the rule on deletes, 176 bytes)
+test('builder prompt: its slice, its files, its SUMMARY, relative paths, within 7440 bytes', () => {
   const p = rolePrompt('builder', builderCtx());
-  assert.ok(Buffer.byteLength(p) <= 7296, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 7440, `${Buffer.byteLength(p)} bytes`);
   for (const s of [
     `.planning/phases/05-${SLUG}/05-02-PLAN.md`,
     `.planning/phases/05-${SLUG}/05-02-SUMMARY.md`,
@@ -145,6 +146,23 @@ test('every prompt a background session follows carries the no-window rule verba
   for (const kind of ['discuss', 'research', 'review', 'verify', 'security', 'uat', 'verify-work', 'integrate']) once(stepPrompt(kind, v), kind);
 });
 
+// #55 (a live run of 2026-12-24): Claude Code asks before an rm with a glob under a variable in bypass mode too, and nobody
+// answers a background session: two prep sessions stood at such a prompt of a helper, one for 55 minutes
+test('every prompt a background session follows carries the rule on deletes: each role, a lane and a job (in the temporary-files rule their helpers get too), each step prompt', async () => {
+  const { DELETE_RULE, tmpRule } = await import('../lib/lane-prompt.mjs');
+  for (const n of ['never run rm with a glob, braces, a variable or -rf', 'a permission nobody sees', 'Leave temporary files where they are']) assert.ok(DELETE_RULE.includes(n), n);
+  assert.ok(!/["%<>`]/.test(DELETE_RULE) && !DELETE_RULE.startsWith('-'), 'a plain argv value');
+  const once = (p, what) => assert.equal(p.split(DELETE_RULE).length, 2, what);
+  for (const [role, ctx] of Object.entries(CASES)) for (const lang of ['en', 'ru']) once(rolePrompt(role, ctx({ lang })), `${role} (${lang})`);
+  const opts = { turboRun: 'node x', contextPct: 55, tmpDir: '/t/p3' };
+  assert.ok(tmpRule(opts.tmpDir).endsWith(DELETE_RULE), 'the paragraph every subagent prompt gets');
+  for (const mode of ['safe', 'full']) once(laneSystemPrompt({ ...opts, phase: '3', autonomy: 'standard', mode }), `lane (${mode})`);
+  for (const job of [{ kind: 'prep', phase: '5' }, { kind: 'annotate', phase: null }]) once(jobSystemPrompt({ ...opts, job }), job.kind);
+  const { stepPrompt } = await import('../lib/build.mjs');
+  const v = { core: 'C:/gsd', phase: '5', name: 'Demo', phaseDir: '.planning/phases/05-demo', padded: '05', section: 'Ship it', reqIds: ['DEMO-01'], reviewPath: '.planning/phases/05-demo/05-REVIEW.md', base: 'abc1234', files: ['src/a.js'], goal: 'Ship it', asvs: 1, blockOn: 'high', lang: 'en' };
+  for (const kind of ['discuss', 'research', 'review', 'verify', 'security', 'uat', 'verify-work', 'integrate']) once(stepPrompt(kind, v), kind);
+});
+
 test('builder prompt carries the rules the spec fixes', () => {
   const p = rolePrompt('builder', builderCtx());
   for (const re of [
@@ -163,12 +181,12 @@ test('builder prompt carries the rules the spec fixes', () => {
 });
 
 // 2026-12-04: 512 bytes more for the no-window rule
-// v0.11.19: 9024 for en and 10048 with Russian instructions (the owner's product-decision rule)
-test('slicer prompt: the phase, the plan files to write, within 9024 bytes (en; 10048 with Russian instructions)', () => {
+// v0.11.19: 9024 for en and 10048 with Russian instructions (the owner's product-decision rule); v0.13.1: 256 more (expected_red)
+test('slicer prompt: the phase, the plan files to write, within 9424 bytes (en; 10448 with Russian instructions)', () => {
   const p = rolePrompt('slicer', slicerCtx());
-  assert.ok(Buffer.byteLength(p) <= 10048, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 10448, `${Buffer.byteLength(p)} bytes`);
   const en = rolePrompt('slicer', slicerCtx({ lang: 'en' }));
-  assert.ok(Buffer.byteLength(en) <= 9024, `${Buffer.byteLength(en)} bytes`);
+  assert.ok(Buffer.byteLength(en) <= 9424, `${Buffer.byteLength(en)} bytes`);
   for (const s of [
     'Goal: Owner questions from',
     `1. ${INFO6.successCriteria[0]}`,
@@ -247,8 +265,8 @@ test('slicer prompt: signals in L1\'s words are not repeated, and stay short', (
 // v0.6.1: the decide rule and the language line grew the slicer prompt; Russian instructions take two bytes a letter
 // v0.8.1: 9472 for en (two rules more: the pinned files, the owner's live steps)
 // 2026-12-04: 9984 for en and 10752 for ru (the no-window rule)
-// v0.11.19: 10368 for en and 11392 for ru (the owner's product-decision rule)
-test('slicer prompt: the worst case stays within 10368 bytes (en) and 11392 (ru)', () => {
+// v0.11.19: 10368 for en and 11392 for ru (the owner's product-decision rule); v0.13.1: 256 more (expected_red)
+test('slicer prompt: the worst case stays within 10768 bytes (en) and 11792 (ru)', () => {
   const ctx = slicerCtx({
     info: { ...INFO6, needsResearchItems: TOPICS },
     researchPath: undefined,
@@ -261,7 +279,7 @@ test('slicer prompt: the worst case stays within 10368 bytes (en) and 11392 (ru)
   const p = rolePrompt('slicer', { ...ctx, info: { ...ctx.info, needsResearchItems: [] }, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const q = rolePrompt('slicer', { ...ctx, findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
   const e = rolePrompt('slicer', { ...ctx, lang: 'en', findingsPath: path.join(phaseDir(ctx.root), '05-VERIFICATION.md') });
-  for (const [x, cap] of [[p, 11392], [q, 11392], [e, 10368]]) {
+  for (const [x, cap] of [[p, 11792], [q, 11792], [e, 10768]]) {
     assert.ok(x.includes('## Gap round') && x.includes('Security: ') && x.includes('## Owner answers given ahead') && x.includes('"(accepts)"'));
     assert.ok(Buffer.byteLength(x) <= cap, `${Buffer.byteLength(x)} bytes`);
   }
@@ -288,9 +306,9 @@ test('slicer prompt carries the slicing rules the spec fixes', () => {
 });
 
 // v0.11.19: 6528 (the owner's product-decision rule in the owner-question section)
-test('fixer prompt: review findings, the diff in question, within 6528 bytes', () => {
+test('fixer prompt: review findings, the diff in question, within 6672 bytes', () => {
   const p = rolePrompt('fixer', fixerCtx());
-  assert.ok(Buffer.byteLength(p) <= 6528, `${Buffer.byteLength(p)} bytes`);
+  assert.ok(Buffer.byteLength(p) <= 6672, `${Buffer.byteLength(p)} bytes`);
   for (const s of [
     `.planning/phases/05-${SLUG}/05-REVIEW.md is a GSD code review. Fix every Critical (CR-, BL-) and Warning (WR-) finding in it; leave Info (IN-) findings alone.`,
     'The changes in question: git diff 1a2b3c4d5e6f..9f8e7d6c5b4a. Leave code outside them alone unless a fix needs it.',

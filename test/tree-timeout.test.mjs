@@ -83,6 +83,68 @@ test('SIGTERM, SIGINT, SIGHUP or SIGQUIT to the wrapper ends the whole tree, exi
   }
 });
 
+// v0.13.1 (#39: a hung test held the machine for the whole time limit and grew to 18.7 GB): the two guards of a test run,
+// each asked for by its own argument. The limits here are a few looks of 100 ms; no test uses up any memory: the size of
+// the machine is what is faked (--require), the reading of the run's own tree is the real one.
+function runGuarded(guards, script, { preload = '', limit = 60000, log = null } = {}) {
+  const dir = tmpDir('tree-guard');
+  const file = path.join(dir, 'machine.cjs');
+  fs.writeFileSync(file, `const os = require('node:os');\nconst cp = require('node:child_process');\n${preload}\nrequire('node:module').syncBuiltinESMExports();\n`);
+  const out = log ?? path.join(dir, 'run.log');
+  const fd = fs.openSync(out, 'w');
+  const started = Date.now();
+  try {
+    const r = spawnSync(process.execPath, ['--require', file, TREE, String(limit), '--look-ms=100', ...guards.map((g) => g.replace('<log>', out)), process.execPath, '-e', script], { stdio: ['ignore', fd, fd], windowsHide: true, timeout: 90000 });
+    return { code: r.status, out: fs.readFileSync(out, 'utf8'), ms: Date.now() - started, dir };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+test('#39 the silence guard ends a run that writes nothing for its time, with a line of its own; the whole tree goes', async () => {
+  const pidFile = path.join(tmpDir('tree-quiet'), 'grandchild.pid');
+  const grand = `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 90000);`;
+  const r = runGuarded(['--silence-ms=3000', '--log=<log>'], `process.stdout.write('....'); require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grand)}], { stdio: 'ignore' }); setTimeout(() => {}, 90000);`);
+  assert.equal(r.code, 124, r.out);
+  assert.equal(r.out, '....turbo: no output for 0.05 min, process tree ended\n');
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  for (let i = 0; i < 50 && alive(pid); i++) await delay(100);
+  assert.equal(alive(pid), false, `grandchild ${pid} survived the silence guard`);
+});
+
+test('#39 the silence guard leaves a run that writes now and then alone, and one whose log it cannot read', () => {
+  // (the log is written by another process that keeps it open: its size is read by name all the same)
+  const talks = "let n = 0; const t = setInterval(() => { process.stdout.write('.'); if (++n === 12) { clearInterval(t); process.exitCode = 3; } }, 500);";
+  const r = runGuarded(['--silence-ms=5000', '--log=<log>'], talks);
+  assert.deepEqual([r.code, r.out], [3, '............']);
+  assert.ok(r.ms > 5000, `the run took longer than the silence allowed: ${r.ms}`);
+  const none = runGuarded(['--silence-ms=300', `--log=${path.join(tmpDir('tree-nolog'), 'none.log')}`], 'setTimeout(() => process.exit(4), 2000)');
+  assert.deepEqual([none.code, none.out], [4, '']);
+});
+
+const canRead = process.platform === 'win32' || process.platform === 'linux';
+const noRead = !canRead && 'the memory of a tree is read on Windows and Linux only';
+test('#39 the memory guard ends a run that asked for more than the machine has while the machine is short of memory', { skip: noRead }, () => {
+  // a machine of 8 MB with 0.5 MB free: any node process asked for more
+  const r = runGuarded(['--memory-pct=100'], "process.stdout.write('tests/test_slow.py::test_waits '); setTimeout(() => {}, 90000);", { preload: 'os.totalmem = () => 8 * 2 ** 20; os.freemem = () => 2 ** 19;' });
+  assert.equal(r.code, 124, r.out);
+  assert.match(r.out, /^tests\/test_slow\.py::test_waits turbo: out of memory \(the run asked for 0\.\d GB, this machine has 0\.0 GB, 0\.0 GB of it free\), process tree ended\n$/);
+});
+
+test('#39 the memory guard leaves a run alone that is not the cause of a full machine, and starts no process while memory is free', { skip: noRead }, () => {
+  // the machine's real size, nothing free: this run holds next to none of it
+  const small = runGuarded(['--memory-pct=100'], 'setTimeout(() => process.exit(5), 4000)', { preload: 'os.freemem = () => 0;' });
+  assert.deepEqual([small.code, small.out], [5, '']);
+  // memory to spare: the run would be over any limit, and nothing is even asked (Windows: no PowerShell)
+  const spare = runGuarded(['--memory-pct=100'], 'setTimeout(() => process.exit(6), 1500)', { preload: "os.totalmem = () => 8 * 2 ** 20; os.freemem = () => 2 ** 21; cp.execFile = () => { process.stderr.write('ASKED'); throw new Error('asked'); };" });
+  assert.deepEqual([spare.code, spare.out], [6, '']);
+});
+
+test('#39 a wrapper without guards never looks: git, a preflight and a refresh run as before', () => {
+  const r = runGuarded([], 'setTimeout(() => process.exit(7), 1500)', { preload: "os.freemem = () => { process.stderr.write('LOOKED'); return 0; };" });
+  assert.deepEqual([r.code, r.out], [7, '']);
+});
+
 test('within the time limit the command\'s status, stdout and stderr pass through', () => {
   const r = spawnSync(process.execPath, [TREE, '30000', process.execPath, '-e', "process.stdout.write('out'); process.stderr.write('err'); process.exit(3)"], { encoding: 'utf8', windowsHide: true });
   assert.deepEqual([r.status, r.stdout, r.stderr], [3, 'out', 'err']);

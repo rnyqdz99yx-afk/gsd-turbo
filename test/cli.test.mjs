@@ -1312,6 +1312,15 @@ test('init review 5: a root package.json without a real test script (workspaces,
   }
 });
 
+// H6-4 of the hunt of 2026-12-24
+test('init: a lone package.json with npm\'s stub has no full test command, and init says so', () => {
+  const p = fakeProject({ config: null });
+  tracked(p.root, { 'package.json': pkgJson('echo "Error: no test specified" && exit 1') });
+  const stdout = run(['init'], p.root, p.env);
+  assert.deepEqual(p.gsdCalls().filter((a) => a[0] === 'config-set' && a[1] === 'workflow.test_command'), [], stdout);
+  assert.match(stdout, /package\.json has no test script/);
+});
+
 test('init: an existing config only warns and prints the entries to add; a valid list counts as a known full command', () => {
   const p = fakeProject({ config: { test: { full: ['npm test', { dir: 'app', command: 'pnpm test' }] } } });
   tracked(p.root, NESTED);
@@ -1643,6 +1652,20 @@ test('#8: status names a lane that waits for the account\'s usage limit to reset
   sup.lanes['prep-6'].limit.until = ago(1);
   writeSup(p.root, sup);
   assert.doesNotMatch(run(['status'], p.root, env), /waits for the account's usage limit/);
+});
+
+// #55: status showed a prep lane whose helper stood at a permission prompt as any running lane
+test('#55: status names a lane whose session stands at a permission prompt, with the command that asks', (t) => {
+  const { p, env } = slotsProject(t);
+  const sup = readSup(p.root);
+  const since = ago(12);
+  sup.lanes['prep-6'].prompt = { id: 'abc333', since, call: 'toolu_1', what: 'rm -rf "$OUT"/*', told: false, woke: [], at: null };
+  writeSup(p.root, sup);
+  const text = run(['status'], p.root, env);
+  assert.ok(text.includes(`  waits since ${since} on a permission prompt nobody can see: rm -rf "$OUT"/*; to answer it: claude attach abc333\n`), text);
+  sup.lanes['prep-6'].prompt.since = null;
+  writeSup(p.root, sup);
+  assert.doesNotMatch(run(['status'], p.root, env), /permission prompt/);
 });
 
 // #35 (turbo 0.11.10): a usage-limit wait could not be ended before the time Claude Code named, though the owner had

@@ -8,7 +8,7 @@ import { buildRepo } from './helpers/build.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { distinctTests, lockfileMissing } from '../lib/build.mjs';
 import { planLabels } from '../lib/test-changed.mjs';
-import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingFiles, failingTests, failureSig, failureSigns, fullRun, mergeSlice, mergeSubject, passingTests, redLine, SIG_INPUT_MAX, runMergeTests, testIdFile, wholeRed } from '../lib/build-queue.mjs';
+import { BuildLocked, MERGE_RETRY_MS, buildLockFile, createSliceWorktree, failingFiles, failingTests, failureSig, failureSigns, filesByTest, fullRun, mergeSlice, mergeSubject, passingTests, redLine, SIG_INPUT_MAX, runMergeTests, testIdFile, wholeRed } from '../lib/build-queue.mjs';
 import * as queue from '../lib/build-queue.mjs';
 import { NODE_PY_NAMED, NODE_PY_NAMED_TAP, NODE_QUOTES_MARK, PYTEST_BANNER_Q, PYTEST_BANNER_QQ, PYTEST_BANNER_S, PYTEST_COLL_CONTINUE_Q, PYTEST_COLL_Q, PYTEST_EDGE_Q, PYTEST_EDGE_RED, PYTEST_EXIT_LONG, PYTEST_EXIT_Q, PYTEST_HANG_Q, PYTEST_HANG_V, PYTEST_MAXFAIL2_Q, PYTEST_ONLY_ALONE, PYTEST_ONLY_FULL, PYTEST_PLAIN, PYTEST_Q, PYTEST_RED, PYTEST_SPACE_Q, PYTEST_SPACE_QQ, PYTEST_STOP_PLAIN, PYTEST_STOP_Q, PYTEST_STOP_QQ, PYTEST_STOP_RN, PYTEST_SUB_Q, PYTEST_SW_TAIL, PYTEST_UNIT_Q, PYTEST_UNIT_QQ, PYTEST_V, PYTEST_STOP_QQ_CI, PYTEST_MAXFAIL2_QQ_CI, PYTEST_ALL_QQ_CI, PYTEST_ALL_Q_CI, PYTEST_SPACE_QQ_CI, PYTEST_BANG_THIRD_Q_CI, PYTEST_WARN_AFTER_QQ, PYTEST_SUB_DESC_Q, PYTEST_SUB_DESC_QQ, PYTEST_SUB_MSGEND_Q_CI, PYTEST_SUB_MSGEND_QQ_CI, PYTEST_SAME_ID_SUB_Q, PYTEST_SAME_ID_RED_Q, PYTEST8_SUB_UNIT_QQ, PYTEST8_SUB_FIXTURE_QQ, PYTEST8_SUB_SELF_QQ, PYTEST8_NAMES_V, PYTEST_NOSUB_TABLE_Q, PYTEST_NOSUB_TABLE_QQ, PYTEST_NOSUB_TABLE_BASE_Q, PYTEST_TEARDOWN_Q, PYTEST_TEARDOWN_BASE_Q, TREE_MARK, VITEST_MERGED, VITEST_RED, vitestRun } from './fixtures/red-runs.mjs';
 
@@ -472,6 +472,23 @@ test('failingFiles: the project-relative test files of the fresh red tests, each
   // a test whose own name holds ' > ' is found by its whole name
   const nested = summary('test/n.test.js', 'hub > reconnects').join('\n');
   assert.deepEqual(failingFiles(nested, failingTests(nested, { roots: [root] }), { root }), ['test/n.test.js']);
+});
+
+// v0.13.1 (expected_red under jest): only for a question that is safe with every file a test may be of
+test('filesByTest heads: a test jest names under its file\'s line may be of any failing file of its own entry\'s run; without heads it has none', () => {
+  const root = path.resolve('flake-root');
+  const out = [
+    'FAIL test/a.test.js (5.2 s)', '  ● guard › compares', '', '[turbo-test] web: failed (exit code 1)',
+    'FAIL test/b.test.js', '  ● b › one', 'FAIL test/c.test.js', '  ● c › two', '[turbo-test] app: failed (exit code 1)',
+    'not ok 1 - names no file', '[turbo-test] api: failed (exit code 1)',
+  ].join('\n');
+  const of = (heads) => Object.fromEntries([...filesByTest(out, { root, heads })].map(([k, v]) => [k, [...v].sort()]));
+  assert.deepEqual(of(true), {
+    'test/a.test.js': ['web/test/a.test.js'], 'guard › compares': ['web/test/a.test.js'],
+    'test/b.test.js': ['app/test/b.test.js'], 'test/c.test.js': ['app/test/c.test.js'],
+    'b › one': ['app/test/b.test.js', 'app/test/c.test.js'], 'c › two': ['app/test/b.test.js', 'app/test/c.test.js'],
+  }, 'the test of the directory whose run names no file has none');
+  assert.deepEqual(of(false), {});
 });
 
 // review of 0.11.7: node's spec output closes a suite whose test failed with ✖ <suite> too, a bare id with no file; the

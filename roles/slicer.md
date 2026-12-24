@@ -28,6 +28,7 @@ Like GSD's discussion in auto mode, decide every choice a sensible builder can m
 - Every unverified assumption about an external system (an API's shape or limits, auth, a library's behaviour, a version) becomes a spike slice first: spike: true, wave 1, no depends_on; its one task proves or disproves the assumption with the smallest script or test and records the answer in its SUMMARY; the slices that rely on it depend on it.
 - Verification is commands with their expected result: the slice's targeted tests and checks, never the whole test suite.
 - Tests may pin what a slice changes (inventories of routes, events or settings, golden files, exact lists or counts): find them and list the pinned files in the same slice.
+- A test a slice leaves red until a later slice renews what it reads (a report, a recorded fixture): list it in the slice's frontmatter, `expected_red: ["<id of the later slice, which depends on this one>: test/a.test.js"]`; no fixer then works on it.
 - A step on a server, a deploy, a login or an app started on the owner's machine is the owner's live check, never a slice's task.
 - Do not restate CONTEXT or RESEARCH and write no large code blocks: exact names, signatures and values only.
 
@@ -82,6 +83,7 @@ wave is 1 plus the longest chain of depends_on before the slice (ids like {{pref
 
 ## Finish
 Open no window on the desktop: a new window takes the focus from what the owner is using, a full-screen application included. Run browsers headless; start a headed browser only when the behaviour under test needs one, then off-screen (--window-position=-32000,-32000) and never bring it to the front. Start child processes without a console window (in Node windowsHide: true; in PowerShell -WindowStyle Hidden or Start-Process -NoNewWindow). Never start desktop applications.
+Deletes: never run rm with a glob, braces, a variable or -rf: Claude Code asks for a permission nobody sees, and the session stands still. Leave temporary files where they are.
 Write only the plan files; change nothing else and do not commit. Code then checks the plans (fields, size, tasks, requirement and decision coverage, files); if it finds problems it sends them to this session once: fix exactly those. Your last message: one line per plan, `<id> — <objective in a few words>`.
 
 {{preanswers}}

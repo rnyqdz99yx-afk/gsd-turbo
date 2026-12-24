@@ -390,6 +390,22 @@ test('scanLaneTranscript with startMax indexes a long transcript from its last w
   assert.deepEqual(scanLaneTranscript(file, null).launched, [AGENT, AGENT2], 'no bound: the whole transcript');
 });
 
+// Seen live 2026-12-23: the pane said «web-fetch молчит 15 мин» of a helper that had answered in 20 seconds.
+test('laneAgents: a helper the session waited for is finished by its own tool result, without a notification; written again, it runs', () => {
+  const { root, dir } = setup();
+  const answered = '2026-01-01T10:00:20.000Z';
+  const result = { ...entry.toolResult('toolu_1', 'the answer', answered), toolUseResult: { status: 'completed', agentId: AGENT, agentType: 'web-fetch' } };
+  const main = { file: writeSession(dir, SESSION, [entry.dispatch('toolu_1', 'web-fetch', 'facts', 'read the page', T0), result]), sessionId: SESSION };
+  const own = [entry.agentUser(AGENT, 'read the page', T0), { ...entry.agentUser(AGENT, 'done', answered) }];
+  setMtime(writeAgent(dir, SESSION, AGENT, own), new Date(answered));
+  const state = (now) => laneAgents({ dirs: [dir], main, root, now: new Date(now), stallMs: 900000 }).agents.map((a) => [a.agentId, a.state]);
+  assert.deepEqual(state('2026-01-01T10:20:00Z'), [[AGENT, 'completed']], 'not quiet 20 minutes later');
+  assert.deepEqual(scanLaneTranscript(main.file).notes[AGENT], { status: 'completed', at: answered });
+  // a message woke it again: it writes after its answer
+  setMtime(writeAgent(dir, SESSION, AGENT, [...own, entry.agentUser(AGENT, 'one more page', '2026-01-01T10:19:00.000Z')]), new Date('2026-01-01T10:19:00Z'));
+  assert.deepEqual(state('2026-01-01T10:20:00Z'), [[AGENT, 'running']]);
+});
+
 test('laneAgents with sinceMs leaves out the agents whose newest write is older (the owner\'s session before the sitting)', () => {
   const { root, dir } = setup();
   const main = { file: writeSession(dir, SESSION, [entry.user('go', T0)]), sessionId: SESSION };

@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { A, P, annotated, freshLanes, lanesHarness } from './helpers/lanes.mjs';
 import { resumableLanes, sweepLeftoverTmp, tick } from '../lib/supervisor.mjs';
-import { ownerAnswersFile, ownerQuestionsFile, readJobStatus, takeOwnerAnswers, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
+import { ownerAnswersFile, ownerQuestionsFile, readJobStatus, readLaneStatus, takeOwnerAnswers, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { jobPrompts, pendingJobs } from '../lib/prep.mjs';
 import { ownerAnswersRule } from '../lib/lane-prompt.mjs';
 import { acquireGate, heldGates } from '../lib/gate-locks.mjs';
-import { inboxWakePrompt } from '../lib/wake.mjs';
+import { inboxWakePrompt, stallWakePrompt } from '../lib/wake.mjs';
+import { msg } from '../lib/messages.mjs';
+import { requestResume } from '../lib/attend.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
 import { LIMIT_NOTE_RESUME_TEXT, LIMIT_RESUME_TEXT } from '../lib/headless.mjs';
 
@@ -491,7 +493,7 @@ test('#40: a prep session that wrapped up under the usage limit without recordin
   assert.deepEqual([h.resumed.length, h.notes, h.released], [0, [], []]);
 });
 
-test('#40: an annotate session the usage limit made wrap up and record failed waits for the reset too; a phase lane is untouched', async () => {
+test('#40: an annotate session the usage limit made wrap up and record failed waits for the reset too', async () => {
   const w = wrappedUp('annotate');
   const { h } = w;
   let s = await tick(freshLanes(), h.ctx);
@@ -501,18 +503,45 @@ test('#40: an annotate session the usage limit made wrap up and record failed wa
   s = await tick(s, h.ctx);
   assert.ok(s.lanes.annotate);
   assert.deepEqual([s.jobsFailed, h.released, s.lanes.annotate.limit.note], [undefined, [], 'wrap_up']);
-  // a phase lane that recorded failed after the same note stops as before (its usage limit reads only Claude Code's stop)
-  const p = lanesHarness({ phases: [P('1')] });
-  let t = await tick(freshLanes(), p.ctx);
-  const id = t.lanes['1'].sessionId;
-  p.ctx.deps.lanes.limit = () => null;
-  p.ctx.deps.lanes.limitNote = (sid) => (sid === id ? { note: 'wrap_up', atMs: Date.parse(p.at()) + 30000 } : null);
-  p.advance(1);
-  writeLaneStatus(p.root, '1', 'failed', { reason: 'usage limit reached', at: p.at() });
-  p.agentOf('1').state = 'blocked';
-  t = await tick(t, p.ctx);
-  assert.equal(t.lanes['1'].halted?.why, 'failed');
-  assert.equal(t.lanes['1'].limit, undefined);
+  assert.equal(readJobStatus(h.root, { kind: 'annotate', phase: null }).status, 'running', 'v0.13.1: no reader finds the failed record while the job waits');
+});
+
+// #40 (v0.13.1): a phase lane in its slot read Claude Code's stop alone: the note's failed record stopped the lane.
+test('#40: a phase lane the usage limit made wrap up and record failed keeps its slot, waits and resumes the phase in its session; past the waits allowed it stops alone, named by the limit, and the owner\'s resume gives the waits back', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2')], lanes: annotated({ 1: A('a/**'), 2: A('b/**') }) });
+  h.ctx.deps.limitMaxWaits = 1;
+  let s = await tick(freshLanes(), h.ctx);
+  const t = limitProbes(h, s.lanes['1'].sessionId);
+  const noted = async () => {
+    h.advance(1);
+    t.note = Date.parse(h.at());
+    h.advance(1);
+    t.answered = Date.parse(h.at());
+    writeLaneStatus(h.root, '1', 'failed', { reason: 'usage limit reached', at: h.at() });
+    h.agentOf('1').state = 'blocked';
+    h.advance(1);
+    s = await tick(s, h.ctx);
+  };
+  await noted();
+  assert.deepEqual([s.lanes['1'].halted, s.lanes['1'].limit?.note, h.notes, h.slots[0].job.state], [undefined, 'wrap_up', [], 'active']);
+  assert.equal(readLaneStatus(h.root, '1').status, 'running');
+  h.advance(16);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.resumed.map((r) => [r.id, r.prompt, r.cwd]), [[t.id, `${LIMIT_NOTE_RESUME_TEXT} ${stallWakePrompt({ phase: '1', turboRun: 'node x', mode: 'full' })}`, h.slots[0].path]]);
+  // the limit is still on, one wait allowed: the lane stops alone, its slot kept
+  await noted();
+  assert.deepEqual([s.lanes['1'].halted?.why, s.lanes['2'].halted, s.halted, h.slots[0].job.state], ['usageLimit', undefined, false, 'active']);
+  assert.deepEqual(h.notes.map((x) => [x.key, x.vars.phase, x.vars.why]), [['laneStopped', '1', 'usageLimit']]);
+  assert.equal(msg('en', 'laneStopped', h.notes[0].vars).title, "Phase 1 stopped: the account's usage limit did not reset in the waits turbo allows");
+  assert.equal(msg('ru', 'laneStopped', h.notes[0].vars).title, 'Фаза 1 остановлена: лимит подписки не сбросился за все ожидания, которые turbo допускает');
+  // the owner's resume: a new session with its waits its own
+  requestResume(h.root, '1', { now: new Date(h.at()) });
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lanes['1'].halted, s.lanes['1'].sessionId === t.id, s.lanes['1'].noteWaits], [undefined, false, undefined], h.logs.join('\n'));
+  t.id = s.lanes['1'].sessionId;
+  await noted();
+  assert.deepEqual([s.lanes['1'].halted, s.lanes['1'].noteWaits], [undefined, 1]);
 });
 
 // Review of #40 (v0.11.24): a prep lane whose probes answer from times the test sets. t.note and t.cut: Claude Code's

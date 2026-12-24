@@ -17,6 +17,7 @@ You may create, change or delete only: {{files}}; and write {{summaryPath}}. Nev
 - This machine is the owner's: start or install nothing on it beyond the project's own test and build commands (no Docker, services, emulators or desktop apps), and never touch a server, a deploy or an outside account. A step that needs one is the owner's: say so in your result, do not do it.
 - Open no window on the desktop: a new window takes the focus from what the owner is using, a full-screen application included. Run browsers headless; start a headed browser only when the behaviour under test needs one, then off-screen (--window-position=-32000,-32000) and never bring it to the front. Start child processes without a console window (in Node windowsHide: true; in PowerShell -WindowStyle Hidden or Start-Process -NoNewWindow). Never start desktop applications.
 - Scratch files go under the directory TMP names (in Git Bash write its full path, not /tmp); nothing else outside this worktree.
+- Deletes: never run rm with a glob, braces, a variable or -rf: Claude Code asks for a permission nobody sees, and the session stands still. Leave temporary files where they are.
 - A secret-shaped test value (key, token) is built from parts at run time, never written whole: secret scans flag it.
 - Decide small things yourself, as the decisions and the code around point. Any deviation from the plan goes into the SUMMARY.
 

@@ -284,6 +284,21 @@ test('issue #50: the hunk check, the entry names; turbo-run integrate prints wha
   assert.deepEqual(missingHunks([h(1, 1, [], ['import c;', 'import a;'])], res, ''), [h(1, 1, [], ['import c;', 'import a;'])], 'out of order');
   // together (a's report): the added lines only together, as before
   assert.deepEqual(missingHunks([h(1, 1, [], ['import a;', 'import c;']), h(1, 1, [], ['import a;', 'import b;  '])], res, '', { together: true }), [h(1, 1, [], ['import a;', 'import c;'])], 'together');
+  // v0.13.1 (live run 2026-12-23): one line both sides changed, joined in the result by its resolution
+  const lost = (b, l, m, r) => missingHunks([h(1, 1, [b], [l])], `${r}\n`, `${l}\n`, { main: `${m}\n`, base: `${b}\n` }).length === 1;
+  const B = "const { a, b } = require('./x');";
+  assert.equal(lost(B, "const { a, b, c } = require('./x');", "const { a, d, b } = require('./x');", "const { a, d, b, c } = require('./x');"), false, 'both names');
+  assert.equal(lost(B, "const { a, b, c } = require('./x');", "const { a, d, b } = require('./x');", "const { a, d, b } = require('./x');"), true, "main's alone");
+  assert.equal(lost(B, "const { a, b, c } = require('./x');", "const { a, d, b } = require('./x');", "const { a, d, b, c, e } = require('./x');"), true, 'a name of neither side');
+  assert.equal(lost('assert.equal(n, 40);', 'assert.equal(n, 42);', 'assert.equal(n, 41);', 'assert.equal(n, 43);'), false, 'a count each side raised');
+  assert.equal(lost('assert.equal(n, 40);', 'assert.equal(n, 42);', 'assert.equal(n, 41);', 'assert.equal(n, 41);'), true, "main's count");
+  assert.equal(lost('assert.equal(n, 40);', 'assert.equal(n, 42);', 'assert.equal(n, 41);', 'assert.equal(n, 44);'), true, 'another count');
+  assert.equal(lost('f(1, 2);', 'f(1, 3);', 'f(5, 2);', 'f(5, 3);'), false, 'each its own number');
+  assert.equal(lost('f(1, 2);', 'f(1, 3);', 'f(5, 2);', 'f(3, 5);'), true, 'the numbers at other places');
+  // numbers alone, in a file of many such lines: some other line's sum is no proof
+  assert.equal(lost('40', '42', '41', '43'), true, 'a bare number');
+  assert.equal(lost('"line": 40', '"line": 42', '"line": 41\n"line": 7', '"line": 43\n"line": 7'), true, 'one of several of its kind');
+  assert.equal(missingHunks([h(1, 1, [B], ["const { a, b, c } = require('./x');"])], "const { a, d, b, c } = require('./x');\n", '').length, 1, "without main's copy as before");
   // a heading rewritten (the base's words), a new entry (the lane's), a body line (the heading above it in the base)
   const base = '# R\n\n### 1: One\nbody\n### 2: Two\nbody\n';
   assert.deepEqual(hunkEntries([h(3, 3, ['### 1: One'], ['### 1: One ✓']), h(6, 7, [], ['### 3: Three']), h(6, 6, ['body'], ['body 2'])], base, ''), ['1: One', '3: Three', '2: Two']);
@@ -297,6 +312,48 @@ test('issue #50: the hunk check, the entry names; turbo-run integrate prints wha
     "dropped: .planning/ROADMAP.md: 3 entries «999.1: Alpha», «999.2: Beta», «999.3: Gamma» (this phase's edits since the merge base; main's copy is kept, by turbo's rule)",
     "dropped: .planning/REQUIREMENTS.md: 1 hunk (this phase's edits since the merge base; main's copy is kept, by turbo's rule)",
   ]);
+});
+
+// the independent read of 0.13.1: every line of a regenerated file was held against every pair of the base's and main's lines
+// (400 rows took 46 s, in the process of the build itself)
+test('v0.13.1: the check of joined lines stays quick on a regenerated file, and still finds what is joined and what is lost', () => {
+  const rows = 400;
+  const of = (fn) => Array.from({ length: rows }, (_, i) => fn(i));
+  const check = (b, l, m, r) => {
+    const hunk = { old: 1, at: 1, del: of(b), add: of(l) };
+    const text = (fn) => `${of(fn).join('\n')}\n`;
+    const from = Date.now();
+    const lost = missingHunks([hunk], text(r), text(l), { main: text(m), base: text(b) }).length;
+    return { lost, ms: Date.now() - from };
+  };
+  // each side gave every row a word of its own; the result has both, or drops the lane's from the last row
+  const both = (i) => `row_${i}: { id: ${i}, lane, main }`;
+  const base = (i) => `row_${i}: { id: ${i} }`;
+  const lane = (i) => `row_${i}: { id: ${i}, lane }`;
+  const main = (i) => `row_${i}: { id: ${i}, main }`;
+  const held = check(base, lane, main, both);
+  const dropped = check(base, lane, main, (i) => (i === rows - 1 ? `row_${i}: { id: ${i}, main, other }` : both(i)));
+  // a table of numbers each side regenerated: nothing tells which row is which
+  const table = check((i) => `{ "at": ${i}, "n": ${i * 7} },`, (i) => `{ "at": ${i}, "n": ${i * 7 + 1} },`, (i) => `{ "at": ${i}, "n": ${i * 7 + 2} },`, (i) => `{ "at": ${i}, "n": ${i * 7 + 5} },`);
+  // the words of every row are the same, the lane added one
+  const same = check((i) => `{ "at": ${i}, "n": ${i * 7} },`, (i) => `{ "at": ${i}, "n": ${i * 7}, "ok": true },`, (i) => `{ "at": ${i}, "n": ${i * 7 + 2} },`, (i) => `{ "at": ${i}, "n": ${i * 7 + 2}, "ok": true },`);
+  // (same: the lane added a word where main changed a number: lost by design, below)
+  assert.deepEqual([held.lost, dropped.lost, table.lost, same.lost], [0, 1, 1, 1]);
+  for (const x of [held, dropped, table, same]) assert.ok(x.ms < 5000, `${x.ms} ms`);
+});
+
+// (the same read) the words of both sides in another order are another line
+test('v0.13.1: a line with the words of both sides in another order holds neither', () => {
+  const lost = (b, l, m, r) => missingHunks([{ old: 1, at: 1, del: [b], add: [l] }], `${r}\n`, `${l}\n`, { main: `${m}\n`, base: `${b}\n` }).length === 1;
+  assert.equal(lost('if (ready) go();', 'if (!ready) go();', 'if (ready && ok) go();', 'if (ready && !ok) go();'), true, 'the lane negated the other word');
+  assert.equal(lost('if (ready) go();', 'if (!ready) go();', 'if (ready && ok) go();', 'if (!ready && ok) go();'), false, 'joined');
+  assert.equal(lost('f([a], [b]);', 'f([a, c], [b]);', 'f([a], [b, d]);', 'f([a], [b, d, c]);'), true, "the lane's word in the other list");
+  assert.equal(lost('f([a], [b]);', 'f([a, c], [b]);', 'f([a], [b, d]);', 'f([a, c], [b, d]);'), false, 'each in its own list');
+  assert.equal(lost('// keeps the notes in a backup', '// keeps the notes and the log in a backup', '// in a backup: keeps the notes here', '// in a backup: keeps the log and the notes here'), false, 'a comment main reworded');
+  // the ruling on #50 (A and EXP4 by design, below): a word replaced or taken away, a word beside another's number
+  assert.equal(lost('run(a, b, 1);', 'run(b, 1);', 'run(a, b, c, 1);', 'run(b, c, 1);'), true, 'the lane took a word away');
+  assert.equal(lost('v = foo(a);', 'v = bar(a);', 'v = foo(a, b);', 'v = bar(a, b);'), true, 'the lane replaced a word');
+  assert.equal(lost('app = 1;', 'app = 1; // note', 'app = 2;', 'app = 2; // note'), true, 'a note beside a value main changed');
 });
 
 test('issue #50 (a): the phase\'s own lines of ROADMAP.md and REQUIREMENTS.md, as the merge marks them; an unreadable Requirements field counts every hunk', () => {

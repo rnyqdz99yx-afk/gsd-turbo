@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { DEFAULT_META, SESSION, entry, jsonl, projectDirFor, setMtime, writeAgent, writeJob, writeSession } from './helpers/transcripts.mjs';
-import { COMMAND_TIMEOUT_MS, LONG_CALL_MS, OVERRUN_MS, callsInFlight, liveness, longCall } from '../lib/liveness.mjs';
+import { COMMAND_TIMEOUT_MS, LONG_CALL_MS, OVERRUN_MS, callsInFlight, liveness, longCall, modelAskedMs } from '../lib/liveness.mjs';
 import { laneAgents, sessionTree } from '../lib/transcripts.mjs';
 import { createLaneProbe } from '../lib/wake.mjs';
 import { buildView, formatView } from '../lib/view.mjs';
@@ -114,6 +114,29 @@ test('liveness: busy while a command runs within its timeout, silent once it ove
   // the busy call named is the one running longest
   const later = { tool: 'Bash', startMs: ms('10:05'), timeoutMs: 10 * MIN };
   assert.equal(liveness({ lastMs: ms('10:05'), calls: [later, call], nowMs: ms('10:08'), stallMs: stall }).call, call);
+});
+
+// 0.13.1: a message is written once it is whole, so the transcript of a helper at work may stand still for minutes.
+test('modelAskedMs: the model owes an answer to a prompt and to the results of all its calls, never after a turn that ended, nor while a call is unanswered', () => {
+  const stop = (e, stop_reason) => ({ ...e, message: { ...e.message, stop_reason } });
+  const text = (ts, stop_reason) => stop(entry.assistant({ ts: at(ts), text: 'x', sidechain: true }), stop_reason);
+  const read = entry.assistant({ ts: at('10:01'), tool: { name: 'Read', input: { file_path: 'a' }, id: 'toolu_read' }, sidechain: true, id: 'msg_1' });
+  const both = [agentUser('10:00'), read, bash('10:01', {}, { mid: 'msg_1' })];
+  for (const [name, entries, asked] of [
+    ['a prompt', [agentUser('10:00')], '10:00'],
+    ['a result', [bash('10:01', {}), result('toolu_bash', '10:02')], '10:02'],
+    ['the last of two results', [...both, result('toolu_read', '10:02'), result('toolu_bash', '10:03')], '10:03'],
+    ['one of two results', [...both, result('toolu_read', '10:02')], null],
+    ['a call', [agentUser('10:00'), bash('10:01', {})], null],
+    ['a call in the background that is not answered', [agentUser('10:00'), bash('10:01', { run_in_background: true })], null],
+    ['a wake after a call left without its result', [bash('10:01', {}), entry.user('go on', at('10:05'))], '10:05'],
+    ['a turn that ended', [agentUser('10:00'), text('10:01', 'end_turn')], null],
+    ['an API error', [agentUser('10:00'), text('10:01', 'stop_sequence')], null],
+    ['a first block of an answer (2.1.29x)', [agentUser('10:00'), text('10:01', null)], '10:01'],
+    ['an interrupted turn', [bash('10:01', {}), entry.user([{ type: 'text', text: '[Request interrupted by user]' }], at('10:02'))], null],
+    ['a meta entry after the end', [text('10:01', 'end_turn'), { ...entry.user('caveat', at('10:02')), isMeta: true }], null],
+    ['nothing', [], null],
+  ]) assert.equal(modelAskedMs(entries), asked && ms(asked), name);
 });
 
 test('longCall: a busy session names its command once it ran a minute', () => {

@@ -115,6 +115,20 @@ test('setup clones each slot next to the project, copies the ignored files lanes
   assert.equal(again.backup, null);
 });
 
+test('slots on another disk than the project: the clone leaves git free to copy where it cannot link', () => {
+  const p = mainProject();
+  const t = slotFixture(p.root, { max: 1 });
+  const real = slotGit(ISOLATED);
+  // What git does across volumes (measured W: to D:): only an explicit --local without --shared insists on the link.
+  const git = (cwd, args, opts) => {
+    if (args[0] === 'clone' && args.includes('--local') && !args.includes('--shared')) throw new Error("fatal: failed to create link '.git/objects/08/58': Improper link");
+    return real(cwd, args, opts);
+  };
+  const r = setupSlots(p.root, t.config, { ...t.deps, git });
+  assert.deepEqual(r.slots.map((s) => [s.k, s.action]), [[1, 'created']]);
+  assert.equal(gitIn(slotPath(p.root, t.config, 1), 'rev-parse', 'HEAD'), p.git('rev-parse', 'HEAD'));
+});
+
 test('settings.local.json stays hidden in a slot even when the project does not ignore it; trust_write false gives the owner\'s line (Review Focus 4)', () => {
   const p = mainProject({ ignore: ['.env'] });
   p.write('.claude/settings.local.json', '{}');

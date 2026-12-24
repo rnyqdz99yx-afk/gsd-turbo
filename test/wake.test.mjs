@@ -25,6 +25,12 @@ test('the stall wake prompt: the unfinished subagents first, then the lane\'s ow
   assert.match(safe, /SendMessage with the current state of the disk and git \(git status --short, git log --oneline -5\)/);
   assert.match(safe, /Then: Resume phase 32\. First run node x gates restore 32 .*--only 32\. The state on disk/);
   assert.ok(plain(full) && plain(safe));
+  // #40 (v0.13.1): the resume of a phase session the usage limit made wrap up: no silence to name, the same procedure
+  for (const mode of ['full', 'safe']) {
+    const limit = stallWakePrompt({ phase: '32', turboRun: 'node x', mode });
+    assert.match(limit, /^This session was interrupted\. /);
+    assert.equal(limit.slice('This session was interrupted.'.length), stallWakePrompt({ phase: '32', turboRun: 'node x', mode, minutes: 16 }).slice('This session was interrupted: nothing was written for 16 minutes.'.length));
+  }
 });
 
 test('laneUserPrompt carries the owner\'s undelivered answers into a new full-mode session; unchanged without them and in safe mode', () => {
@@ -131,6 +137,30 @@ test('#40: the probe reads Claude Code\'s usage-limit wrap-up note in a lane ses
   writeSession(dir, SID, [note(at('10:20'), { isSidechain: true }), note(at('10:21'), { usageLimitNote: 'approaching' })]);
   assert.equal(probe.limitNote(JOB, since), null);
   assert.equal(probe.limitNote('ffffffff', since), null);
+});
+
+// #40 (v0.13.1): Claude Code takes its notes back with one of its own, usageLimitNote release («Earlier usage-limit notes
+// no longer apply. Continue working normally.»). It was passed over as an unknown kind, and the note before it counted.
+test('#40: Claude Code\'s release note takes the wrap-up note before it back; a wrap-up note after the release counts again', () => {
+  const base = tmpDir('limit-release');
+  const root = path.join(base, 'app');
+  fs.mkdirSync(root);
+  const home = path.join(base, 'home');
+  const dir = projectDirFor(home, root);
+  writeJob(home, JOB, { sessionId: SID, cwd: root });
+  const RELEASE = "Earlier usage-limit notes no longer apply. Continue working normally. Don't mention this to the user.";
+  const note = (kind, ts, extra = {}) => ({ ...entry.user(kind === 'release' ? RELEASE : '[Usage limit reached; a short grace allowance remains.]', ts), isMeta: true, turnCompanion: true, usageLimitNote: kind, ...extra });
+  const says = (ts) => entry.assistant({ ts, text: 'working on' });
+  const probe = createLaneProbe(root, { CLAUDE_CONFIG_DIR: home });
+  const since = Date.parse(at('10:15'));
+  const read = (...entries) => {
+    writeSession(dir, SID, [says(at('10:00')), ...entries]);
+    return probe.limitNote(JOB, since);
+  };
+  assert.equal(read(note('wrap_up', at('10:20')), says(at('10:21')), note('release', at('10:30')), says(at('10:31'))), null, 'taken back');
+  assert.deepEqual(read(note('wrap_up', at('10:20')), note('release', at('10:30')), says(at('10:31')), note('wrap_up', at('10:50')), says(at('10:52')), says(at('10:53'))), { note: 'wrap_up', atMs: Date.parse(at('10:50')) }, 'a new note after the release');
+  // the release's words written or quoted by the session, or a subagent's entry: the note stands
+  assert.deepEqual(read(note('wrap_up', at('10:20')), entry.user(RELEASE, at('10:30')), note('release', at('10:32'), { isSidechain: true }), says(at('10:33'))), { note: 'wrap_up', atMs: Date.parse(at('10:20')) });
 });
 
 // #40 (v0.11.24): the session recorded failed under the note and Claude Code then cut its turn off with its own stop. The

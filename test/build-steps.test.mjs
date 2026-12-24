@@ -360,3 +360,39 @@ test('slice: adopted GSD plans skip the slicer', async (t) => {
   assert.deepEqual(a.acts(), []);
   assert.deepEqual(Object.keys(ctx.state.slices), ['05-01', '05-02']);
 });
+
+// The step's sessions end as `ends` says, in order (what a SessionResult holds of a failed run); after them they run for
+// real. Returns how many were started.
+function failing(ctx, ends) {
+  const real = ctx.deps.runSession;
+  const seen = { n: 0 };
+  ctx.deps.runSession = async (o) => {
+    seen.n += 1;
+    if (!ends.length) return real(o);
+    o.onStart({ sessionId: `gone-${seen.n}`, pid: null, transcript: null });
+    return { sessionId: `gone-${seen.n}`, result: null, messages: [], usage: {}, exitCode: 1, timedOut: false, stalled: false, waiting: null, wallMs: 1, ownerQuestion: null, isError: true, accountStop: null, stderrTail: '', ...ends.shift() };
+  };
+  return seen;
+}
+const cardsOf = (root) => readQuestions(root, '5');
+
+// v0.13.2: a restart of the machine (Windows Update, at night) ended a step's session, the build started the next one into
+// the shutdown, and after the restart the phase stood on «failed twice» until a person came. A slice was spared that since
+// v0.10; a step was not.
+test('a step\'s session that a shutdown of the machine ended is no try: it starts again after a pause, twice at most, with no card', { timeout: 90000 }, async (t) => {
+  const SHUTDOWN = { exitCode: 0xC000013A };
+  const a = await rig(t, { script: { plans: PLANS }, deps: { lint: OK } });
+  a.ctx.deps.interruptGraceMs = 40;
+  const n = failing(a.ctx, [SHUTDOWN, { exitCode: 1 }, SHUTDOWN]);
+  assert.equal(await runStep(a.ctx, 'slice'), 'done');
+  assert.deepEqual([n.n, cardsOf(a.root)], [4, []], 'two shutdowns and one failure: still one try left');
+  assert.equal(a.lines.filter((l) => l.endsWith('slicer session ended by a shutdown of the machine (exit 3221225786): not counted as a try')).length, 2, a.lines.join('\n'));
+
+  // a third such end is a failure like any other
+  const b = await rig(t, { script: { plans: PLANS }, deps: { lint: OK } });
+  b.ctx.deps.interruptGraceMs = 1;
+  failing(b.ctx, Array(4).fill(SHUTDOWN));
+  t.after(answerWhenAsked(b.root, 1));
+  assert.equal(await runStep(b.ctx, 'slice'), 'done');
+  assert.equal(cardsOf(b.root).length, 1);
+});

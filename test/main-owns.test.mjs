@@ -239,6 +239,24 @@ test('turbo\'s other records are the main folder\'s too: another phase\'s gates,
   assert.doesNotMatch(said, /gates\/p[34]\.json/);
 });
 
+test('a path of them that git calls invalid is the owner\'s card, never a phase that waits without a word', async () => {
+  const p = project();
+  finishPhase(p);
+  reportReady(p);
+  // written past git's own check, as a hand-made commit can hold it
+  p.writeSlot('scratch.txt', 'x\n');
+  const sha = p.inSlot('hash-object', '-w', 'scratch.txt');
+  fs.rmSync(path.join(p.slot, 'scratch.txt'));
+  p.inSlot('-c', 'core.protectNTFS=false', 'update-index', '--add', '--cacheinfo', `100644,${sha},${ANSWERS}/p5.json::$DATA`);
+  p.inSlot('-c', 'core.protectNTFS=false', 'commit', '-q', '-m', 'chore: more');
+  p.inMain('config', 'core.protectNTFS', 'true');
+  reportReadyAsOlder(p, p.inSlot('rev-parse', 'HEAD'));
+  const { r } = await mergeNow(p);
+  assert.equal(r.outcome, 'needs-owner', r.reason);
+  assert.match(r.reason, /^merging phase 3 into main failed: .*p5\.json::\$DATA.*; nothing was merged$/);
+  assert.equal(p.inMain('rev-list', '--merges', '--count', 'HEAD'), '0');
+});
+
 test('a config that is no config on the branch, or is gone there, is the main branch\'s again', async () => {
   for (const text of ['[]\n', '{ "autonomy": "max"', null]) {
     const p = project();

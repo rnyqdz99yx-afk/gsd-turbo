@@ -8,6 +8,7 @@ import { LEAN_KEYS, leanApply, leanChanges } from '../lib/lean.mjs';
 import { setManager } from './helpers/fake-gsd.mjs';
 import { jargonIn, plainWords } from '../lib/questions.mjs';
 import { analysisFile } from '../lib/annotate.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 import { ADOPT_REL, AdoptRefused, AdoptUsage, adoptPlan, adoptQuestions, adoptReport, applyAdopt, formatOverview, formatPlan, parseAnswers, readReverified, reverifyResult } from '../lib/adopt.mjs';
 
 const GOOD = {
@@ -147,6 +148,17 @@ test('a project without a known test command: the plan and the report say so; on
   assert.ok(report.indexOf(line) > report.indexOf('## What is left for you'), report.join('\n'));
   const known = adoptProject();
   assert.equal(adoptPlan(known.root, { answers: { 'stale-closed': 'keep' }, deps: known.deps }).noTests, null);
+});
+
+// Hunt of 2026-12-24: ten phases not started read as «prepares 10 phases ahead»; the window is prep.lookahead
+test('the report promises as many prepared phases as the first run prepares: the window of the config, not every phase', () => {
+  for (const [prep, n] of [[undefined, '1 phase'], [{ lookahead: 3 }, '2 phases']]) {
+    const x = adoptProject({ config: { lanes: { mode: 'slots', dir: path.join(tmpDir('slots'), 's') }, ...(prep ? { prep } : {}) } });
+    const p = adoptPlan(x.root, { answers: { 'stale-closed': 'keep' }, deps: x.deps });
+    assert.deepEqual(p.owner.prepPhases, ['2', '4']);
+    const line = adoptReport(x.root, { plan: p, record: null, commit: null }).find((l) => l.startsWith('the first run makes '));
+    assert.match(line, new RegExp(`prepares ${n} ahead$`), line);
+  }
 });
 
 // the project's own test.full stays (lib/project-init.mjs fullBesideGsd): the change list names the command left out

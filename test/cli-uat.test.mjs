@@ -41,6 +41,38 @@ test('uat plan classifies pending items and checks the stand', async () => {
   assert.deepEqual(plan.items.map((i) => [i.test, i.class, i.split ?? '']), [[1, 'A', ''], [2, 'D', ''], [3, 'A', 'hermetic'], [3, 'C', 'live'], [4, 'A', '']]);
 });
 
+// v0.13.2: after a lane session's gap round the issue row stayed an issue, uat plan listed nothing, and GSD closed the row
+// on the gap plan's SUMMARY alone: nobody ran the failed check again.
+test('uat retest: an issue row whose gap plan ran after its check goes back to pending and is planned; one checked after it stays an issue (v0.13.2)', async () => {
+  const git = (root, ...a) => String(execFileSync('git', a, { cwd: root, encoding: 'utf8' })).trim();
+  const file = (rows) => ['---', 'status: testing', '---', '', '## Tests', '', ...rows.flatMap(([n, name, ...more]) => [`### ${n}. ${name}`, 'expected: the page shows it', ...more, '']), '## Summary', '', 'total: 2', 'issues: 2', 'pending: 0', ''].join('\n');
+  const p = project(file([[1, 'The page shows the total', 'result: pass'], [2, 'The page shows the tax', 'result: issue']]));
+  const commit = (m) => { git(p.root, 'add', '-A'); git(p.root, 'commit', '-qm', m); return git(p.root, 'rev-parse', 'HEAD'); };
+  const checked = commit('docs: uat');
+  const issue = (head) => fs.writeFileSync(path.join(p.dir, '03-UAT.md'), file([[1, 'The page shows the total', 'result: pass'], [2, 'The page shows the tax', 'result: issue', 'reported: "the tax is missing"', 'severity: major', 'source: turbo-uat', 'class: A', `head: ${head}`]]));
+  issue(checked);
+  const rows = () => parseUat(fs.readFileSync(path.join(p.dir, '03-UAT.md'), 'utf8')).tests;
+  // its gap plan has not run yet: nothing is due
+  fs.writeFileSync(path.join(p.dir, '03-04-PLAN.md'), '---\nphase: 03-demo\nplan: 04\ngap_closure: true\ngap_ids: [G-3-2]\n---\n');
+  commit('docs: gap plan');
+  assert.equal(await p.run('retest', '3'), 0);
+  assert.match(p.lines.at(-1), /^nothing to re-test/);
+  // it ran: the row is pending again and the next plan lists it
+  fs.writeFileSync(path.join(p.dir, '03-04-SUMMARY.md'), '---\nplan: 04\n---\n');
+  const fixed = commit('docs(03-04): complete');
+  assert.equal(await p.run('retest', '3'), 0);
+  assert.equal(p.lines.at(-1), 'back to pending for the re-test: 2 (.planning/phases/03-demo/03-UAT.md); commit it');
+  assert.deepEqual(rows().map((t) => t.result), ['pass', 'pending']);
+  assert.match(rows()[1].fields.retest, /gap plans executed since the check: was an issue: the tax is missing/);
+  assert.equal(await p.run('plan', '3'), 0);
+  assert.deepEqual(JSON.parse(p.lines.at(-1)).items.map((i) => i.test), [2]);
+  // found again by the re-test, on code that has the gap round: it stays an issue
+  issue(fixed);
+  assert.equal(await p.run('retest', '3'), 0);
+  assert.match(p.lines.at(-1), /^nothing to re-test/);
+  assert.deepEqual(rows().map((t) => t.result), ['pass', 'issue']);
+});
+
 test('uat stand prepare/cleanup never prints the credentials', async () => {
   const p = project();
   assert.equal(await p.run('stand', '3', 'prepare'), 0);

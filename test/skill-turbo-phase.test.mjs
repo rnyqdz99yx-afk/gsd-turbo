@@ -198,6 +198,17 @@ test('turbo-phase skill: a uat step that restarts with gap plans not run yet res
   for (const n of ['a plan without its SUMMARY', 'turbo-run phase-step N --attempt uat', 'go (round <n> resumed: …)', 'without counting it again']) assert.ok(uat.includes(n), n);
 });
 
+// v0.13.2: a gap round's fix was never checked again: the issue row stayed out of uat plan and GSD closed it on the SUMMARY
+test('turbo-phase skill: the issues of a UAT gap round are put back to pending before the points repeat, and at every start of the step (v0.13.2)', () => {
+  const uat = section(fs.readFileSync('skills/turbo-phase/SKILL.md', 'utf8'), 'uat');
+  const point = (n) => uat.slice(uat.indexOf(`\n${n}. `), uat.indexOf(`\n${n + 1}. `));
+  assert.ok(point(0).includes('turbo-run uat retest N'), 'a session that ended before the re-test');
+  assert.match(point(1), /`passed` → done, unless a row of the UAT file is `\[pending\]`/);
+  const six = point(6);
+  const at = six.indexOf('turbo-run uat retest N');
+  assert.ok(at > six.indexOf('args="N --gaps-only --no-transition"') && at < six.indexOf('repeat points 1–5'), 'between the gap plans and the points');
+});
+
 test('turbo-phase skill: owner-ruled UAT rows are deferred before owner-request; a stale report after UAT re-runs only the verifier when no code changed', () => {
   const s = fs.readFileSync('skills/turbo-phase/SKILL.md', 'utf8');
   const stale = s.slice(s.indexOf('\n### Stale report\n'), s.indexOf('\n## Steps\n'));

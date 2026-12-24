@@ -85,13 +85,14 @@ test('the owner\'s answers, what they agreed to and the main folder\'s settings 
   const turbo = `${WIN.control}\\.planning\\turbo`;
   for (const p of [
     `${turbo}\\answers\\p5.json`, `${turbo}\\Answers\\P5.json`, `${turbo}\\answers`, `${turbo}\\config.json`, `${turbo}\\CONFIG.JSON`, `${turbo}\\run\\lead.json`, `${turbo}\\run\\supervisor.json`,
+    `${turbo}\\adopt.json`, `${turbo}\\lanes.json`, `${turbo}\\gates\\p5.json`, `${turbo}\\.gitignore`,
     `${WIN.control.replace('C:', '/c').replaceAll('\\', '/')}/.planning/turbo/config.json`, `${turbo}\\run\\..\\config.json`, `${WIN.slot}\\.planning\\turbo\\answers\\p5.json`, '.planning/turbo/answers/p5.json',
   ]) {
     const d = win(p);
     assert.equal(d.allow, false, p);
     assert.match(d.reason, /is the owner's: .*turbo-run ask.*checkout's own \.planning\/turbo\/config\.json/, p);
   }
-  for (const p of [`${WIN.slot}\\.planning\\turbo\\config.json`, `${WIN.slot}\\src\\answers\\p5.json`, `${turbo}\\run\\p2-notes.md`, `${turbo}\\run\\answers\\x.json`, `${turbo}\\answers.md`, `${WIN.slot}\\config.json`]) assert.deepEqual(win(p), { allow: true }, p);
+  for (const p of [`${WIN.slot}\\.planning\\turbo\\config.json`, `${WIN.slot}\\src\\answers\\p5.json`, `${turbo}\\run\\p2-notes.md`, `${turbo}\\run\\answers\\x.json`, `${turbo}\\logs\\x.log`, `${WIN.slot}\\config.json`, `${WIN.slot}\\.planning\\turbo\\gates\\p2.json`]) assert.deepEqual(win(p), { allow: true }, p);
   // a lane in the main folder itself (lanes.mode checkout): its config is the code's as well, the answers are not
   const checkout = (p) => guardDecision({ tool: 'Edit', input: { file_path: p }, cwd: WIN.control, roots: [WIN.control, WIN.tmp], tmp: WIN.tmp, platform: 'win32', realpath: winFs }).allow;
   assert.deepEqual(['.planning/turbo/config.json', 'src/a.js', '.planning/turbo/answers/p5.json', '.planning/turbo/run/lead.json'].map(checkout), [true, true, false, false]);

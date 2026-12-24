@@ -217,6 +217,28 @@ test('the short name of Windows for a folder or a file of them is the same folde
   }
 });
 
+test('turbo\'s other records are the main folder\'s too: another phase\'s gates, the set-up\'s answers, the lane markup, lean mode\'s old values, the ignore rules and the journal; the phase\'s own gates file, and one left over that it took away, come along', async () => {
+  const T = '.planning/turbo';
+  const mine = { [`${T}/adopt.json`]: '{"state":"applied"}\n', [`${T}/lanes.json`]: '{"v":1}\n', [`${T}/lean-prev.json`]: '{"a":true}\n', [`${T}/DECISIONS.md`]: '# Decisions\n', [`${T}/.gitignore`]: 'run/\nlogs/\nlocks/\n', '.planning/CONTROLLER-JOURNAL.md': '- [ ] never touch prod\n' };
+  const p = project({ ...mine, [`${T}/gates/p4.json`]: '{"active":[]}\n' });
+  finishPhase(p);
+  reportReady(p);
+  for (const f of Object.keys(mine)) p.writeSlot(f, 'changed\n');
+  p.writeSlot(`${T}/gates/p5.json`, '{"active":[]}\n');
+  p.writeSlot(`${T}/gates/p3.json`, '{"active":["security"]}\n');
+  p.writeSlot(`${T}/something-new.json`, '{}\n');
+  fs.rmSync(path.join(p.slot, ...`${T}/gates/p4.json`.split('/')));
+  reportReadyAsOlder(p, p.commitSlot('chore: more'));
+  const { r, notes, logs } = await mergeNow(p);
+  assert.equal(r.outcome, 'merged', r.reason);
+  for (const [f, text] of Object.entries(mine)) assert.equal(read(p.root, f), text, f);
+  assert.deepEqual(p.inMain('ls-files', '--', `${T}/gates`, `${T}/something-new.json`).split('\n'), [`${T}/gates/p3.json`]);
+  assert.deepEqual(notes.map(([k]) => k), ['mainsKept']);
+  const said = logs.find((l) => /copy stands/.test(l));
+  for (const f of [...Object.keys(mine), `${T}/gates/p5.json`, `${T}/something-new.json`]) assert.ok(said.includes(f), f);
+  assert.doesNotMatch(said, /gates\/p[34]\.json/);
+});
+
 test('a config that is no config on the branch, or is gone there, is the main branch\'s again', async () => {
   for (const text of ['[]\n', '{ "autonomy": "max"', null]) {
     const p = project();

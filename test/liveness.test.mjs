@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { DEFAULT_META, SESSION, entry, jsonl, projectDirFor, setMtime, writeAgent, writeJob, writeSession } from './helpers/transcripts.mjs';
-import { COMMAND_TIMEOUT_MS, LONG_CALL_MS, OVERRUN_MS, callsInFlight, liveness, longCall, modelAskedMs } from '../lib/liveness.mjs';
+import { COMMAND_TIMEOUT_MS, LONG_CALL_MS, OVERRUN_MS, beatLate, callsInFlight, liveness, longCall, modelAskedMs, sleptMs } from '../lib/liveness.mjs';
 import { laneAgents, sessionTree } from '../lib/transcripts.mjs';
 import { createLaneProbe } from '../lib/wake.mjs';
 import { buildView, formatView } from '../lib/view.mjs';
@@ -303,4 +303,16 @@ test('a lane that waits while its gap planner writes: the band neither calls it 
   // the same agreement for a lane between the two: the planner silent, the lane itself not yet
   setMtime(path.join(dir, `${SESSION}.jsonl`), new Date(at('10:45')));
   assert.deepEqual([view('10:50').lanes[0].quiet, supervisorSilent(root, env, sup, new Date(at('10:50')))], [false, false]);
+});
+
+test('beatLate: a beat and a half awake, counted from look to look; a sleep in between starts it anew, a bounded number of times', () => {
+  const look = (key, times) => times.map((now) => beatLate(key, { now, lateMs: 90 }));
+  assert.deepEqual(look('a', [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 89, 91]), [...Array(14).fill(true), false], 'however often it is asked');
+  assert.deepEqual(look('b', [0, 60, 5000, 5080, 5095]), [true, true, true, true, false]);
+  const seldom = look('c', Array.from({ length: 14 }, (_, i) => i * 1000));
+  assert.deepEqual([seldom[5], seldom.at(-1)], [true, false]);
+});
+
+test('sleptMs: a look more than a minute late and later than three periods', () => {
+  assert.deepEqual([sleptMs(20000, 5000), sleptMs(59000, 100), sleptMs(61000, 100), sleptMs(100000, 60000), sleptMs(200000, 60000)], [0, 0, 61000, 0, 200000]);
 });

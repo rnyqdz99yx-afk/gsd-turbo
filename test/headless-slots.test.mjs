@@ -74,11 +74,13 @@ test('an unreadable slot file is free', async () => {
   r();
 });
 
-test('a slot not refreshed for staleMs is taken even when its pid seems alive; the old holder\'s release leaves it', async () => {
+test('a slot not refreshed for staleMs is taken even when its pid seems alive, once it had the time for a late refresh (v0.13.2: the machine slept); the old holder\'s release leaves it', async () => {
   const dir = tmpDir('slots');
   const old = await acquireSessionSlot({ max: 1, dir, heartbeatMs: 3600000 });
   setMtime(path.join(dir, 'slot-1.json'), new Date(Date.now() - 2 * 3600000));
-  const fresh = await acquireSessionSlot({ max: 1, dir, pollMs: 20, alive: () => true, staleMs: 60000 });
+  const t0 = Date.now();
+  const fresh = await acquireSessionSlot({ max: 1, dir, pollMs: 20, alive: () => true, staleMs: 60000, heartbeatMs: 400 });
+  assert.ok(Date.now() - t0 >= 550, 'one and a half refreshes');
   old();
   assert.ok(fs.existsSync(path.join(dir, 'slot-1.json')));
   fresh();

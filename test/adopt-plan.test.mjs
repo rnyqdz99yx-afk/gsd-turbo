@@ -8,7 +8,8 @@ import { LEAN_KEYS, leanApply, leanChanges } from '../lib/lean.mjs';
 import { setManager } from './helpers/fake-gsd.mjs';
 import { jargonIn, plainWords } from '../lib/questions.mjs';
 import { analysisFile } from '../lib/annotate.mjs';
-import { ADOPT_REL, AdoptRefused, AdoptUsage, adoptPlan, adoptQuestions, applyAdopt, formatOverview, formatPlan, parseAnswers, readReverified, reverifyResult } from '../lib/adopt.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
+import { ADOPT_REL, AdoptRefused, AdoptUsage, adoptPlan, adoptQuestions, adoptReport, applyAdopt, formatOverview, formatPlan, parseAnswers, readReverified, reverifyResult } from '../lib/adopt.mjs';
 
 const GOOD = {
   phases: { 2: { areas: ['src/api/**'], gates: [], confidence: 'high' }, 3: { areas: ['web/**'], gates: ['owner-live'], confidence: 'high' }, 4: { areas: ['docs/**'], gates: [], confidence: 'high' } },
@@ -125,6 +126,48 @@ test('the change list in its fixed order, and the plan digest: stable, and chang
   assert.deepEqual(c.changes.find((x) => x.kind === 'branching').value, { from: 'phase', to: 'none' });
 });
 
+// a live run: the list of changes began with the question that --answers had just answered, and it was asked again
+test('formatPlan prints an answered question as its answer, never as an open question', () => {
+  const p = adoptProject();
+  const open = formatPlan(adoptPlan(p.root, { deps: p.deps }));
+  assert.ok(open.some((l) => l.startsWith('question stale-closed: ')));
+  const answered = formatPlan(adoptPlan(p.root, { answers: { 'stale-closed': 'keep' }, deps: p.deps }));
+  assert.equal(answered[0], 'answered: stale-closed=keep');
+  assert.ok(!answered.some((l) => l.startsWith('question ')), answered.join('\n'));
+});
+
+// Hunt of 2026-12-24: a pytest project moved over by /turbo-adopt heard nothing of the missing test command: its phases
+// were merged without a test, and the full run at the end was `npm test` in a project without package.json
+test('a project without a known test command: the plan and the report say so; one whose GSD names a command is silent', () => {
+  const none = adoptProject({ files: { 'package.json': 'no json' } });
+  const p = adoptPlan(none.root, { answers: { 'stale-closed': 'keep' }, deps: none.deps });
+  assert.equal(p.noTests, 'package.json cannot be parsed');
+  const line = 'no full test command is known (package.json cannot be parsed): set `test.full` in `.planning/turbo/config.json` (for example `pytest -q`), then run `turbo-run init` once more; until then turbo cannot test what it merges';
+  assert.ok(formatPlan(p).includes(line), formatPlan(p).join('\n'));
+  const report = adoptReport(none.root, { plan: p, record: null, commit: null });
+  assert.ok(report.indexOf(line) > report.indexOf('## What is left for you'), report.join('\n'));
+  const known = adoptProject();
+  assert.equal(adoptPlan(known.root, { answers: { 'stale-closed': 'keep' }, deps: known.deps }).noTests, null);
+});
+
+// Hunt of 2026-12-24: ten phases not started read as «prepares 10 phases ahead»; the window is prep.lookahead
+test('the report promises as many prepared phases as the first run prepares: the window of the config, not every phase', () => {
+  for (const [prep, n] of [[undefined, '1 phase'], [{ lookahead: 3 }, '2 phases']]) {
+    const x = adoptProject({ config: { lanes: { mode: 'slots', dir: path.join(tmpDir('slots'), 's') }, ...(prep ? { prep } : {}) } });
+    const p = adoptPlan(x.root, { answers: { 'stale-closed': 'keep' }, deps: x.deps });
+    assert.deepEqual(p.owner.prepPhases, ['2', '4']);
+    const line = adoptReport(x.root, { plan: p, record: null, commit: null }).find((l) => l.startsWith('the first run makes '));
+    assert.match(line, new RegExp(`prepares ${n} ahead$`), line);
+  }
+});
+
+// the project's own test.full stays (lib/project-init.mjs fullBesideGsd): the change list names the command left out
+test('the change list names GSD\'s test command that a test.full of the project\'s own keeps out', () => {
+  const x = adoptProject({ config: { test: { full: 'make check' } }, files: { '.planning/config.json': JSON.stringify({ workflow: { test_command: 'npm run old' } }) } });
+  const text = adoptPlan(x.root, { answers: { 'stale-closed': 'keep' }, deps: x.deps }).changes.find((c) => c.kind === 'test-command').text;
+  assert.match(text, /the full run stays: `make check` \(GSD's own `npm run old` is not taken over: `test\.full` is set already\)$/);
+});
+
 test('adoptQuestions: no closed-stale phase, no question', () => {
   assert.deepEqual(adoptQuestions({ staleClosed: [] }, {}), []);
 });
@@ -188,7 +231,7 @@ test('a lean change is listed when lean is on and GSD\'s keys differ; none when 
   assert.deepEqual(c.paths, ['.planning/config.json', '.planning/turbo/lean-prev.json']);
   assert.deepEqual(c.value, LEAN_KEYS.map(([k]) => k));
   assert.match(c.text, /^lean mode: 10 GSD settings for a faster phase \(`workflow\.nyquist_validation`, /);
-  assert.match(c.text, /GSD's planner and assumptions analyzer think at effort high, its researcher at medium \(on this machine, for every project\)$/);
+  assert.match(c.text, /GSD's planner and assumptions analyzer think at effort high, its researcher at medium \(on this machine, for every project; a level you set yourself stays\)$/);
   // deps without lean (every caller before Stage 6): no change
   assert.ok(!kinds(adoptPlan(root, { deps: adoptDeps(root, core), answers: { 'stale-closed': 'keep' } })).includes('lean'));
   // lean off in the turbo config

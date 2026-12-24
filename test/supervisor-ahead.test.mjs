@@ -95,7 +95,7 @@ test('never begun: each case that would make the plans useless or cost the runni
     'the build paused': { o: { state: { ...CHECKED, hold: { reason: 'attend' } } } },
     'the usage limit': { o: { state: { ...CHECKED, limitWaits: { 'step review': soon } } } },
     'the lane halted': { do: (h) => { h.s.lanes['4'].halted = { why: 'failed' }; } },
-    'a merge hold': { do: (h) => { h.ctx.deps.mergeHolds = () => ['3']; } },
+    'a merge hold': { do: (h) => { h.ctx.deps.mergeHolds = () => ['4']; } },
     'no CONTEXT.md': { do: (h) => fs.rmSync(path.join(h.root, ...context.split('/'))) },
     'its prep stopped for the owner': { do: (h) => writeJobStatus(h.root, { kind: 'prep', phase: '5' }, 'owner-needed') },
     'its prep failed': { do: (h) => writeJobStatus(h.root, { kind: 'prep', phase: '5' }, 'failed') },

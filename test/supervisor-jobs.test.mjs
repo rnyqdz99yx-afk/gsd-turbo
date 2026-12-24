@@ -8,9 +8,10 @@ import { ownerAnswersFile, ownerQuestionsFile, readJobStatus, readLaneStatus, ta
 import { jobPrompts, pendingJobs } from '../lib/prep.mjs';
 import { ownerAnswersRule } from '../lib/lane-prompt.mjs';
 import { acquireGate, heldGates } from '../lib/gate-locks.mjs';
-import { inboxWakePrompt, stallWakePrompt } from '../lib/wake.mjs';
+import { COMMANDS_ENDED, inboxWakePrompt, stallWakePrompt } from '../lib/wake.mjs';
 import { msg } from '../lib/messages.mjs';
 import { requestResume } from '../lib/attend.mjs';
+import { parkPhase } from '../lib/park.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
 import { LIMIT_NOTE_RESUME_TEXT, LIMIT_RESUME_TEXT } from '../lib/headless.mjs';
 
@@ -310,7 +311,7 @@ test('#8: a prep lane the account\'s usage limit stopped waits for the reset: no
   // the reset (09:01): the same session goes on with the limit's resume text
   h.advance(60);
   s = await tick(s, h.ctx);
-  assert.deepEqual(h.resumed.map((r) => [r.id, r.prompt, r.cwd]), [[prep, 'The account usage limit that stopped you has reset. Go on exactly where you stopped.', h.slots[1].path]]);
+  assert.deepEqual(h.resumed.map((r) => [r.id, r.prompt, r.cwd]), [[prep, `The account usage limit that stopped you has reset. Go on exactly where you stopped. ${COMMANDS_ENDED}`, h.slots[1].path]]);
   assert.equal(s.lanes['prep-2'].limit.until, null);
   assert.ok(h.logs.includes(`lane prep-2: the account's usage limit has reset; session ${prep} goes on`), h.logs.join('\n'));
   // the limit is still on: the resumed session (its prompt written) stops at once again; one more wait, no new session
@@ -671,7 +672,7 @@ test('#40: a note long before Claude Code\'s stop in the same turn does not go w
   // the wait is over: the plain resume, and what the session recorded before it still counts
   h.advance(16);
   s = await tick(s, h.ctx);
-  assert.deepEqual([h.resumed.at(-1).prompt, s.lanes['prep-2'].launchedAt], [LIMIT_RESUME_TEXT, launched]);
+  assert.deepEqual([h.resumed.at(-1).prompt, s.lanes['prep-2'].launchedAt], [`${LIMIT_RESUME_TEXT} ${COMMANDS_ENDED}`, launched]);
   // it answers in its own words and ends its turn: the old note begins no wait
   h.advance(1);
   t.answered = Date.parse(h.at());
@@ -720,7 +721,7 @@ test('#40: a note the session worked past does not go with a later stop: an hour
   // the reset: the plain resume, launchedAt stays
   h.advance(480);
   s = await tick(s, h.ctx);
-  assert.deepEqual([h.resumed.at(-1).prompt, s.lanes['prep-2'].launchedAt], [LIMIT_RESUME_TEXT, launched]);
+  assert.deepEqual([h.resumed.at(-1).prompt, s.lanes['prep-2'].launchedAt], [`${LIMIT_RESUME_TEXT} ${COMMANDS_ENDED}`, launched]);
   // it answers and ends its turn: its real failed ends the job, as on main
   quiet = null;
   h.agentOf('prep-2').state = 'working';
@@ -759,7 +760,7 @@ test('#40: a note whose read failed is spent at the stop it came before: after t
   // the reset, the plain resume; the woken session works, answers and ends its turn, with no failed record
   h.advance(540);
   s = await tick(s, h.ctx);
-  assert.equal(h.resumed.at(-1).prompt, LIMIT_RESUME_TEXT);
+  assert.equal(h.resumed.at(-1).prompt, `${LIMIT_RESUME_TEXT} ${COMMANDS_ENDED}`);
   h.agentOf('prep-2').state = 'working';
   h.advance(1);
   s = await tick(s, h.ctx);
@@ -873,7 +874,7 @@ test('a lane\'s gate locks are released when it ends; the phase that waited for 
 });
 
 test('while a merge hold exists no new phase lane starts; jobs may (reconcile R5)', async () => {
-  const h = lanesHarness({ phases: [P('1'), P('2')], lanes: annotated({ 1: A('a/**'), 2: A('b/**') }), merge: mergeFrom([]), jobs: () => [{ kind: 'prep', phase: '3' }] });
+  const h = lanesHarness({ phases: [P('1'), P('2'), P('7', ['1'])], lanes: annotated({ 1: A('a/**'), 2: A('b/**') }), merge: mergeFrom([]), jobs: () => [{ kind: 'prep', phase: '3' }] });
   h.holds = ['7'];
   let s = await tick(freshLanes(), h.ctx);
   assert.deepEqual(Object.keys(s.lanes), ['prep-3']);
@@ -884,6 +885,30 @@ test('while a merge hold exists no new phase lane starts; jobs may (reconcile R5
   h.advance(1);
   s = await tick(s, h.ctx);
   assert.deepEqual(Object.keys(s.lanes), ['1', '2', 'prep-3']);
+});
+
+// A reader of the live runs, 2026-12-24: the owner answered Wait on the merge card, then the phase ended another way, or they
+// parked it to let the others go on. Only a release after turbo's own merge takes the hold away, so no phase started again.
+test('a merge hold ends with its phase: closed by hand, gone from the roadmap or parked, it holds nobody back', async () => {
+  const LANES = annotated({ 1: A('a/**'), 2: A('b/**') });
+  for (const how of ['complete', 'gone', 'parked']) {
+    const h = lanesHarness({ phases: [...(how === 'gone' ? [] : [P('1', [], how === 'complete')]), P('2')], lanes: LANES, merge: mergeFrom([]) });
+    h.holds = ['1'];
+    if (how === 'parked') parkPhase(h.root, '1');
+    const s = await tick(freshLanes(), h.ctx);
+    assert.deepEqual(Object.keys(s.lanes), ['2'], `${how}: ${h.logs.join('\n')}`);
+  }
+  // its lane closed by hand: the hold's file goes with it
+  const c = lanesHarness({ phases: [P('1')], merge: mergeFrom([]) });
+  let s = await tick(freshLanes(), c.ctx);
+  const file = path.join(c.root, '.planning', 'turbo', 'run', 'p1-merge-hold.json');
+  fs.writeFileSync(file, '{"at":"2026-01-01T00:00:00.000Z"}');
+  c.phases[0].complete = true;
+  c.agentOf('1').state = 'done';
+  c.advance(1);
+  writeLaneStatus(c.root, '1', 'done', { at: c.at() });
+  s = await tick(s, c.ctx);
+  assert.deepEqual([s.lanes, fs.existsSync(file)], [{}, false]);
 });
 
 test('start --plan-only: no phase lane, only prep and annotate jobs; the run ends with milestonePrepared once nothing is due and no job runs (reconcile R10)', async () => {
@@ -1180,3 +1205,176 @@ test('v0.11.5: the daemon start sweeps the lane temp directories no lane uses: k
   sweepLeftoverTmp(h.ctx, {});
   assert.equal(h.logs.at(-1), 'lane temp directories not swept: boom');
 });
+
+// A live run's reader, 2026-12-24: CI went red after the merge, the lane's session was woken to fix it, and its record
+// stays the merged ready one for the whole fix (turbo-phase writes none before its next ready). Read as a lane that waits
+// for CI, its session was never looked at again: no wait for the usage limit, no wake, no relaunch, no word.
+function mergedRed() {
+  const h = lanesHarness({
+    phases: [P('1')],
+    merge: (lane, hh) => {
+      const rec = readLaneStatus(hh.root, '1');
+      if (hh.mergeStates['1']?.readyAt === rec.at) return { outcome: 'wait', reason: 'handled already' };
+      hh.phases[0].complete = true;
+      hh.mergeStates['1'] = { state: 'merged', readyAt: rec.at, ciRed: null };
+      return { outcome: 'merged' };
+    },
+    // as lib/merge.mjs: red is said once per commit, then the phase is waited for
+    followUp: (lane, hh) => {
+      const mr = hh.mergeStates['1'];
+      if (!hh.red) return { outcome: 'wait', reason: 'CI is still running' };
+      if (mr.ciRed === hh.red) return { outcome: 'wait', reason: 'phase 1 fixes it' };
+      mr.ciRed = hh.red;
+      return { outcome: 'ci-red', sha: hh.red };
+    },
+  });
+  h.toMerged = async () => {
+    let s = await tick(freshLanes(), h.ctx);
+    h.advance(1);
+    writeLaneStatus(h.root, '1', 'ready', { at: h.at() });
+    h.agentOf('1').state = 'blocked';
+    h.advance(1);
+    s = await tick(s, h.ctx);
+    assert.equal(h.mergeStates['1'].state, 'merged');
+    h.advance(1);
+    return s;
+  };
+  return h;
+}
+
+test('a lane woken for red CI is looked after like any lane: its usage limit is waited out, and a session that is gone is replaced; one that waits for CI is left alone', async () => {
+  const h = mergedRed();
+  let s = await h.toMerged();
+  for (let i = 0; i < 5; i++) {
+    h.advance(20);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([h.resumed.length, h.launched.length, h.notes], [0, 1, []], 'nothing is owed while CI runs');
+  h.red = 'b'.repeat(40);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.resumed.map((r) => r.prompt), [inboxWakePrompt({ phase: '1', turboRun: 'node x', kind: 'ci-red' })]);
+  h.agentOf('1').state = 'working';
+  h.advance(5);
+  s = await tick(s, h.ctx);
+  // the usage limit ends its turn in the middle of the fix
+  const stop = { resets: '9am (UTC)', atMs: Date.parse(h.at()) };
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop.atMs > sinceMs ? { limit: 'weekly', ...stop } : null);
+  h.agentOf('1').state = 'blocked';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.equal(s.lanes['1'].limit?.until, '2026-01-01T09:01:00.000Z', h.logs.join('\n'));
+  // after the reset its session is gone (a crash): a new one goes on, and no merge of the old ready record is asked for
+  h.ctx.deps.lanes.limit = () => null;
+  h.agents = [];
+  delete s.lanes['1'].limit;
+  h.advance(600);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([h.launched.length, h.launched.at(-1).prompt.startsWith('Resume phase 1.')], [2, true]);
+  assert.deepEqual(h.merges, ['1']);
+});
+
+test('a supervisor that starts while a lane fixes red CI relaunches its lost session; the owner\'s resume does too', async () => {
+  const h = mergedRed();
+  let s = await h.toMerged();
+  h.red = 'b'.repeat(40);
+  s = await tick(s, h.ctx);
+  h.agents = []; // a reboot
+  h.advance(30);
+  s = await tick({ ...s, takeover: true }, h.ctx);
+  assert.equal(h.launched.length, 2, h.logs.join('\n'));
+  s.lanes['1'].forceRelaunch = true;
+  h.advance(1);
+  const again = [];
+  const follow = h.ctx.deps.mergeFollowUp;
+  h.ctx.deps.mergeFollowUp = (ctx, lane, opts) => {
+    again.push(opts?.again === true);
+    return follow(ctx, lane, opts);
+  };
+  s = await tick(s, h.ctx);
+  assert.equal(h.launched.length, 3, h.logs.join('\n'));
+  assert.equal(s.lanes['1'].forceRelaunch, false);
+  assert.deepEqual(again, [true], 'the follow-up hears of the resume too: a push that stopped meanwhile is asked for again');
+});
+
+// The same reader: the merge says «integrate again» or «CI is red» once per ready record, and the wake it asks for lived
+// only in the tick's copy of the state. A stop of the supervisor in that tick (a reboot, turbo-run stop) lost the wake,
+// and the lane waited on a decision already taken for good.
+test('a wake the merge asked for survives a supervisor that stopped before its state was written: reintegrate and ci-red', async () => {
+  let handled = null;
+  const h = lanesHarness({
+    phases: [P('1')],
+    merge: (lane, hh) => {
+      const rec = readLaneStatus(hh.root, '1');
+      if (handled === rec.at) return { outcome: 'wait', reason: "phase 1's ready record was handled already (reintegrate)" };
+      handled = rec.at;
+      hh.mergeStates['1'] = { state: 'reintegrate', readyAt: rec.at };
+      return { outcome: 'reintegrate', reason: 'main moved' };
+    },
+  });
+  let s = await tick(freshLanes(), h.ctx);
+  h.advance(1);
+  writeLaneStatus(h.root, '1', 'ready', { at: h.at() });
+  h.agentOf('1').state = 'blocked';
+  h.advance(1);
+  await tick(s, h.ctx); // its state never reached the disk, nor did its wake reach the session
+  h.resumed.length = 0;
+  h.advance(1);
+  s = await tick({ ...s, takeover: true }, h.ctx);
+  assert.deepEqual(h.resumed.map((r) => r.prompt), [inboxWakePrompt({ phase: '1', turboRun: 'node x', kind: 'reintegrate' })]);
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.equal(h.resumed.length, 1, 'once it was woken nothing is owed');
+
+  const r = mergedRed();
+  s = await r.toMerged();
+  r.red = 'b'.repeat(40);
+  await tick(s, r.ctx);
+  r.resumed.length = 0;
+  r.advance(1);
+  s = await tick({ ...s, takeover: true }, r.ctx);
+  assert.deepEqual(r.resumed.map((x) => x.prompt), [inboxWakePrompt({ phase: '1', turboRun: 'node x', kind: 'ci-red' })]);
+  r.advance(1);
+  s = await tick(s, r.ctx);
+  assert.equal(r.resumed.length, 1);
+});
+
+// The same reader (claude rm of a live session failed six times in one morning, 2026-10-14): a job that ended released its
+// slot, its session could not be removed, and the lane went back into the state. The scheduler gave the free slot to a
+// phase, and the next step of the old job released that slot once more, with the phase at work in it.
+for (const how of ['its record says failed', 'the job module says merged']) {
+  test(`a job whose session cannot be removed at once releases its slot once (${how}): the phase that got the slot meanwhile keeps it`, async () => {
+    const h = lanesHarness({
+      phases: [P('1'), P('2'), P('3', ['1'])], slots: 2, lanes: annotated({ 1: A('a/**'), 2: A('b/**'), 3: A('c/**') }),
+      jobs: (options, hh) => hh.jobList,
+      finish: (lane, hh) => { hh.release(lane.slot, 'merged'); return { outcome: 'merged' }; },
+    });
+    h.jobList = [{ kind: 'prep', phase: '3' }];
+    h.holds = [];
+    const all = h.phases;
+    h.phases = [all[0], all[2]];
+    let s = await tick(freshLanes(), h.ctx);
+    assert.deepEqual(Object.keys(s.lanes), ['1', 'prep-3']);
+    h.jobList = [];
+    h.phases = all; // phase 2 waits for a slot now
+    writeLaneStatus(h.root, '3', how === 'its record says failed' ? 'failed' : 'prepped', { at: h.at() });
+    const job = h.agentOf('prep-3');
+    job.state = 'blocked';
+    const rm = h.ctx.deps.claude.rm;
+    let refused = 0;
+    h.ctx.deps.claude.rm = (id) => {
+      if (id === job.id && refused++ < 2) throw new Error('claude rm failed: timed out after 30 s');
+      return rm(id);
+    };
+    for (let i = 0; i < 4; i++) {
+      h.advance(1);
+      s = await tick(s, h.ctx);
+    }
+    assert.equal(refused > 2, true, 'the removal is tried until it goes through');
+    assert.deepEqual(Object.keys(s.lanes), ['1', '2']);
+    assert.deepEqual([h.slots[1].job.phase, h.slots[1].job.kind, h.slots[1].job.state], ['2', 'phase', 'active'], JSON.stringify(h.released));
+    assert.equal(h.released.length, 1);
+    assert.ok(resumableLanes(s, null, h.ctx)['2'], 'a restart takes phase 2 up in its slot');
+  });
+}

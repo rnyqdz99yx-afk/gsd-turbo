@@ -180,6 +180,10 @@ test('checkout mode: without a live session the newest lane record of an unfinis
   const r = recoverSupervisor(root, { agents: () => agents, phases: () => PHASES, mode: 'full', now: NOW });
   assert.deepEqual([r.sup.lane.phase, r.sup.lane.sessionId, r.sup.lane.launchedAt, r.sup.lane.mode], ['34', 'rec34000', STARTED, 'full']);
   assert.equal(r.lines[1], 'recovered phase 34 in this checkout; session rec34000 is failed: the supervisor resumes the lane in a new session');
+  // GSD cannot list the phases: the records name them, a number with a letter too (hunt of 2026-12-24)
+  const lettered = project();
+  writeLaneStatus(lettered, '10A', 'running', { sessionId: 'rec10a00', at: '2026-10-14T11:30:00.000Z' });
+  assert.equal(recoverSupervisor(lettered, { agents: () => [], phases: () => null, mode: 'full', now: NOW }).sup.lane?.phase, '10A');
   // the record's session, not listed any more (gone with the reboot)
   const gone = project();
   writeLaneStatus(gone, '33', 'running', { sessionId: 'gone3300', at: '2026-10-14T11:30:00.000Z' });

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
-import { DEFAULTS, GATE_NAMES, LANE_MODES, loadConfig, initConfig, deepMerge, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, planDraftsSettings, pushSettings, allowNames, EFFORTS, BUILD_ROLES, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight, testLists } from '../lib/config.mjs';
+import { DEFAULTS, GATE_NAMES, LANE_MODES, loadConfig, initConfig, deepMerge, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, planDraftsSettings, pushSettings, allowNames, EFFORTS, BUILD_ROLES, EFFORT_BEFORE, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight, testLists } from '../lib/config.mjs';
 import { findProjectRoot, turboDir, claudeHome } from '../lib/paths.mjs';
 import { writeJsonAtomic, readJson } from '../lib/fsx.mjs';
 
@@ -152,6 +152,14 @@ test('fullEntries: a string is the root command; a list holds root strings and {
   ]);
   assert.deepEqual(fullEntries([{ dir: '.', command: 'npm test' }, { dir: 'server', command: 'npm test' }], root).map((e) => e.dir), ['', 'server']);
   assert.deepEqual(fullEntries([{ dir: 'server', command: 'npm test' }], root), [{ dir: 'server', command: 'npm test' }], 'no root entry is allowed');
+});
+
+// H6-13: { "dir": "Server" } for the folder server: accepted, and no changed file ever belonged to it
+test('fullEntries: a directory in another letter case is the one on the disk', (t) => {
+  const root = tmpDir('case');
+  fs.mkdirSync(path.join(root, 'server', 'Api'), { recursive: true });
+  if (!fs.existsSync(path.join(root, 'SERVER'))) { t.skip('a case-sensitive file system'); return; }
+  assert.deepEqual(fullEntries([{ dir: 'Server/api', command: 'npm test' }], root), [{ dir: 'server/Api', command: 'npm test' }]);
 });
 
 test('fullEntries: an invalid list is a config error naming the file and the entry, never a fallback', () => {
@@ -332,7 +340,7 @@ test('Stage 5 B13: plan_drafts defaults, digit strings accepted, every invalid v
 test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strings, partial objects, every invalid value names its key', () => {
   assert.deepEqual(EFFORTS, ['low', 'medium', 'high', 'xhigh', 'max']);
   assert.deepEqual(BUILD_ROLES, ['slicer', 'builder', 'fixer', 'researcher', 'reviewer', 'verifier']);
-  const build = { enabled: true, maxBuilders: 4, maxSessions: 6, effort: { slicer: 'high', builder: 'high', fixer: 'high', researcher: 'medium', reviewer: 'high', verifier: 'medium' }, stallMin: 15, timeoutMin: 120, adoptPlans: false, flakeRerun: true, testSilenceMin: 0, testMemoryPct: 100 };
+  const build = { enabled: true, maxBuilders: 4, maxSessions: 6, effort: { slicer: 'xhigh', builder: 'high', fixer: 'xhigh', researcher: 'high', reviewer: 'xhigh', verifier: 'xhigh' }, stallMin: 15, timeoutMin: 120, adoptPlans: false, flakeRerun: true, testSilenceMin: 0, testMemoryPct: 100 };
   assert.deepEqual(leanSettings(DEFAULTS), { enabled: true, stateBudgetKb: 16, keep: [] });
   assert.deepEqual(prepSettings(DEFAULTS), { lookahead: 1, sliceAhead: false });
   assert.equal(laneEffort(DEFAULTS), 'high');
@@ -354,6 +362,8 @@ test('Stage 6 L1 keys: lean, prep, lanes.effort and build: defaults, digit strin
   assert.equal(prepSettings({ prep: { lookahead: 2 } }).sliceAhead, false);
   assert.equal(laneEffort(c), 'medium');
   assert.deepEqual(buildSettings(c).effort, { ...build.effort, builder: 'xhigh' });
+  // #56: a level the project names stays, whatever turbo's own is
+  assert.deepEqual(buildSettings({ build: { effort: { ...EFFORT_BEFORE } } }).effort, EFFORT_BEFORE);
   // direct partial objects too
   assert.deepEqual(buildSettings({ build: { effort: { builder: 'low' }, max_builders: ' 2 ' } }), { ...build, maxBuilders: 2, effort: { ...build.effort, builder: 'low' } });
   // #39: the guards of a test run; 0 is off

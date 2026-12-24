@@ -17,7 +17,10 @@ import { SESSION, usage } from './transcripts.mjs';
 //   called with { argv, stdin, cwd, env, resume }: its begin() before any output names the session, the module itself
 //   after init does the work; its { result, isError, exitCode } win), background ({ command, taskId, notifyMs }, #47:
 //   after init a Bash call run in the background in the transcript, silence, its completion notification after
-//   notifyMs and then the result; no notifyMs: silent and alive).
+//   notifyMs and then the result; no notifyMs: silent and alive), own (Claude Code's own entry of a stop, the transcript's
+//   last line before the result: its fields beside the text of result), turns ([{ result, usage, tool }]: turns that ended
+//   before the last one, each with a result event of its own, as when a background command ends after the answer; tool:
+//   the turn begins with a tool call), helper ([[id, usage], …]: the calls of a subagent, in its own transcript).
 export const FAKE_MESSAGES = [
   ['msg_1', { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 1 }],
   ['msg_1', { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 5 }],
@@ -84,6 +87,16 @@ process.stdin.on('end', () => {
     for (const k of ['result', 'isError', 'exitCode', 'texts']) if (o[k] !== undefined) B[k] = o[k];
   }
   const finish = () => {
+    if (B.own) fs.appendFileSync(tfile, JSON.stringify({ type: 'assistant', isSidechain: false, sessionId: id, timestamp: new Date().toISOString(), message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: B.result }] }, isApiErrorMessage: true, ...B.own }) + '\\n');
+    if (B.helper) {
+      fs.mkdirSync(path.join(tdir, id, 'subagents'), { recursive: true });
+      for (const [mid, u] of B.helper) fs.appendFileSync(path.join(tdir, id, 'subagents', 'agent-a1.jsonl'), JSON.stringify({ type: 'assistant', isSidechain: true, sessionId: id, timestamp: new Date().toISOString(), message: { id: mid, role: 'assistant', usage: u } }) + '\\n');
+    }
+    (B.turns || []).forEach((turn, i) => {
+      if (turn.tool) out({ type: 'assistant', session_id: id, parent_tool_use_id: null, message: { id: 'msg_tool_' + i, content: [{ type: 'tool_use', id: 'toolu_t' + i, name: 'Bash', input: {} }] } });
+      out({ type: 'assistant', session_id: id, parent_tool_use_id: null, message: { id: 'msg_turn_' + i, content: [{ type: 'text', text: turn.result }] } });
+      out({ type: 'result', subtype: 'success', is_error: false, result: turn.result, session_id: id, usage: turn.usage });
+    });
     for (const [mid, u] of B.messages) out({ type: 'assistant', session_id: id, parent_tool_use_id: null, message: { id: mid, usage: u } });
     // texts: the assistant messages of the session before its last one (the result), oldest first
     (B.texts || []).forEach((text, i) => out({ type: 'assistant', session_id: id, parent_tool_use_id: null, message: { id: 'msg_text_' + i, content: [{ type: 'text', text }] } }));

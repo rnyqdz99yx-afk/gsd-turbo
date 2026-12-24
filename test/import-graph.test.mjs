@@ -85,10 +85,12 @@ test('a full run records the graph; targeted runs add its tests only for the mar
     return logs;
   };
   // plain `node --test` (default patterns): Node 24 imports a directory argument like `test/` as a module and fails.
-  // src/b.mjs reaches src/a.mjs through a package.json "imports" alias, an edge only the recorded graph sees.
-  write('package.json', JSON.stringify({ scripts: { test: 'node --test' }, imports: { '#core': './src/a.mjs' } }));
+  // src/b.mjs reaches src/a.mjs by a name that stands in a data file, an edge only the recorded graph sees (until #61 a
+  // package.json "imports" alias was one too).
+  write('package.json', JSON.stringify({ scripts: { test: 'node --test' } }));
   write('src/a.mjs', 'export const a = 1;\n');
-  write('src/b.mjs', "import { a } from '#core';\nexport const b = a + 1;\n");
+  write('src/where.json', '{ "core": "./a.mjs" }\n');
+  write('src/b.mjs', "import fs from 'node:fs';\nconst where = JSON.parse(fs.readFileSync(new URL('./where.json', import.meta.url), 'utf8'));\nconst { a } = await import(where.core);\nexport const b = a + 1;\n");
   write('test/a.test.mjs', "import { test } from 'node:test';\nimport { a } from '../src/a.mjs';\ntest('a', () => {});\n");
   write('test/b.test.mjs', "import { test } from 'node:test';\nimport { b } from '../src/b.mjs';\ntest('b', () => {});\n");
   write('.planning/turbo/.gitignore', 'run/\nlogs/\nlocks/\n');
@@ -103,7 +105,7 @@ test('a full run records the graph; targeted runs add its tests only for the mar
   logs = await run({ TURBO_FULL: '1' });
   assert.ok(logs.includes('import graph: recorded (2 test file(s))'), logs.join('\n'));
   const graph = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
-  assert.ok(graph.tests['test/b.test.mjs'].includes('src/a.mjs'), 'the alias edge is recorded');
+  assert.ok(graph.tests['test/b.test.mjs'].includes('src/a.mjs'), 'that edge is recorded');
   const changeA = (n) => { write('src/a.mjs', `export const a = ${n};\n`); commit(`a ${n}`); };
   changeA(2);
   logs = await run();

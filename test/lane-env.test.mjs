@@ -32,6 +32,7 @@ test('start and status stop with one line on a malformed lanes.env, lanes.prefli
     [{ env: { TURBO_LANE: '0' } }, /^invalid turbo config lanes\.env\.TURBO_LANE: is set by turbo or Claude Code itself/],
     [{ preflight: { command: 'x', timeout: 5 } }, /^invalid turbo config lanes\.preflight\.timeout: unknown key/],
     [{}, /^invalid turbo config test\.lists\[0\]\.files: "\*" must be one exact file/, { lists: [{ tests: ['a.test.js'], files: ['*'] }] }],
+    [{}, /^invalid turbo config test\.merge_skip: "e2e\/" is a directory/, { merge_skip: ['e2e/'] }],
   ]) {
     const root = bare({ lanes, test });
     for (const cmd of ['start', 'status']) {
@@ -77,6 +78,32 @@ test('runPreflight: a ready machine runs only the check; else the command once, 
   const alone = rig({ command: [1, 1, 0] });
   assert.deepEqual(await runPreflight({ command: 'up', check: '', timeoutSeconds: 10 }, { ...alone, pollMs: 1000 }), { ok: true });
   assert.deepEqual(alone.calls.map((c) => c[1]), ['up', 'up', 'up']);
+});
+
+test('runPreflight: a check that waits by itself for services that are down leaves the start command its time', async () => {
+  let t = 0;
+  let up = false;
+  const calls = [];
+  const step = async (name, command, ms) => {
+    calls.push([name, ms]);
+    if (name === 'command') {
+      if (ms < 8000) return { code: 124 };
+      t += 8000;
+      up = true;
+      return { code: 0 };
+    }
+    if (!up) t += ms;
+    return { code: up ? 0 : 124 };
+  };
+  const clock = { step, now: () => t, sleep: async (ms) => { t += ms; } };
+  assert.deepEqual(await runPreflight({ command: 'docker compose up -d', check: 'npx wait-on tcp:5432', timeoutSeconds: 120 }, clock), { ok: true });
+  assert.deepEqual(calls, [['check', 15000], ['command', 105000], ['check', 97000]]);
+  // after a red run there is only the check, with all the time
+  t = 0;
+  up = true;
+  calls.length = 0;
+  await runPreflight({ command: 'up', check: 'ready', timeoutSeconds: 120 }, { ...clock, once: true });
+  assert.deepEqual(calls, [['check', 120000]]);
 });
 
 test('runPreflight: the time limit, a step that cannot start, and once', async () => {
@@ -282,6 +309,21 @@ test('checkoutPlace and slotEnv: a slot is its number, a build worktree b_<name>
   assert.deepEqual(slotEnv(config, x.control), { slot: null, env: {} }, 'the main checkout keeps its own environment');
   // without lanes.env nothing is looked up at all
   assert.deepEqual(slotEnv({}, x.slot, { git: () => { throw new Error('no git call without lanes.env'); } }), { slot: null, env: {} });
+});
+
+test('checkoutPlace: a project below the top of its repository is its own checkout, and a worktree of it belongs to that project', () => {
+  const git = (dir, ...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const top = tmpGitRepo();
+  const app = path.join(top, 'app');
+  fs.mkdirSync(path.join(app, '.planning'), { recursive: true });
+  fs.writeFileSync(path.join(app, '.planning', 'STATE.md'), 'x\n');
+  git(top, 'add', '-A');
+  git(top, 'commit', '-q', '-m', 'app');
+  assert.deepEqual(checkoutPlace(app), { control: app, slot: null });
+  const wt = path.join(tmpDir('mono-wt'), 'wt');
+  git(top, 'worktree', 'add', '-q', '-b', 'other', wt);
+  const place = checkoutPlace(path.join(wt, 'app'));
+  assert.deepEqual([dirKey(place.control), place.slot], [dirKey(app), null]);
 });
 
 test('a test run in a slot: its lanes.env values reach the preflight and the tests; the log names them, never their values', { skip: !hasBash() && 'bash not available' }, async () => {

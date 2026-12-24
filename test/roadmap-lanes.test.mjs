@@ -8,7 +8,7 @@ const gsdRead = (text) => ['2', '3', '4'].map((n) => [gsdGoal(gsdSection(text, n
 test('parse: the phase sections outside <details>, their fields, no markup yet', () => {
   const p = parseRoadmapPhases(ROADMAP);
   assert.deepEqual(p.map((s) => [s.number, s.name]), [['1', 'Base'], ['2', 'Api'], ['3', 'Web'], ['4', 'Docs']]);
-  assert.equal(p[1].goal, 'Serve the API');
+  assert.equal(p[1].goal, 'Serve the API with sessions and tokens.', 'whole, as GSD reads it');
   assert.equal(p[1].dependsOn, 'Phase 1');
   assert.equal(p[2].dependsOn, 'Phase 2 (the API must exist)');
   assert.equal(p[3].dependsOn, null);
@@ -36,6 +36,15 @@ test('G3: the markup lines sit right after Depends on (or after the Goal) and GS
   assert.deepEqual([p[1].areas, p[1].gates, p[1].parallelWith], [['src/api/**', 'test/api/**'], ['prod-deploy'], ['4']]);
   assert.deepEqual([p[2].gates, p[2].parallelWith], [null, null]);
   assert.ok(!text.includes('### Phase 0.5: Spike\n**Areas**'), 'a shipped phase is never marked up');
+});
+
+// Hunt of 2026-12-24: «see the <details> below» in a sentence hid every phase after it, from the markup and the slicer
+test('parse: a <details> named in a sentence hides no phase; the fields as a list are read', () => {
+  const text = ROADMAP.replace('## Phase Details', 'Shipped work is folded into a <details> block above.\n\n## Phase Details');
+  assert.deepEqual(parseRoadmapPhases(text).map((s) => s.number), ['1', '2', '3', '4']);
+  assert.equal(roadmapDigest(text), roadmapDigest(ROADMAP));
+  const [s] = parseRoadmapPhases('### Phase 7: Export\n\n- **Goal**: A file to send\n- **Depends on**: Phase 6\n- **Requirements**: EXP-01, EXP-02\n');
+  assert.deepEqual([s.goal, s.dependsOn, s.requirements], ['A file to send', 'Phase 6', 'EXP-01, EXP-02']);
 });
 
 test('writing is idempotent and replaces the old lines', () => {

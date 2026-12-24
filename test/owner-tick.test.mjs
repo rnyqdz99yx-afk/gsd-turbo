@@ -68,7 +68,8 @@ test('a lane question (no plan, no header) is listed by its plain question alone
   assert.equal(notes[0].vars.list, long);
   writeQuestions(root, '4', [Q('ask-1', { phase: '4', plan: null, task: null, header: '', question: long, stopped: true, source: 'lane' }), Q('04-01-t2', { phase: '4', plan: '04-01', question: long })]);
   await ownerTick(ctx, NOW, {});
-  assert.equal(notes[1].vars.list, `${long.slice(0, 80)}; 04-01 T2: ${long.slice(0, 80)}`);
+  // cut at a word and marked: «… together with their history, if the own» read like a finished sentence
+  assert.equal(notes[1].vars.list, 'The fixes are in and the live check has not run yet. The fixes are in and the…; 04-01 T2: The fixes are in and the live check has not run yet. The fixes are in and the…');
 });
 
 test('v0.4.0: ownerTick answers a safe question that waited owner.auto_answer_minutes (by auto) and notifies it; a bad limit is logged and answers nothing', async () => {
@@ -84,4 +85,17 @@ test('v0.4.0: ownerTick answers a safe question that waited owner.auto_answer_mi
   await ownerTick(ctx, NOW, {});
   assert.deepEqual(notes.map((n) => n.key), ['questionsReady', 'autoAnswered']);
   assert.equal(notes[1].vars.option, 'Memory');
+});
+
+test('ownerTick gives the notices a channel did not take another try, a question\'s only while it is open', async () => {
+  const { root, ctx, notes } = project();
+  const tries = [];
+  let still = null;
+  ctx.deps.notifyAgain = async (now) => { tries.push(now); };
+  ctx.deps.notify = async (key, vars, o) => { notes.push(key); still = o.still; };
+  writeQuestions(root, '3', [Q('03-01-t2')]);
+  await ownerTick(ctx, NOW, {});
+  assert.deepEqual([tries, notes, still()], [[NOW], ['questionsReady'], true]);
+  writeQuestions(root, '3', [Q('03-01-t2', { state: 'answered' })]);
+  assert.equal(still(), false);
 });

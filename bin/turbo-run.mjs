@@ -6,27 +6,29 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { claudeHome, findProjectRoot, gsdCoreDir, runDir, logsDir, locksDir, dirKey, isSlot, stateRoot } from '../lib/paths.mjs';
 import { cwdInside, laneSessionIds, ownSessionId } from '../lib/transcripts.mjs';
-import { DEFAULTS, loadConfig, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, pushSettings, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight, leadSetting, testLists } from '../lib/config.mjs';
+import { DEFAULTS, loadConfig, fullEntries, laneGates, lanesSettings, maxPrep, mergeRounds, pushSettings, leanSettings, prepSettings, laneEffort, buildSettings, laneEnv, lanePreflight, leadSetting, mergeTestSettings, testLists } from '../lib/config.mjs';
 import { LEAN_USAGE, effortApply, effortOffHint, leanApply, leanBoundary, runLeanCommand } from '../lib/lean.mjs';
 import { acquireGate, gateDeclaredBy, releaseGate } from '../lib/gate-locks.mjs';
 import { InitAborted, initProject } from '../lib/project-init.mjs';
-import { ADOPT_USAGE, closedLineFor, runAdoptCommand } from '../lib/cli-adopt.mjs';
+import { ADOPT_USAGE, closedLineFor, runAdoptCommand, turboHere } from '../lib/cli-adopt.mjs';
 import { readJson, writeJsonAtomic, ensureDir } from '../lib/fsx.mjs';
 import { createGit, refusalLine, standingRefusals } from '../lib/push.mjs';
 import { createGh } from '../lib/ci.mjs';
 import { readLaneStatus, writeLaneStatus, isAgentAlive, LANE_STATUSES, ownerNeededPreps, standingPrompt } from '../lib/run-status.mjs';
 import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv } from '../lib/claude.mjs';
-import { loadPhases, normalizePhaseId, readVersion, versionClass } from '../lib/gsd.mjs';
+import { loadPhases, normalizePhaseId, readVersion, steadyPhases, versionClass } from '../lib/gsd.mjs';
 import { NOT_READ_AT_START, PAGE_BREAK, SESSION_START_HEAD, briefText, capPage, leadPages, phasesKey, slotsFolderLine, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
-import { closeRefused, heldAfterMerge, mergeSettled, mergeState } from '../lib/merge.mjs';
+import { closeRefused, failedBeforeMain, heldAfterMerge, mergeSettled, mergeState } from '../lib/merge.mjs';
 import { asideAllowed } from '../lib/prep.mjs';
 import { doctor } from '../lib/doctor.mjs';
 import { runDaemon, resumableLane, resumableLanes, sweepLeftoverTmp } from '../lib/supervisor.mjs';
 import { comparePhase, inRange, isFinished, rangeLabel } from '../lib/scheduler.mjs';
 import { msg } from '../lib/messages.mjs';
-import { notify } from '../lib/notify.mjs';
-import { PHASE_COMMANDS, PHASE_USAGE, VALUE_FLAGS as PHASE_VALUE_FLAGS, runPhaseCommand } from '../lib/cli-phase.mjs';
+import { notify, retryingNotify } from '../lib/notify.mjs';
+import { takeTelegramVars, telegramVars } from '../lib/telegram-env.mjs';
+import { PHASE_COMMANDS, PHASE_USAGE, runPhaseCommand } from '../lib/cli-phase.mjs';
+import { FLAGS, SELF_REFUSING, flagUsage, positional, projectNamed, unknownFlag, valueFlags } from '../lib/cli-flags.mjs';
 import { ownerRequestFiles } from '../lib/uat.mjs';
 import { nextStep, readProgress } from '../lib/phase-progress.mjs';
 import { indexRepairHint } from '../lib/git-repair.mjs';
@@ -39,7 +41,7 @@ import { ANSWERS_IGNORE_REL, answersRel, deliveryState, readQuestions } from '..
 import { commitAnswerPaths } from '../lib/answers.mjs';
 import { attendFile, attendGates, attendedPhases, sweepLateLanes, clearResumeRequest, handBack, openPlans, releaseStops, requestResume, resumeRequests, writeAttend } from '../lib/attend.mjs';
 import { LANES_USAGE, runLanesCommand } from '../lib/cli-lanes.mjs';
-import { listSlots, maxLanes, prepareSlot, releasePhaseDone, releaseSlot, setupSlots, slotForPhase, slotPath, slotPaths, slotsDir, SETTINGS_LOCAL } from '../lib/slots.mjs';
+import { listSlots, maxLanes, prepareSlot, releasePhaseDone, releaseSlot, runBranches, setupSlots, slotForPhase, slotPath, slotPaths, slotsDir, SETTINGS_LOCAL } from '../lib/slots.mjs';
 import { clearInstallFailures, failedInstallFor, installState, launchInstall, stopInstalls } from '../lib/slot-install.mjs';
 import { runInstallHost } from '../lib/install-host.mjs';
 import { trustLine, trustState } from '../lib/trust.mjs';
@@ -47,19 +49,19 @@ import { laneForPhase, laneLabel, lanesSummary, setupLines, supervisorLanes } fr
 import { loadLanePlugins } from '../lib/lane-plugins.mjs';
 import { findStrays, strayWatch } from '../lib/strays.mjs';
 import { IntegrateRefused, droppedLine, readyRecord } from '../lib/integrate.mjs';
-import { readParked, startParkedWarning } from '../lib/park.mjs';
+import { noSuchPhase, readParked, startParkedWarning } from '../lib/park.mjs';
 import { ANNOTATE_USAGE, JOB_USAGE, jobLaneStatus, runAnnotateCommand } from '../lib/cli-jobs.mjs';
-import { KNOWN_PREFIXES, answersInLine, knownAhead, knownLine, runAwayCommand } from '../lib/away.mjs';
+import { KNOWN_PREFIXES, answersInLine, clock, knownAhead, knownLine, runAwayCommand } from '../lib/away.mjs';
 import { autoAnswers, readAway } from '../lib/away-state.mjs';
 import { USAGE as AUTOSTART_USAGE, beatBeforeBoot, clearOwnerStop, logonSkip, readOwnerStop, runAutostart, writeOwnerStop } from '../lib/autostart.mjs';
 import { WORKTREES_USAGE, runWorktreesCommand } from '../lib/worktrees.mjs';
 import { watchSupervisor } from '../lib/watchdog.mjs';
 import { readSupervisor } from '../lib/sup-state.mjs';
 import { recoverSupervisor } from '../lib/sup-recover.mjs';
-import { WHATIF_USAGE, WHATIF_VALUE_FLAGS, runExecWhatif } from '../lib/exec-whatif.mjs';
+import { WHATIF_USAGE, runExecWhatif } from '../lib/exec-whatif.mjs';
 import { gitRunner } from '../lib/staleness.mjs';
 import { COST_USAGE, runCostCommand, spawnCostLog } from '../lib/cost.mjs';
-import { buildLaneDeps, doctorRunAlive, runnerOf, runningBuilds, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
+import { apartLines, buildLaneDeps, doctorRunAlive, runnerOf, runningBuilds, settingsApart, stopBuild, waitBuildPaused } from '../lib/build-lane.mjs';
 import { loadBuildState } from '../lib/build-queue.mjs';
 import { aheadWords, buildOf, buildOver, buildRows, laneRecordStatus, withOver } from '../lib/view.mjs';
 import { REPORT_USAGE, recordFailure, reportsLine, runReportCommand } from '../lib/report.mjs';
@@ -76,9 +78,9 @@ import { WAIT_USAGE, quietMinutes, runWait } from '../lib/wait.mjs';
 import { aheadNow, aheadRecords, aheadWorking, dropAhead, launchAhead } from '../lib/slice-ahead.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-const USAGE = 'usage: turbo-run <doctor|init|start|daemon|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|prep-answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config|wait|journal> [args]';
+// daemon is left out: start runs it (docs/reference.md names it among turbo's own steps)
+const USAGE = 'usage: turbo-run <doctor|init|start|status|view|stop|limit-reset|lane-status|annotate|notify|resume|attend|lock|unlock|lanes|context|test-changed|phase-step|staleness|gates|jobs|uat|inbox|push-request|push-allow|park|note|state-sync|integrate|plan-drafts|questions|answer|prep-answer|agent-tail|away|back|autostart|worktrees|adopt|exec-whatif|lean|cost|build|report|update|brief|config|wait|journal> [args]';
 const SUPERVISOR_LOG = '.planning/turbo/logs/supervisor.log';
-const VALUE_FLAGS = new Set(['--project', '--reason', '--base', '--lang', '--autonomy', '--mode', '--from', '--to', '--only', '--wait-seconds', '--job', '--relax', '--answers', '--plan-sha', '--merge', '--summary', '--title', '--with', '--without', '--quiet-min', '--by', ...WHATIF_VALUE_FLAGS]);
 // D12: commands of the owner's that act on the run; typed in a slot (an attend sitting) they act on the control root
 const OWNER_COMMANDS = new Set(['start', 'daemon', 'status', 'view', 'stop', 'limit-reset', 'resume', 'attend', 'away', 'back', 'autostart', 'lean', 'update', 'config', 'wait']);
 // No path separators: a phase id only ever names p<id>.json inside the run directory.
@@ -131,7 +133,8 @@ const usageLine = (u) => (u.startsWith('usage: ') ? u : `usage: turbo-run ${u}`)
 const CONFIG_ERROR = /^invalid turbo config /;
 const HEARTBEAT_MIN_MS = 10 * 60 * 1000;
 const KILL_WAIT_MS = 5000;
-const START_CONFIRM_MS = 5000;
+// how long start waits for the daemon's pid while the process lives (5 s was too short on a machine under load)
+const START_CONFIRM_MS = 30000;
 const EXEC_TIMEOUT_MS = 30000;
 // POSIX single quotes; a ' inside becomes '\''.
 const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -139,59 +142,50 @@ const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // v0.10.2: a refusal over a damaged git index says how to repair it (autostart after a power cut)
 function die(text, code = 1) { process.stderr.write(text + indexRepairHint(text) + '\n'); process.exit(code); }
 function flag(args, name, fallback = '') { const i = args.indexOf(name); return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback; }
-function positional(args) {
-  const out = [];
-  for (let i = 0; i < args.length; i++) {
-    if (VALUE_FLAGS.has(args[i])) i++;
-    else if (!args[i].startsWith('--')) out.push(args[i]);
-  }
-  return out;
+// The project a command acts on: the one the folder of --project lies in, else the one around the working directory
+// (lib/cli-flags.mjs projectNamed: the value of another flag never reads as --project). Hunt of 2026-12-24: --project
+// took any folder as the project itself, so `stop --project <a subfolder>` said «stopped» while the supervisor ran on, and
+// `status` made a second .planning/ in that folder. A folder in no project is refused here; doctor, journal and context
+// say it in their own way. As given: the folder of test-changed (a worktree of the build's tests may hold no .planning, in
+// a project that keeps it out of git, and lies in another checkout) and of the session start (a project's slots folder).
+const NO_PROJECT_NEEDED = new Set(['doctor', 'journal', 'context']);
+function projectArg(cmd, args) {
+  const named = projectNamed(cmd, args);
+  if (!named) return findProjectRoot(process.cwd());
+  const at = path.resolve(named);
+  if (cmd === 'test-changed' || (cmd === 'brief' && args.includes('--session-start'))) return at;
+  const root = fs.existsSync(at) ? findProjectRoot(at) : null;
+  if (!root && Object.hasOwn(FLAGS, cmd) && !NO_PROJECT_NEEDED.has(cmd)) die(`no .planning directory found at ${at} or above it; nothing was done`);
+  return root;
 }
-// Flags of any command whose next argument is their value: bin's and the phase commands' (cli-phase, turbo-run
-// questions and answer among them, so a flag added there is covered here too).
-const ARG_VALUE_FLAGS = new Set([...VALUE_FLAGS, ...PHASE_VALUE_FLAGS]);
-// --project read in order: the value of another flag is skipped, so an answer text or a reason that says --project
-// never names the project, and nothing after -- is a flag. --project may still follow the positional arguments.
-function projectArg(args) {
-  let p = '';
-  for (let i = 0; i < args.length && args[i] !== '--'; i++) {
-    if (args[i] === '--project') {
-      p = args[i + 1] ?? '';
-      break;
-    }
-    if (ARG_VALUE_FLAGS.has(args[i])) i++;
-  }
-  return p ? path.resolve(p) : findProjectRoot(process.cwd());
-}
-// --help or -h asked for: an argument of its own before any --, never the value of a flag that takes one. The command's
-// own value flags (cli-phase's for its commands, bin's for the rest), so a flag that takes a value in one command and
-// none in another (update --check, cost --log, attend --done) never hides a --help after it.
+// --help or -h asked for: an argument of its own before any --, never the value of a flag that takes one in this command
+// (update --check, cost --log and attend --done take none, though another command's --check, --log and --done do).
 function helpAsked(cmd, args) {
-  const values = PHASE_COMMANDS.has(cmd) ? PHASE_VALUE_FLAGS : VALUE_FLAGS;
+  const values = valueFlags(cmd);
   for (let i = 0; i < args.length && args[i] !== '--'; i++) {
     if (args[i] === '--help' || args[i] === '-h') return true;
     if (values.has(args[i])) i++;
   }
   return false;
 }
-// v0.11.10 (live run 2026-12-04: a probe of the usage ran the commands): start and stop take no argument of their own
-// and only these flags; anything else is refused with the usage before the command does anything (start's lane check,
-// stop's owner-stop mark). daemon, which start spawns, keeps its own reading (rangeFlags).
+// v0.11.10 (live run 2026-12-04: a probe of the usage ran the commands), v0.13.2 every command: a flag the command does
+// not know (lib/cli-flags.mjs FLAGS) is refused with its usage before it does anything, the owner-stop mark and the
+// watchdog's look included. The commands of NO_ARGS take no argument of their own either; they exit 1, as they did
+// before (doctor's 2 is mode unsupported); the others exit 2, their usage code: a 1 of test-changed reads as red tests,
+// one of uat net-check as a request that left the machine. note's and notify's words are
+// their text: a -x among them is no flag.
 const STOP_USAGE = 'usage: turbo-run stop [--by agent] [--project <root>]';
-// #35: limit-reset too (no phase: the limit is the account's). #42: doctor too, since a mistyped --full-test ran plain
-// doctor and exited 0, which read as green (every caller in turbo runs it bare)
-const OWN_FLAGS = { start: ['--from', '--to', '--only', '--all', '--autostart', '--plan-only', '--project'], stop: ['--by', '--project'], 'limit-reset': ['--project'], doctor: ['--json', '--full-test', '--project'], wait: ['--once', '--quiet-min', '--project'] };
-const OWN_USAGE = { start: START_USAGE, stop: STOP_USAGE, 'limit-reset': LIMIT_RESET_USAGE, doctor: usageLine(DOCTOR_USAGE), wait: usageLine(WAIT_USAGE) };
+// daemon, which start spawns, is one of them: `daemon status`, typed from the usage, once started a supervisor over the
+// whole milestone.
+const NO_ARGS = new Set(['start', 'daemon', 'stop', 'limit-reset', 'doctor', 'wait', 'init']);
 function refuseStrays(cmd, args) {
-  const own = OWN_FLAGS[cmd];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (own.includes(a)) {
-      if (VALUE_FLAGS.has(a)) i++;
-      continue;
-    }
-    die(`turbo-run ${cmd}: ${a.startsWith('-') ? `unknown flag ${a}` : `it takes no argument (got ${JSON.stringify(a)})`}; nothing was done\n${OWN_USAGE[cmd]}`);
-  }
+  const bare = NO_ARGS.has(cmd);
+  const pos = positional(cmd, args);
+  const stray = unknownFlag(cmd, args) ?? (['note', 'notify'].includes(cmd) ? undefined : pos.find((a) => /^-[A-Za-z]$/.test(a)));
+  const words = stray !== undefined ? `unknown flag ${/^--?[\w-]*$/.test(stray) ? stray : JSON.stringify(stray)}` : bare && pos.length ? `it takes no argument (got ${JSON.stringify(pos[0])})` : null;
+  if (!words) return;
+  const usage = cmd === 'stop' ? STOP_USAGE : cmd === 'daemon' ? `${START_USAGE} (it starts the supervisor, turbo-run daemon, by itself)` : usageLine(Object.hasOwn(COMMAND_USAGE, cmd) ? COMMAND_USAGE[cmd] : flagUsage(cmd));
+  die(`turbo-run ${cmd}: ${words}; nothing was done\n${usage}`, bare ? 1 : 2);
 }
 // The range flags of start (and of the daemon it spawns): undefined without any (start keeps the
 // stored range), null for --all, else { from, to } of normalized ids, a missing end null (open).
@@ -249,10 +243,11 @@ function runtimeConfig(config) {
   prepSettings(c);
   laneEffort(c);
   buildSettings(c);
-  // #19, #26: lanes.env and lanes.preflight the same way, and test.lists
+  // #19, #26: lanes.env and lanes.preflight the same way, and test.lists; #61: test.merge_skip, test.merge_always
   laneEnv(c);
   lanePreflight(c);
   testLists(c);
+  mergeTestSettings(c);
   leadSetting(c);
   return c;
 }
@@ -350,8 +345,9 @@ function runsHere(root) {
 // The watchdog's look (lib/watchdog.mjs): a supervisor that died without a word is told to the owner once. root: the
 // command's project (a lane's slot names its control root). Its line, or null; a look never fails the command it rides on.
 const LANE_LOOKS = new Set(['inbox', 'ask', 'lane-status']);
-// The owner's commands that start the supervisor (start, resume): a lane hears from the watchdog that it died and never
-// starts it, since a lane's environment (its TURBO_LANE, its own temp directory) is no daemon's.
+// The owner's commands that start the supervisor (start, daemon, resume): a lane hears from the watchdog that it died and
+// never starts it, since a lane's environment (its TURBO_LANE, its own temp directory) is no daemon's. stop too: from a
+// lane it ended the whole run and counted as the user's own stop, which a led project never starts again by itself.
 const refuseInLane = (cmd) => { if (process.env.TURBO_LANE) die(`refused: ${cmd} is the owner's: a lane never runs it`); };
 async function supervisorLook(root, by) {
   try {
@@ -459,7 +455,7 @@ function printStatus(sup, running, { root = null, rangeLine = true, attended = [
 function limitLine(lane, running, w) {
   const lim = lane?.limit;
   if (!running || !lim || typeof lim !== 'object' || !lane.sessionId || lim.id !== lane.sessionId || !(Date.parse(lim.until) > Date.now())) return null;
-  return `  ${w.limit(lim.resets || 'at a time it did not name', lane.sessionId, lim.until)}`;
+  return `  ${w.limit(lim)}`;
 }
 
 // #55: a lane whose session stands at a permission prompt, with the command that asks; null without one, and while no
@@ -573,7 +569,7 @@ function printAway(root, config) {
   const away = readAway(root);
   const w = statusWords(leads(config));
   const at = config.lang === 'ru' ? 'ru' : 'en';
-  if (away.since) out(w.away[at](away.since));
+  if (away.since) out(w.away[at](clock(away.since)));
   for (const a of autoAnswers(root, { after: away.ackAt })) {
     out(w.auto[at]({ phase: a.phase, question: clean(String(a.question)).replace(/\s+/g, ' '), option: clean(a.option), undo: a.undo }));
   }
@@ -607,14 +603,19 @@ async function makeCtx(root, mode = 'safe') {
   const log = (line) => {
     try { fs.appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`); } catch { /* logging is best-effort */ }
   };
+  const notices = retryingNotify(config);
   const ctx = {
     root, config, mode: mode === 'full' ? 'full' : 'safe', turboRun: `node ${shQuote(SELF.replace(/\\/g, '/'))}`,
     ...(slots ? { lanes: 'slots' } : {}),
     deps: {
-      loadPhases: () => {
-        if (!core) throw new Error('gsd-core not found');
-        return loadPhases(root, core).phases;
-      },
+      loadPhases: steadyPhases({
+        load: () => {
+          if (!core) throw new Error('gsd-core not found');
+          return loadPhases(root, core).phases;
+        },
+        key: () => phasesKey(root),
+        log,
+      }),
       claude,
       // the supervisor's push and CI work (spec §6, S2); unused while push.mode is off
       git: createGit(root),
@@ -624,7 +625,9 @@ async function makeCtx(root, mode = 'safe') {
       fingerprint: fingerprint(root),
       // Stage 4 (D11): while two or more lanes run, every notification ends with the run's summary line
       // (a phaseDone tells of a lane still in supervisor.json: its line leaves that lane out, review I5)
-      notify: (key, vars) => notify(config, withRunLine(msg(config.lang, key, vars, { lead: leads(config) }), runLineFor(root, config, { leaving: key === 'phaseDone' ? vars?.phase : null }))),
+      // v0.13.2: a channel that did not take one gets it again at a later tick (owner-tick.mjs)
+      notifyAgain: (now) => notices.again(now),
+      notify: (key, vars, o) => notices.tell(withRunLine(msg(config.lang, key, vars, { lead: leads(config) }), runLineFor(root, config, { leaving: key === 'phaseDone' ? vars?.phase : null })), o),
       now: () => new Date(),
       log,
       // Stage 6 M (spec §7): the closed phase's cost line, from a detached turbo-run cost <N> --log; a job's session ids
@@ -696,24 +699,27 @@ function releaseClosedSlot(root, id) {
 
 function slotDeps(root, config, { salvageDone = null } = {}) {
   const trusted = (slot) => trustState(slot.path) === 'trusted';
+  const all = () => listSlots(root, config, { jobAllowed: asideAllowed, late: true });
   return {
-    list: () => listSlots(root, config),
-    free: ({ skip = [] } = {}) => listSlots(root, config).find((x) => x.state === 'free' && !skip.includes(x.k) && trusted(x)) || null,
-    untrusted: () => listSlots(root, config).filter((x) => x.state === 'free' && !trusted(x)).map((x) => ({ k: x.k, path: x.path, line: trustLine(x.path, config.lang) })),
+    list: all,
+    free: ({ skip = [] } = {}) => all().find((x) => x.state === 'free' && !skip.includes(x.k) && trusted(x)) || null,
+    untrusted: () => all().filter((x) => x.state === 'free' && !trusted(x)).map((x) => ({ k: x.k, path: x.path, line: trustLine(x.path, config.lang) })),
     // v0.10.2: an install the slot needs runs detached (lib/slot-install.mjs); a lockfile that failed lately is refused
     prepare: (slot, job) => prepareSlot(root, slot, job, {
       background: (o) => launchInstall({ root, ...o, script: SELF, logFile: path.join(logsDir(root), `install-slot${o.k}.log`) }),
       failedInstall: (shas) => failedInstallFor(slotPaths(root, config), shas),
       ...(salvageDone ? { salvageDone } : {}),
       // #40: a failed prep or annotate job's commits within what it may change (a prep: also .planning/STATE.md, which
-      // GSD's discuss commits) are kept aside, not left to block the slot
+      // GSD's discuss commits) are kept aside, not left to block the slot; v0.13.2: the files it left uncommitted too
       jobAllowed: asideAllowed,
+      late: true,
     }),
-    installState: (k) => installState(slotPath(root, config, k)),
-    release: (k, outcome) => releaseSlot(root, k, { outcome, config }),
+    installState: (k) => installState(slotPath(root, config, k), { late: true }),
+    release: (k, outcome, job) => releaseSlot(root, k, { outcome, config, job }),
     // the slot of a phase finished outside turbo (lib/slots.mjs releasePhaseDone)
     releaseDone: (phase) => releasePhaseDone(root, phase, { config }),
     forJob: (phase, kind) => slotForPhase(root, config, phase, { kind }),
+    branches: () => runBranches(root, config),
   };
 }
 
@@ -743,11 +749,15 @@ function logTail(root, lines = 10) {
   }
 }
 
+// v0.13.0: a clone, another person's computer: the yes to what turbo does here is asked of the person here
+function askedHere(root) {
+  if (asksHere(root)) die('nothing was started: this project is set up for Claude to lead it, and nobody has agreed to that on this computer yet. Show the user the screen first (the turbo-config skill, turbo-run config offer), then start');
+}
+
 // requested: rangeFlags' result (undefined keeps the range of a run that has not finished).
 async function start(root, requested = undefined, { planOnly = false, logon = false } = {}) {
   const config = runtimeConfig(loadConfig(root)); // a corrupt config fails here, not inside the detached daemon
-  // v0.13.0: a clone, another person's computer: the yes to what turbo does here is asked of the person here
-  if (asksHere(root)) die('nothing was started: this project is set up for Claude to lead it, and nobody has agreed to that on this computer yet. Show the user the screen first (the turbo-config skill, turbo-run config offer), then start');
+  askedHere(root);
   // reconcile R10: /turbo-plan-milestone runs start --plan-only: prep and lane markup jobs in slots, no phase
   if (planOnly && lanesSettings(config.lanes).mode !== 'slots') die(`start --plan-only needs lanes.mode slots (this project runs lanes.mode ${lanesSettings(config.lanes).mode}); nothing was started`);
   fullEntries(config.test?.full, root); // an invalid test.full list too, not at every test gate of the lanes
@@ -839,7 +849,7 @@ async function start(root, requested = undefined, { planOnly = false, logon = fa
   ensureDir(logsDir(root));
   const fd = fs.openSync(path.join(logsDir(root), 'supervisor.log'), 'a');
   const spawnedAt = Date.now();
-  const child = spawn(process.execPath, [SELF, 'daemon', '--project', root, '--mode', r.mode === 'full' ? 'full' : 'safe', ...rangeArgs], { cwd: root, env: sessionFreeEnv(), detached: true, windowsHide: true, stdio: ['ignore', fd, fd] });
+  const child = spawn(process.execPath, [SELF, 'daemon', '--project', root, '--mode', r.mode === 'full' ? 'full' : 'safe', ...rangeArgs], { cwd: root, env: { ...sessionFreeEnv(), ...telegramVars() }, detached: true, windowsHide: true, stdio: ['ignore', fd, fd] });
   let ended = null;
   child.once('exit', (code, signal) => { ended = signal ? `signal ${signal}` : `exit code ${code}`; });
   child.once('error', (e) => { ended = e.code || e.message; });
@@ -1185,7 +1195,10 @@ async function resumePhase(root, id, andStart) {
   if (live?.lanes && !live.planOnly && !live.halted && !live.finished && supAlive(live, pollOf(root))) {
     clearOwnerStop(root);
     requestResume(root, id);
-    const what = !laneForPhase(live, root, id) ? 'clears the phase' : held ? 'clears the phase and redoes the end of its merge' : 'clears the phase and relaunches its lane';
+    // v0.13.2: a merged phase asks for its push again (one that fixes a red CI is relaunched: laneStep), a merge that failed
+    // before it reached main is done again
+    const mr = mergeState(root, id);
+    const what = !laneForPhase(live, root, id) ? 'clears the phase' : held ? 'clears the phase and redoes the end of its merge' : mr?.state === 'merged' && mr.ciRed == null ? 'clears the phase and, when its push or CI stopped, asks for the push of the main branch again (its lane is not relaunched)' : failedBeforeMain(mr) ? 'clears the phase and merges it again (its lane is not relaunched)' : 'clears the phase and relaunches its lane';
     out(`phase ${id}: handed to the running supervisor (pid ${live.pid}): at its next check it ${what}; the other lanes keep running`);
     return 0;
   }
@@ -1286,6 +1299,21 @@ function attendSettleMs() {
   return process.env.TURBO_ATTEND_SETTLE_MS && Number.isInteger(v) && v >= 0 && v <= 60000 ? v : 5000;
 }
 
+// A daemon that ran (or a lease that named one) may have left a claude --bg child that registers a lane late. Asked before
+// stopDaemon, which clears both.
+const ranDaemon = (root, sup) => [sup?.pid, readJson(lockPath(root), null)?.pid].some((p) => Number.isInteger(p) && p > 0);
+// The sessions such a child registers after the stop's own look are stopped too (lib/attend.mjs sweepLateLanes): attend's,
+// and since v0.13.2 stop's, where a stop right after a start left the phase running with no supervisor. -> false: one is
+// left, or the sessions could not be listed
+async function stopLateLanes(root, sups) {
+  const claude = ownerClaude(root);
+  const where = laneWhere(root, sups);
+  const late = await sweepLateLanes({ list: () => claude.list(), stop: (x) => claude.stop(x), isLane: (a) => projectLaneAgents([a], root, where).length === 1, settleMs: attendSettleMs() });
+  for (const x of late.stopped) out(`stopped late lane session ${x} (started by the stopped supervisor)`);
+  for (const f of late.failed) process.stderr.write(`warn: ${f.id ? `late lane session ${f.id} not stopped` : 'cannot list sessions after the stop'}: ${f.error}\n`);
+  return !late.failed.length;
+}
+
 // spec §8 (S4): the owner takes the rest of phase N's plans into their own session (/turbo-autonomous attend N).
 // Only the supervisor's own lane, and only while it has plans without a summary: refusals change nothing. The daemon
 // stops first, so no tick (a wake, a relaunch) runs alongside; then the mark, which holds every lane of any later
@@ -1334,20 +1362,12 @@ async function attend(root, id) {
   // GSD's gates in the sitting, decided here from the lane's mode and next step; the skill follows the gates: line
   const gates = attendGates({ mode: sup.lane.mode, next: nextStep(readProgress(root, id)) });
   if (gates.refuse) die(`phase ${id} is not ready to attend: ${gates.refuse}; nothing was stopped`);
-  // a daemon that ran (or a lease that named one) may have left a claude --bg child that registers a lane late
-  const hadDaemon = [sup.pid, readJson(lockPath(root), null)?.pid].some((p) => Number.isInteger(p) && p > 0);
+  const hadDaemon = ranDaemon(root, sup);
   stopDaemon(root, sup);
   writeAttend(root, id, { sessionId: sup.lane.sessionId || null, owner: sittingSession(root) });
   cancelResume(root, id);
   let code = stopLanes(root, sup);
-  if (hadDaemon) {
-    const claude = ownerClaude(root);
-    const late = await sweepLateLanes({ list: () => claude.list(), stop: (x) => claude.stop(x), isLane: (a) => projectLaneAgents([a], root).length === 1, settleMs: attendSettleMs() });
-    for (const x of late.stopped) out(`stopped late lane session ${x} (started by the stopped supervisor)`);
-    for (const f of late.failed) process.stderr.write(`warn: ${f.id ? `late lane session ${f.id} not stopped` : 'cannot list sessions after the stop'}: ${f.error}
-`);
-    if (late.failed.length) code = 1;
-  }
+  if (hadDaemon && !(await stopLateLanes(root, [sup]))) code = 1;
   const released = releaseStops(root, id);
   out(`phase ${id}: attended in this session; no lane starts, relaunches or wakes until turbo-run attend ${id} --done`);
   out(`open plans: ${plans.join(', ')}`);
@@ -1419,7 +1439,8 @@ function briefAtStart(root) {
   if (!fs.existsSync(path.join(root, '.planning', 'turbo'))) return false;
   let ran = false;
   try {
-    ran = fs.readdirSync(runDir(root)).some((n) => !['lead.json', 'full-told.json'].includes(n));
+    // what the set-up and a look (brief, status) leave there is no run
+    ran = fs.readdirSync(runDir(root)).some((n) => !['lead.json', 'full-told.json', 'brief-phases.json', 'closed-phases.json'].includes(n));
   } catch { /* no run directory: turbo never ran here */ }
   const config = loadConfig(root);
   // v0.13.0: a led project gets it from its first session on: that session leads it
@@ -1436,11 +1457,10 @@ async function main() {
     out(usageLine(u));
     return 0;
   }
-  if (Object.hasOwn(OWN_FLAGS, cmd ?? '')) refuseStrays(cmd, args);
-  // attend's --done takes no value (phase-step's does): it never hides a --project after it
-  const found = projectArg(cmd === 'attend' ? args.filter((a) => a !== '--done') : args);
+  if (Object.hasOwn(FLAGS, cmd ?? '') && !SELF_REFUSING.has(cmd)) refuseStrays(cmd, args);
+  const found = projectArg(cmd, args);
   const root = found && OWNER_COMMANDS.has(cmd) ? stateRoot(found) : found;
-  const pos = positional(args);
+  const pos = positional(cmd, args);
   // the watchdog's lane side: a lane looks at its inbox (every step and wave), ask and lane-status (it stops for the owner)
   if (root && process.env.TURBO_LANE && LANE_LOOKS.has(cmd)) {
     const line = await supervisorLook(root, `the lane of phase ${pos[0] && PHASE_ID.test(pos[0]) ? normalizePhaseId(pos[0]) : '?'} (${cmd})`);
@@ -1506,6 +1526,8 @@ async function main() {
     }
     case 'daemon': {
       if (!root) die('no .planning directory found');
+      refuseInLane('daemon');
+      askedHere(root);
       return daemon(root, flag(args, '--mode', 'safe'), rangeFlags(args) ?? null, { planOnly: args.includes('--plan-only'), logon: args.includes('--autostart') });
     }
     case 'status': {
@@ -1530,7 +1552,8 @@ async function main() {
       const ownerRequests = ownerRequestFiles(root); // a phase run by hand has one without a supervisor
       const leftovers = gatesLeftovers(root);
       const attended = attendedPhases(root); // spec §8: phases the owner runs in their session; no lane runs meanwhile
-      if (args.includes('--json')) { out(JSON.stringify({ running, ...sup, ...(damaged ? { damaged } : {}), ownerRequests, gatesOff: leftovers.gates, attended }, null, 2)); return 0; }
+      const apart = settingsApart(root, config); // #57
+      if (args.includes('--json')) { out(JSON.stringify({ running, ...sup, ...(damaged ? { damaged } : {}), ownerRequests, gatesOff: leftovers.gates, attended, ...(apart.length ? { settingsApart: apart } : {}) }, null, 2)); return 0; }
       // Stage 5 §4.10: the closed phases turbo skips, until the owner decides in /turbo-adopt
       const lead = leads(config);
       const w = statusWords(lead);
@@ -1542,7 +1565,7 @@ async function main() {
       const ahead = aheadWords(aheadNow(root), config.lang);
       if (ahead) out(ahead);
       const stop = !running && sup && !sup.finished ? readOwnerStop(root) : null;
-      const stopped = stop ? w.stopped[config.lang === 'ru' ? 'ru' : 'en'](stop) : null;
+      const stopped = stop ? w.stopped[config.lang === 'ru' ? 'ru' : 'en']({ ...stop, ...(stop.at ? { at: clock(stop.at) } : {}) }) : null;
       if (stopped) out(stopped);
       for (const f of ownerRequests) out(`owner request: ${f}`);
       // the rulings on the read of #43: a refused push stands until it is pushed, its card answered or not
@@ -1555,6 +1578,7 @@ async function main() {
       printOwnerNeeded(root, config);
       printAway(root, config);
       printLeftovers(leftovers, w);
+      for (const line of apartLines(apart, config.lang)) out(line);
       // v0.8: turbo's own failures that wait for the owner's yes (lib/report.mjs)
       const reports = reportsLine(config.lang, { root, lead });
       if (reports) out(reports);
@@ -1575,6 +1599,7 @@ async function main() {
     }
     case 'stop': {
       if (!root) die('no .planning directory found');
+      refuseInLane('stop');
       // the owner's stop: a start at logon (autostart) leaves the run stopped until the owner's start or resume
       // Stage 6 B4: the stop before this one, which a running build may still be pausing for
       let prevStop = null;
@@ -1586,10 +1611,12 @@ async function main() {
       if (by && by !== 'agent') die(`${STOP_USAGE}; nothing was done`, 2);
       if (fs.existsSync(path.dirname(runDir(root)))) writeOwnerStop(root, undefined, by ? { by } : {});
       const sup = readJson(supPath(root), null);
+      const hadDaemon = ranDaemon(root, sup);
       stopDaemon(root, sup);
       // supervisor.json may be missing (never started) or unreadable for any reason: this
       // project's lane sessions are swept either way
-      const code = stopLanes(root, sup, { prevStop });
+      let code = stopLanes(root, sup, { prevStop });
+      if (hadDaemon && !(await stopLateLanes(root, [sup, readJson(supPath(root), null)]))) code = 1;
       // v0.10.2: a slot's dependency install ends with its process tree (lib/slot-install.mjs)
       try {
         for (const r of stopInstalls(slotPaths(root, loadConfig(root)))) out(`slot ${r.k}: dependency install pid ${r.pid} ended`);
@@ -1623,7 +1650,7 @@ async function main() {
     case 'adopt': {
       // Stage 5 (spec §4, §7): /turbo-adopt's command; the owner's, never a lane's, and it never starts the run
       refuseInLane('adopt');
-      return runAdoptCommand(args, { root, out, err: (l) => process.stderr.write(`${l}\n`), supervisorAlive: (sup) => supAlive(sup, pollOf(root)) });
+      return runAdoptCommand(args, { root, out, err: (l) => process.stderr.write(`${l}\n`), supervisorAlive: (sup) => supAlive(sup, pollOf(root)), busy: () => runsHere(root) });
     }
     case 'exec-whatif': {
       // Stage 6 (spec docs/specs/2026-10-15-stage-6-design.md §5): measure first. Reads a finished phase's plans, git
@@ -1704,7 +1731,7 @@ async function main() {
         try {
           if (!core) throw new Error('gsd-core not found (run turbo-run doctor)');
           ({ milestone, phases } = loadPhases(root, core));
-          writePhasesCache(runDir(root), key, { milestone, phases });
+          if (turboHere(root)) writePhasesCache(runDir(root), key, { milestone, phases });
         } catch (e) {
           phasesError = String(e?.message ?? e).split(/\r?\n/)[0];
         }
@@ -1760,7 +1787,7 @@ async function main() {
           } catch { /* a damaged build state: status says so */ }
           return { phase, rows: mergeState(root, phase)?.keptRequirements ?? built ?? [] };
         }).filter((k) => k.rows.length),
-        reports: reportsLine(config.lang),
+        reports: reportsLine(config.lang, { root, lead: leads(config) }), // as status prints it
         log,
         // v0.11.14: a parked phase is never started where parking holds: ## Next names it and its undo, never «starts it»
         parked: (() => {
@@ -1894,6 +1921,14 @@ async function main() {
       refuseInLane('resume');
       const [phase] = pos;
       if (!root || !phase || !PHASE_ID.test(phase)) die(RESUME_USAGE);
+      const unknown = noSuchPhase(root, normalizePhaseId(phase), {
+        loadPhases: () => {
+          const core = gsdCoreDir(root);
+          if (!core) throw new Error('gsd-core not found');
+          return loadPhases(root, core).phases;
+        },
+      });
+      if (unknown) die(`turbo-run resume: ${unknown}`);
       return resumePhase(root, normalizePhaseId(phase), args.includes('--start'));
     }
     case 'attend': {
@@ -2032,4 +2067,6 @@ process.on('uncaughtException', crashed);
 // #24: a reader that stops early (status | head, grep -m, a pager quit) closes the pipe; every command then ends
 // quietly with exit 0, as most CLIs do, never with an EPIPE stack
 quietOnClosedPipe(process.stdout);
+// before anything is started: no child but the ones that send has the bot token (lib/telegram-env.mjs)
+takeTelegramVars();
 main().then((code) => { process.exitCode = code ?? 0; }, crashed);

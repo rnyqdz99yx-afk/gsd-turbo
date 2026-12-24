@@ -6,7 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { tmpGitRepo } from './helpers/tmp.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { parseUat } from '../lib/uat.mjs';
-import { askOwner, readQuestions } from '../lib/questions.mjs';
+import { itemText } from '../lib/uat-classify.mjs';
+import { askOwner, readQuestions, writeQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { appendInbox } from '../lib/inbox.mjs';
 import { UAT } from './fixtures/uat-sample.mjs';
@@ -39,6 +40,38 @@ test('uat plan classifies pending items and checks the stand', async () => {
   const plan = JSON.parse(p.lines.at(-1));
   assert.equal(plan.stand.ok, true);
   assert.deepEqual(plan.items.map((i) => [i.test, i.class, i.split ?? '']), [[1, 'A', ''], [2, 'D', ''], [3, 'A', 'hermetic'], [3, 'C', 'live'], [4, 'A', '']]);
+});
+
+// v0.13.2: after a lane session's gap round the issue row stayed an issue, uat plan listed nothing, and GSD closed the row
+// on the gap plan's SUMMARY alone: nobody ran the failed check again.
+test('uat retest: an issue row whose gap plan ran after its check goes back to pending and is planned; one checked after it stays an issue (v0.13.2)', async () => {
+  const git = (root, ...a) => String(execFileSync('git', a, { cwd: root, encoding: 'utf8' })).trim();
+  const file = (rows) => ['---', 'status: testing', '---', '', '## Tests', '', ...rows.flatMap(([n, name, ...more]) => [`### ${n}. ${name}`, 'expected: the page shows it', ...more, '']), '## Summary', '', 'total: 2', 'issues: 2', 'pending: 0', ''].join('\n');
+  const p = project(file([[1, 'The page shows the total', 'result: pass'], [2, 'The page shows the tax', 'result: issue']]));
+  const commit = (m) => { git(p.root, 'add', '-A'); git(p.root, 'commit', '-qm', m); return git(p.root, 'rev-parse', 'HEAD'); };
+  const checked = commit('docs: uat');
+  const issue = (head) => fs.writeFileSync(path.join(p.dir, '03-UAT.md'), file([[1, 'The page shows the total', 'result: pass'], [2, 'The page shows the tax', 'result: issue', 'reported: "the tax is missing"', 'severity: major', 'source: turbo-uat', 'class: A', `head: ${head}`]]));
+  issue(checked);
+  const rows = () => parseUat(fs.readFileSync(path.join(p.dir, '03-UAT.md'), 'utf8')).tests;
+  // its gap plan has not run yet: nothing is due
+  fs.writeFileSync(path.join(p.dir, '03-04-PLAN.md'), '---\nphase: 03-demo\nplan: 04\ngap_closure: true\ngap_ids: [G-3-2]\n---\n');
+  commit('docs: gap plan');
+  assert.equal(await p.run('retest', '3'), 0);
+  assert.match(p.lines.at(-1), /^nothing to re-test/);
+  // it ran: the row is pending again and the next plan lists it
+  fs.writeFileSync(path.join(p.dir, '03-04-SUMMARY.md'), '---\nplan: 04\n---\n');
+  const fixed = commit('docs(03-04): complete');
+  assert.equal(await p.run('retest', '3'), 0);
+  assert.equal(p.lines.at(-1), 'back to pending for the re-test: 2 (.planning/phases/03-demo/03-UAT.md); commit it');
+  assert.deepEqual(rows().map((t) => t.result), ['pass', 'pending']);
+  assert.match(rows()[1].fields.retest, /gap plans executed since the check: was an issue: the tax is missing/);
+  assert.equal(await p.run('plan', '3'), 0);
+  assert.deepEqual(JSON.parse(p.lines.at(-1)).items.map((i) => i.test), [2]);
+  // found again by the re-test, on code that has the gap round: it stays an issue
+  issue(fixed);
+  assert.equal(await p.run('retest', '3'), 0);
+  assert.match(p.lines.at(-1), /^nothing to re-test/);
+  assert.deepEqual(rows().map((t) => t.result), ['pass', 'issue']);
 });
 
 test('uat stand prepare/cleanup never prints the credentials', async () => {
@@ -421,6 +454,23 @@ test('F1: ask --sign asks for the rows that wait for a signature; uat sign signs
   assert.match(line, /no question ask-5 in phase 3/);
   assert.equal(await p.run('sign', '3'), 2);
   assert.equal(await p.run('sign', '3', '--answer', 'x'), 2);
+});
+
+// review of 2026-12-24: the card of an older turbo named every row it was asked for, also those its context cut off
+test('uat sign signs no row the card did not show whole, also on a card an older turbo wrote', async () => {
+  const p = project();
+  assert.equal(await p.run('owner-request', '3', '--json'), 0);
+  const uatFile = path.join(p.root, '.planning', 'phases', '03-demo', '03-UAT.md');
+  const { tests } = parseUat(fs.readFileSync(uatFile, 'utf8'));
+  const text = (n) => itemText(tests.find((x) => x.number === n));
+  const { question } = askOwner(p.root, '3', { question: 'Please check these items yourself and accept them.', sign: [1, 2], signText: [text(1), text(2)] }, {});
+  const { signLeft, ...old } = question;
+  writeQuestions(p.root, '3', [{ ...old, context: `To sign: 1. ${text(1)}; 2. ${text(2).slice(0, 9)}…` }]);
+  answerQuestion({ root: p.root, phase: '3', id: 'ask-1', option: 1, by: 'session', laneRunning: true });
+  p.lines.length = 0;
+  assert.equal(await p.run('sign', '3', '--answer', 'ask-1'), 0);
+  assert.deepEqual(p.lines, ['not signed: 2 (the card did not show it whole; the phase asks again)', 'signed 1 row(s) in .planning/phases/03-demo/03-UAT.md: 1 (owner answer ask-1)']);
+  assert.deepEqual(parseUat(fs.readFileSync(uatFile, 'utf8')).tests.slice(0, 2).map((x) => x.result), ['pass', 'pending']);
 });
 
 // review 1 (F1): a uat step that runs again after the owner signed has nothing left to record: an empty record

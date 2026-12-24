@@ -17,7 +17,7 @@ const SR = 'b4000000-0000-4000-8000-000000000009';
 
 // A checkout whose supervisor runs phase 5 on the build path: 05-01 merged, 05-02 building (its session edits
 // src/b.js, started 6 min ago), 05-03 waiting for the owner's card ask-1, 05-04 waiting. s2: fields of 05-02's record.
-function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, s2 = {}, role = 'reviewer', at = 'review', steps = {} } = {}) {
+function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, limitUnread = undefined, s1 = {}, s2 = {}, edges = [], settings = undefined, role = 'reviewer', at = 'review', steps = {} } = {}) {
   const root = tmpDir('view-build');
   const run = path.join(root, '.planning', 'turbo', 'run');
   fs.mkdirSync(run, { recursive: true });
@@ -29,9 +29,9 @@ function buildLaneProject({ step = 'build', red = null, pendingRed = null, path:
   const slice = (st, fields = {}) => ({ state: st, plan: '', summary: '', base: null, sessions: [], pid: null, worktree: null, branch: null, links: [], merge: null, tests: null, question: null, ownerQuestion: null, reason: null, retries: 0, rebuilds: 0, salvage: [], leftover: null, at: {}, ...fields });
   if (state) {
     fs.writeFileSync(path.join(run, 'build-p5.json'), JSON.stringify({
-      v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, edges: [], order: ['05-01', '05-02', '05-03', '05-04'], red, pendingRed, hold: null, ...(limitWaits ? { limitWaits } : {}),
+      v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, ...(settings ? { settings } : {}), edges, order: ['05-01', '05-02', '05-03', '05-04'], red, pendingRed, hold: null, ...(limitWaits ? { limitWaits } : {}), ...(limitUnread ? { limitUnread } : {}),
       slices: {
-        '05-01': slice('merged', { tests: 'green' }),
+        '05-01': slice('merged', { tests: 'green', ...s1 }),
         '05-02': slice('running', { worktree: wt, pid: 777, sessions: [{ id: S2, role: 'builder', at: ago(6), transcript: t2 }], ...s2 }),
         '05-03': slice('owner', { question: 'ask-1' }),
         '05-04': slice('waiting'),
@@ -128,6 +128,30 @@ test("a build lane's view: step, active slices with their last action, the count
   assert.equal(viewOf(buildLaneProject({ state: false })).lanes[0].build.step, 'begin');
 });
 
+test('#62: a free seat and a ready slice, and no builder starts because a merge is being tested: status and the pane say so', () => {
+  const testing = { tests: null, merge: 'abc1234' };
+  const build = (o) => viewOf(buildLaneProject({ s1: testing, ...o })).lanes[0].build;
+  assert.deepEqual(build().untested, ['05-01']);
+  for (const rows of [buildRows, paneBuildRows]) {
+    assert.match(rows(build(), 'en')[0], / · 1 waiting · no new one starts until the tests after 05-01 are done · 1 waits for you$/);
+    assert.match(rows(build(), 'ru')[0], / · в очереди 1 · новые не запускаются, пока не закончатся тесты после 05-01 · ждут вас 1$/);
+  }
+  assert.ok(formatView(viewOf(buildLaneProject({ s1: testing }))).split('\n').includes('  Slices   ██░░░░░░░░  1 of 4 · 1 building · 1 waiting · no new one starts until the tests after 05-01 are done · 1 waits for you'));
+  // never when something else is the reason: the tests are over, no free seat, a slice that waits for another one, a red, the usage limit,
+  // a build that no longer runs
+  const none = (o, why) => assert.equal('untested' in build(o), false, why);
+  none({ s1: {} }, 'tested');
+  none({ settings: { build: { max_builders: 1 } } }, 'the seats as the running build has them');
+  none({ edges: [{ from: '05-02', to: '05-04', kind: 'depends', why: '' }] }, 'its predecessor is still built');
+  none({ red: { after: '05-01', tries: 1 } }, 'red');
+  none({ limitWaits: { 'slice 05-02': new Date(NOW.getTime() + 60000).toISOString() } }, 'the usage limit');
+  none({ step: 'review' }, 'past the build step');
+  assert.ok('untested' in build({ settings: { build: { max_builders: 1 } }, s2: { built: ago(1) } }), 'a slice that is built has given its seat back');
+  const gone = buildLaneProject({ s1: testing });
+  writeLaneStatus(gone.root, '5', 'failed', { reason: 'x' });
+  assert.equal('untested' in viewOf(gone).lanes[0].build, false);
+});
+
 test('the text view and the pane print the same build lines', async () => {
   const pane = await import('../mod/hooks/view-model.mjs');
   const base = viewOf(buildLaneProject());
@@ -152,6 +176,12 @@ test('the text view and the pane print the same build lines', async () => {
   assert.ok(formatView(off).split('\n').includes('  Slices   ██░░░░░░░░  1 of 4 · 1 building · 1 waiting · 1 waits for you · 2 tests red on purpose until a later part updates them'), formatView(off));
   assert.deepEqual(buildRows(off.lanes[0].build, 'ru')[0], 'Сборка: собираю куски · куски: слито 1 из 4 · собираются 1 · в очереди 1 · ждут вас 1 · красных по плану тестов: 2 (их обновит одна из следующих частей)');
   assert.deepEqual(pane.buildRows(off.lanes[0].build, 'ru')[0], buildRows(off.lanes[0].build, 'ru')[0]);
+  // v0.13.2: what no later part is known to update is said so, never promised
+  const loose = (unowned) => viewOf(buildLaneProject({ pendingRed: { after: '05-01', fresh: ['test/a.test.js > a', 'a', 'b'], unowned, at: '2026-01-05T00:00:00.000Z' } })).lanes[0].build;
+  assert.deepEqual([loose(['b']).redOffLoose, loose(['a', 'b', 'gone']).redOffLoose, loose([]).redOffLoose], [1, 2, undefined]);
+  for (const [b, en, ru] of [[loose(['b']), '1 test red on purpose until a later part updates it, 1 red test put off until the later parts are built', 'красных по плану тестов: 1 (их обновит одна из следующих частей), красных тестов отложено: 1 (до сборки следующих частей)'], [loose(['a', 'b']), '2 red tests put off until the later parts are built', 'красных тестов отложено: 2 (до сборки следующих частей)']]) {
+    for (const [lang, words] of [['en', en], ['ru', ru]]) for (const rows of [buildRows, pane.buildRows]) assert.ok(rows(b, lang)[0].endsWith(` · ${words}`), rows(b, lang)[0]);
+  }
   // v0.11.0: a session waits out the account's usage limit: the latest reset still ahead, at this machine's clock
   const hhmm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
   const ahead = NOW.getTime() + 90 * 60000;
@@ -164,6 +194,14 @@ test('the text view and the pane print the same build lines', async () => {
   assert.deepEqual(pane.buildRows(lim.lanes[0].build, 'ru')[0], buildRows(lim.lanes[0].build, 'ru')[0]);
   assert.deepEqual(pane.buildRows(lim.lanes[0].build, 'en')[0], buildRows(lim.lanes[0].build, 'en')[0]);
   assert.equal(viewOf(buildLaneProject({ limitWaits: { 'slice 05-02': new Date(NOW.getTime() - 1000).toISOString() } })).lanes[0].build.limitAt, null, 'a wait already over is not shown');
+  // v0.13.2: a wait whose reset turbo could not read names the next try, never a reset
+  const waits = { 'slice 05-02': new Date(ahead).toISOString(), 'step review': new Date(NOW.getTime() + 60000).toISOString() };
+  const blind = viewOf(buildLaneProject({ limitWaits: waits, limitUnread: { 'slice 05-02': true } }));
+  assert.deepEqual([blind.lanes[0].build.limitAt, blind.lanes[0].build.limitBlind], [hhmm(ahead), true]);
+  assert.ok(formatView(blind).split('\n').includes(`  waits for the account's usage limit to reset (turbo could not read when: it tries again about ${hhmm(ahead)}, then every hour; renewed sooner: turbo-run limit-reset)`), formatView(blind));
+  assert.match(buildRows(blind.lanes[0].build, 'ru')[0], /ждёт сброса лимита подписки \(когда именно, turbo прочитать не смог: пробует снова около \d\d:\d\d, дальше каждый час; если его обновили раньше: turbo-run limit-reset\)$/);
+  for (const lang of ['ru', 'en']) assert.deepEqual(pane.buildRows(blind.lanes[0].build, lang)[0], buildRows(blind.lanes[0].build, lang)[0]);
+  assert.equal('limitBlind' in viewOf(buildLaneProject({ limitWaits: waits, limitUnread: { 'step review': true } })).lanes[0].build, false, 'the latest wait is one with a reset');
   // #35: a build that no longer runs (its runner's record left by turbo-run stop twice) waits for nothing: the build
   // resumed later drops the waits of the run before
   const gone = buildLaneProject({ limitWaits: { 'slice 05-02': new Date(ahead).toISOString() } });

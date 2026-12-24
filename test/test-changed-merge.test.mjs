@@ -312,8 +312,9 @@ test('CLI: turbo-run test-changed --merge <sha>', async () => {
   assert.match(notMerge.stderr, /--merge needs a merge commit on this branch/);
 });
 
-// a test that compares the tree with a list: it names no source, so no change of one selects it
-const LISTED = `import { test } from 'node:test';\nimport assert from 'node:assert';\nimport fs from 'node:fs';\ntest('listed', () => assert.deepEqual(fs.readdirSync(new URL('../src/', import.meta.url)).sort(), JSON.parse(fs.readFileSync(new URL('./list.json', import.meta.url), 'utf8'))));\n`;
+// a test that compares the tree with a list: it names no source, so no change of one selects it (nor its directory: since
+// v0.13.2 a test that lists one by a path turbo can read runs for every file in it)
+const LISTED = `import { test } from 'node:test';\nimport assert from 'node:assert';\nimport fs from 'node:fs';\nconst SRC = new URL(['..', 'sr' + 'c', ''].join('/'), import.meta.url);\ntest('listed', () => assert.deepEqual(fs.readdirSync(SRC).sort(), JSON.parse(fs.readFileSync(new URL('./list.json', import.meta.url), 'utf8'))));\n`;
 const LISTS = [{ tests: ['test/tree.test.js'], files: ['test/list.json'] }];
 
 test('test.lists: a targeted run holds the tests of every list as well; without the setting the same merge passes them by', async () => {
@@ -348,7 +349,7 @@ test('test.lists: with several entries, an entry none of whose files changed run
   w('web/package.json', JSON.stringify({ name: 'web', type: 'module', scripts: { test: 'node --test' } }));
   w('web/src/c.js', 'export const c = 1;\n');
   w('web/test/c.test.js', TEST_OF('c'));
-  w('test/tree.test.js', LISTED.replace('../src/', '../web/src/'));
+  w('test/tree.test.js', LISTED.replace("'..', ", "'..', 'we' + 'b', "));
   w('test/list.json', '["c.js"]\n');
   w('package.json', JSON.stringify({ name: 't', type: 'module', scripts: { test: 'node --test test/*.test.js' } }));
   w('.planning/turbo/config.json', JSON.stringify({ test: { full, lists } }));
@@ -365,4 +366,75 @@ test('test.lists: with several entries, an entry none of whose files changed run
   // the root's test catches a file only web gained
   const sha = mergeIn(repo, () => { w('web/src/d.js', 'export const d = 1;\n'); w('web/test/d.test.js', TEST_OF('d')); });
   assert.equal(await r.run(sha), 1);
+});
+
+test('--merge: a dependency that is a folder of the project counts as one, though its package has another name', async () => {
+  const { repo, git, w } = greenRepo();
+  const pkg = (name, more) => JSON.stringify({ name, type: 'module', scripts: { test: 'node --test' }, ...more });
+  w('web/package.json', pkg('web', { dependencies: { '@app/shared': 'link:../shared', 'left-pad': '^1.0.0' } }));
+  w('web/src/use.js', "export const use = 1;\nexport const load = () => import('@app/shared');\nexport const pad = () => import('left-pad');\n");
+  w('web/test/use.test.js', TEST_OF('use'));
+  w('shared/package.json', pkg('shared-code'));
+  w('shared/index.js', 'export const s = 1;\n');
+  w('shared/left-pad.js', 'export const p = 1;\n');
+  w('shared/test/s.test.js', TEST_OF('s').replace('../src/s.js', '../index.js'));
+  w('shared/test/p.test.js', TEST_OF('p').replace('../src/p.js', '../left-pad.js'));
+  w('.planning/turbo/config.json', JSON.stringify({ test: { full: ['web', 'shared'].map((dir) => ({ dir, command: 'npm test' })) } }));
+  git('add', '-A'); git('commit', '-q', '-m', 'two packages');
+  const r = runner(repo);
+  assert.equal(await r.run(), 0, r.logs.join('\n'));
+  assert.equal(await r.run(mergeIn(repo, () => w('shared/index.js', 'export const s = 1; // again\n'))), 0);
+  assert.match(r.logs.at(-2), /web: targeted: 1 related test file\(s\)$/, 'nothing of web ran, though it imports the file');
+  assert.equal(await r.run(mergeIn(repo, () => w('shared/left-pad.js', 'export const p = 1; // again\n'))), 0);
+  assert.match(r.logs.at(-2), /web: skip: no changes that concern this entry/, 'a package from outside is none of the project\'s files');
+});
+
+test('--merge: a test that lists a directory runs for a file the merge brought into it, without test.lists', async () => {
+  const { repo, git, w } = greenRepo();
+  w('test/tree.test.js', LISTED.replace(/const SRC.*;\n/, '').replace('SRC', "new URL('../src/', import.meta.url)"));
+  w('test/list.json', '["a.js","b.js"]\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'a list');
+  const r = runner(repo);
+  assert.equal(await r.run(), 0);
+  const sha = mergeIn(repo, () => { w('src/new.js', 'export const fresh = 1;\n'); w('test/new.test.js', TEST_OF('fresh').replace('fresh.js', 'new.js')); });
+  assert.equal(await r.run(sha), 1, 'green until v0.13.2: only test/new.test.js ran');
+  assert.match(r.logs.at(-1), /targeted: 2 related test file\(s\)$/);
+});
+
+// RR-5 of the read of 0.13.1: scripts test:unit and test:e2e but no `test`, or a Python project with test.full left at its
+// default: every merge of a phase was green with no test run, and the first word of it was the phase's red full run
+test('--merge: tests that exist and no script to run them is no «nothing to run»; nor is a manifest npm or pnpm finds elsewhere', async () => {
+  const code = async (files, { full = 'npm test', change = 'src/b.js', phase = null } = {}) => {
+    const repo = tmpGitRepo();
+    const git = gitIn(repo);
+    const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), s); };
+    w('.planning/turbo/config.json', JSON.stringify({ test: { full } }));
+    for (const [f, s] of Object.entries(files)) w(f, s);
+    git('add', '-A'); git('commit', '-q', '-m', 'c1');
+    const env = phase ? { TURBO_PHASE_BASE: phase(git, () => mergeIn(repo, () => w('test/first.test.js', RED))) } : {};
+    const logs = [];
+    const r = await runTestChanged({ root: repo, env, stdio: 'ignore', log: (l) => logs.push(l), merge: mergeIn(repo, () => w(change, 'x\n')) });
+    return { r, text: logs.join('\n') };
+  };
+  const RED = 'throw new Error("red");\n';
+  for (const files of [{ 'package.json': JSON.stringify({ scripts: { 'test:unit': 'node --test' } }), 'src/a.test.js': RED }, { 'tests/test_a.py': 'def test_a():\n    assert False\n' }]) {
+    const { r, text } = await code(files);
+    assert.notEqual(r, 0, text);
+    assert.doesNotMatch(text, /has nothing to run/);
+  }
+  // tests an earlier merge of the same phase brought are not the project's own: they wait for the slice that makes the script.
+  // Told no base, or one that is no commit before the merge, turbo goes by the merge's first parent
+  const since = (git, first) => { const base = git('rev-parse', 'HEAD'); first(); return base; };
+  const own = await code({ 'readme.md': 'x\n' }, { phase: since });
+  assert.deepEqual([own.r, /skip: no package\.json yet/.test(own.text)], [0, true], own.text);
+  const had = await code({ 'src/a.test.js': RED }, { phase: since });
+  assert.notEqual(had.r, 0, had.text);
+  for (const phase of [(git, first) => first(), () => 'f'.repeat(40)]) assert.notEqual((await code({ 'src/a.test.js': RED }, { phase })).r, 0);
+  // an entry of a folder with no manifest runs the script of the folder above it
+  const up = await code({ 'package.json': JSON.stringify({ scripts: { test: 'node -e "process.exit(1)"' } }), 'api/readme.md': 'x\n' }, { full: [{ dir: 'api', command: 'npm test' }], change: 'api/a.js' });
+  assert.equal(up.r, 1, up.text);
+  // no test yet, or only a fixture's: nothing to run, as before
+  const none = await code({ 'package.json': JSON.stringify({ scripts: { dev: 'vite' } }), 'test/fixtures/demo/a.test.js': RED });
+  assert.equal(none.r, 0, none.text);
+  assert.match(none.text, /skip: package\.json has no test script yet: `npm test` has nothing to run/);
 });

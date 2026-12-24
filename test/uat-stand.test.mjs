@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
-import { isLoopbackUrl, standCheck, netViolations, prepareStand, readStandSecrets, cleanupStand, standDir, evidenceDir } from '../lib/uat-stand.mjs';
+import { isLoopbackUrl, standCheck, netViolations, prepareStand, readStandSecrets, cleanupStand, standDir, startStand, stopStand, evidenceDir } from '../lib/uat-stand.mjs';
 import { applyUatResults, parseUat, ownerRequest, ownerRequestFiles } from '../lib/uat.mjs';
+import { killTree } from '../lib/headless.mjs';
 import { msg } from '../lib/messages.mjs';
 import { UAT, HEAD } from './fixtures/uat-sample.mjs';
 
@@ -81,6 +82,47 @@ test('netViolations flags forbidden and non-loopback hosts and never echoes quer
   const bad = netViolations(['http://localhost:3000/a?token=s3cret', 'data:image/png;base64,xx', 'https://cdn.example.com/x.js?k=v', 'https://sub.api.example.com/p', ''], { forbiddenHosts: ['api.example.com'] });
   assert.deepEqual(bad, [{ url: 'https://cdn.example.com', why: 'not loopback' }, { url: 'https://sub.api.example.com', why: 'forbidden host' }]);
   assert.ok(!JSON.stringify(bad).includes('s3cret'));
+});
+
+// v0.13.2: the stand of a turbo-uat session that was ended lived on and kept its port; the next prepare removed the only
+// record of its pid
+test('prepareStand and cleanupStand stop the stand of the run before, never a process that only took its pid (v0.13.2)', async (t) => {
+  const root = tmpDir('stand');
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const gone = async (pid) => {
+    for (let i = 0; i < 100 && alive(pid); i++) await new Promise((r) => { setTimeout(r, 100); });
+    return !alive(pid);
+  };
+  const start = () => {
+    prepareStand(root, '3');
+    const { pid } = startStand(root, '3', { command: `"${process.execPath}" -e "setInterval(() => {}, 1000)"` });
+    t.after(() => killTree(pid));
+    assert.ok(alive(pid));
+    return pid;
+  };
+  const first = start();
+  prepareStand(root, '3');
+  assert.ok(await gone(first), 'stopped before its directory went');
+  const second = start();
+  cleanupStand(root, '3');
+  assert.ok(await gone(second));
+  // the file is older than the process that has the pid now: another's
+  const third = start();
+  const file = path.join(standDir(root, '3'), 'stand.pid');
+  const killed = [];
+  const old = new Date(Date.now() - 3600000);
+  fs.utimesSync(file, old, old);
+  assert.equal(stopStand(root, '3', { kill: (pid) => killed.push(pid) }), false);
+  assert.equal(stopStand(root, '3', { kill: (pid) => killed.push(pid), started: () => null }), false);
+  assert.deepEqual(killed, []);
+  assert.ok(alive(third));
 });
 
 test('prepareStand makes a fresh data dir and one-time creds; only the password counts as a secret', () => {

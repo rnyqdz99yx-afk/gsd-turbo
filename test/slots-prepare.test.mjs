@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { ISOLATED, gitIn, mainProject, slotFixture } from './helpers/slots.mjs';
-import { SlotRefused, slotGit, depsFile, freeSlot, jobBranch, listSlots, prepareSlot, readSlotRecord, releasePhaseDone, releaseSlot, removeSlot, setupSlots, slotForPhase, slotPath, sweepRemoving } from '../lib/slots.mjs';
+import { SlotRefused, slotGit, depsFile, depsPlan, freeSlot, jobBranch, listSlots, prepareSlot, readSlotRecord, releasePhaseDone, releaseSlot, removeSlot, setupSlots, slotForPhase, slotPath, sweepRemoving } from '../lib/slots.mjs';
 import { trustState, untrustSlot } from '../lib/trust.mjs';
 import { asideAllowed } from '../lib/prep.mjs';
 import { completePrepStep, nextPrepStep, readPrepProgress } from '../lib/phase-progress.mjs';
@@ -86,7 +86,13 @@ test('prepare never overwrites work: tracked changes, a file no job explains, a 
   fs.rmSync(path.join(s2, 'notes.txt'));
   prepareSlot(p.root, 2, { kind: 'phase', phase: '5' }, t.deps);
   fs.writeFileSync(path.join(s2, 'draft.js'), 'x');
-  releaseSlot(p.root, 2, { outcome: 'failed', config: t.config });
+  // v0.13.2: a release that names the job it ends leaves a slot that holds another one by now alone
+  for (const job of [{ kind: 'prep', phase: '5' }, { kind: 'phase', phase: '4' }, { kind: 'annotate', phase: null }]) {
+    assert.equal(releaseSlot(p.root, 2, { outcome: 'failed', config: t.config, job }).job.state, 'active', JSON.stringify(job));
+  }
+  assert.equal(readSlotRecord(s2).job.state, 'active');
+  releaseSlot(p.root, 2, { outcome: 'failed', config: t.config, job: { kind: 'phase', phase: '5' } });
+  assert.equal(readSlotRecord(s2).job.outcome, 'failed');
   refused(() => prepareSlot(p.root, 2, { kind: 'phase', phase: '6' }, t.deps), 'dirty', /\?\? draft\.js/);
   assert.equal(fs.readFileSync(path.join(s2, 'draft.js'), 'utf8'), 'x');
   assert.deepEqual(listSlots(p.root, t.config, t.deps).map((s) => s.state), ['dirty', 'dirty']);
@@ -135,6 +141,34 @@ test('dependencies: a package.json dependency change installs again without a lo
   assert.equal(next('8', '{ not json'), 'installed', 'a package.json that does not parse counts whole');
   assert.equal(next('9', null), 'unchanged');
   assert.equal(t.calls.length, 4);
+});
+
+// v0.13.2 (seen live: `npm ci` in a slice's worktree empties the slot's node_modules through the link to it)
+test('dependencies: packages that are gone under the same lockfile are installed again; an install that makes none is not repeated', () => {
+  for (const [file, others] of [['.package-lock.json', ['dep']], ['.modules.yaml', []], [null, ['dep']], [null, []]]) {
+    const { p, t, s1 } = ready({ files: LOCK });
+    const nm = path.join(s1, 'node_modules');
+    const deps = { ...t.deps, run: (command, o) => {
+      t.calls.push({ command, cwd: o.cwd });
+      const names = [...others, ...(file ? [file] : [])];
+      for (const n of names) {
+        fs.mkdirSync(nm, { recursive: true });
+        fs.writeFileSync(path.join(nm, n), '');
+      }
+      return { code: 0, tail: '' };
+    } };
+    const next = (phase) => {
+      releaseSlot(p.root, 1, { config: t.config });
+      return prepareSlot(p.root, 1, { kind: 'phase', phase }, deps).deps[0].action;
+    };
+    prepareSlot(p.root, 1, { kind: 'phase', phase: '3' }, deps);
+    assert.equal(next('4'), 'unchanged');
+    for (const n of fs.existsSync(nm) ? fs.readdirSync(nm) : []) fs.unlinkSync(path.join(nm, n));
+    const made = Boolean(file) || others.length > 0;
+    assert.equal(depsPlan(s1, t.config)[0].action, made ? 'install' : 'unchanged', `${file} ${others}`);
+    assert.equal(next('5'), made ? 'installed' : 'unchanged');
+    assert.equal(next('6'), 'unchanged');
+  }
 });
 
 test('a failed install or a linked node_modules refuses the job: the slot stays free, the deps record unchanged, the link target untouched', () => {
@@ -247,6 +281,42 @@ test('#40: a failed prep or annotate job\'s commits that touch only its own plan
   assert.equal(prepareSlot(p.root, 1, { kind: 'annotate' }, keep).kept.ref, `${ref}-2`);
   assert.deepEqual(keptRefs(s1), [`refs/turbo/kept/annotate-20261013T120000Z ${markup}`, `${ref} ${prep}`, `${ref}-2 ${second}`]);
   assert.equal(gitIn(s1, 'status', '--porcelain'), '');
+});
+
+// v0.13.2: a prep that died in the middle of its work leaves files it never committed. They read as changes no finished job
+// explains, so its slot was no free one for good, one slot fewer with each such death. What lies within the job's own
+// scope is committed on its branch first, and kept aside with it.
+test('a failed prep\'s uncommitted files within its own scope are kept aside like its commits; anything else keeps the slot', () => {
+  const { p, t, s1, s2 } = ready();
+  const keep = { ...t.deps, jobAllowed: asideAllowed };
+  const states = (deps) => listSlots(p.root, t.config, deps).map((s) => s.state);
+  const put = (dir, rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  const CTX = '.planning/phases/04-setup/04-CONTEXT.md';
+  prepareSlot(p.root, 1, { kind: 'prep', phase: '4' }, keep);
+  const log = commitIn(s1, { '.planning/phases/04-setup/04-NOTES.md': '# notes\n' }, 'docs(04): notes');
+  put(s1, CTX, '# half a context\n');
+  put(s1, '.planning/phases/04-setup/04-NOTES.md', '# notes, more\n');
+  assert.deepEqual(states(keep), ['busy', 'free']);
+  releaseSlot(p.root, 1, { outcome: 'failed', config: t.config });
+  assert.deepEqual([states(t.deps), states(keep)], [['dirty', 'free'], ['free', 'free']], 'only who knows the job\'s scope offers the slot');
+  const r = prepareSlot(p.root, 1, { kind: 'phase', phase: '3' }, keep);
+  assert.equal(r.kept.ref, 'refs/turbo/kept/prep-4-20261013T120000Z');
+  assert.deepEqual([gitIn(s1, 'show', `${r.kept.ref}:${CTX}`), gitIn(s1, 'show', `${r.kept.ref}:.planning/phases/04-setup/04-NOTES.md`), gitIn(s1, 'rev-parse', `${r.kept.ref}~1`)], ['# half a context', '# notes, more', log]);
+  assert.deepEqual([branchOf(s1), head(s1), gitIn(s1, 'status', '--porcelain', '--untracked-files=all')], ['turbo/p3', head(p.root), '']);
+  // a file outside its scope, or a phase's own leftovers: nothing is touched
+  prepareSlot(p.root, 2, { kind: 'prep', phase: '4' }, keep);
+  put(s2, CTX, '# half\n');
+  put(s2, 'src/x.js', 'x');
+  releaseSlot(p.root, 2, { outcome: 'failed', config: t.config });
+  assert.equal(states(keep)[1], 'dirty');
+  refused(() => prepareSlot(p.root, 2, { kind: 'phase', phase: '5' }, keep), 'dirty', /src\//);
+  assert.deepEqual([fs.readFileSync(path.join(s2, 'src', 'x.js'), 'utf8'), keptRefs(s2)], ['x', []]);
+  put(s1, '.planning/phases/03-x/03-CONTEXT.md', 'x');
+  releaseSlot(p.root, 1, { outcome: 'failed', config: t.config });
+  assert.equal(states(keep)[0], 'dirty', 'a phase\'s work is the owner\'s');
 });
 
 // A prep that stopped for the owner runs again on the owner's answers (lib/prep.mjs pendingJobs), its slot released

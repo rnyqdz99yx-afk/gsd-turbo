@@ -5,7 +5,7 @@ import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { buildRepo } from './helpers/build.mjs';
 import {
-  BuildStateDamaged, SLICE_STATES, buildStateFile, loadBuildState, newBuildState, nextReady, planGraph, saveBuildState, setSlice,
+  BuildStateDamaged, SLICE_STATES, buildStateFile, heldByTests, loadBuildState, newBuildState, nextReady, planGraph, saveBuildState, setSlice,
 } from '../lib/build-queue.mjs';
 
 const P = (id, more = {}) => ({ id, files: [`src/${id}.js`], ...more });
@@ -110,7 +110,7 @@ test('setSlice follows the table', () => {
     running: ['merged', 'owner', 'failed', 'blocked', 'waiting'],
     owner: ['running', 'waiting'],
     failed: ['waiting'],
-    blocked: ['waiting', 'merged'],
+    blocked: ['waiting', 'merged', 'running'],
     merged: ['waiting', 'done-before'],
     'done-before': [],
   };
@@ -195,6 +195,11 @@ test('nextReady: a diamond, the longest remaining chain first, seats', () => {
   assert.deepEqual(nextReady(seats), ['33-03', '33-04']);
   setSlice(seats, '33-02', 'owner', {}, now);
   assert.deepEqual(nextReady(seats), ['33-03', '33-04', '33-05'], 'an owner slice takes no seat');
+  // #62: a slice whose builder is done waits for its merge without a seat; told to finish it, it has one again
+  setSlice(seats, '33-02', 'running', { built: now.toISOString() }, now);
+  assert.deepEqual(nextReady(seats), ['33-03', '33-04', '33-05']);
+  setSlice(seats, '33-02', 'running', { built: null }, now);
+  assert.deepEqual(nextReady(seats), ['33-03', '33-04']);
 });
 
 test('nextReady stops', () => {
@@ -232,6 +237,36 @@ test('nextReady stops', () => {
   const d = stateOf(['33-01', '33-02'], [['33-01', '33-02']]);
   setSlice(d, '33-01', 'done-before', {}, now);
   assert.deepEqual(nextReady(d), ['33-02'], 'done-before counts as merged');
+});
+
+test('#62 nextReady while a merge is tested: only what needs nothing of it and can start from the last tested commit; heldByTests: what waits for those tests alone', () => {
+  const s = stateOf(['33-01', '33-02', '33-03', '33-04', '33-05'], [['33-01', '33-03'], ['33-02', '33-04']], { maxBuilders: 2 });
+  merge(s, '33-01');
+  setSlice(s, '33-02', 'dispatched', {}, now);
+  setSlice(s, '33-02', 'running', {}, now);
+  setSlice(s, '33-02', 'merged', { merge: 'm', tests: null }, now);
+  assert.deepEqual(nextReady(s), []);
+  const asked = [];
+  const fits = (no) => (id, preds) => {
+    asked.push([id, preds]);
+    return id !== no;
+  };
+  assert.deepEqual(nextReady(s, { fits: fits() }), ['33-03', '33-05']);
+  assert.deepEqual(asked, [['33-03', ['33-01']], ['33-05', []]], '33-04 needs the merge under test: not even asked about');
+  assert.deepEqual(nextReady(s, { maxBuilders: 1, fits: fits('33-03') }), ['33-05'], 'one that cannot start leaves its seat to the next');
+  s.slices['33-05'].waitsFor = ['33-02'];
+  assert.deepEqual(nextReady(s, { fits: fits() }), ['33-03'], 'a file of the merge under test');
+  assert.deepEqual(heldByTests(s), ['33-02']);
+  for (const id of ['33-03', '33-05']) setSlice(s, id, 'dispatched', {}, now);
+  assert.deepEqual(heldByTests(s), [], 'no seat is free');
+  assert.deepEqual(heldByTests(s, { maxBuilders: 3 }), ['33-02'], '33-04 waits for those tests');
+  assert.deepEqual(nextReady(s, { maxBuilders: 3, idle: ['33-03'], fits: fits() }), [], 'nothing else is ready');
+  s.red = { after: '33-02' };
+  assert.deepEqual([heldByTests(s, { maxBuilders: 3 }), nextReady(s, { maxBuilders: 3, fits: fits() })], [[], []]);
+  s.red = null;
+  setSlice(s, '33-02', 'merged', { tests: 'green' }, now);
+  assert.deepEqual([heldByTests(s, { maxBuilders: 3 }), nextReady(s, { maxBuilders: 3 })], [[], ['33-04']]);
+  assert.deepEqual(nextReady(s, { idle: ['33-03'] }), ['33-04'], 'a session that is over holds no seat');
 });
 
 test('a plan graph in a fresh state file from the repo', () => {

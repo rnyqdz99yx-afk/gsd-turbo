@@ -512,10 +512,10 @@ test('fix 1: a test only by directory runs when nothing imports it by path; a ru
     'test/helpers/h.mjs': "export { a } from '../../src/a.js'",
     'test/c.test.js': "import { a } from './helpers/h.mjs'",
   };
-  const p = { ...base, sourceFiles: Object.keys(files), testFiles: Object.keys(files).filter(isTestFile), readFile: (f) => files[f], changed: ['src/a.js'], marker: M('X') };
-  // every importer of '../src/a.js' mentions the stem `a`; a leaf is decided by the resolved import path
+  const p = { ...base, packages: [{ dir: '', testScript: 'node --test' }], sourceFiles: Object.keys(files), testFiles: Object.keys(files).filter(isTestFile), readFile: (f) => files[f], changed: ['src/a.js'], marker: M('X') };
+  // a leaf is decided by the resolved import path
   assert.deepEqual(planRun(p).groups.map((g) => g.args), [['--test', 'src/__tests__/a.js', 'test/a.mjs', 'test/b.test.js', 'test/c.test.js']], 'helpers/h.mjs is imported by path: a support file');
-  assert.ok(planRun({ ...p, changed: ['test/a.mjs'] }).groups[0].args.includes('test/a.mjs'), 'a changed leaf runs itself');
+  assert.equal(planRun({ ...p, changed: ['test/a.mjs'] }).mode, 'full', 'a changed leaf has no test but itself (until v0.13.2 every file that imported ../src/a.js passed for one)');
   const dot = { 'test/index.mjs': "import 'node:test'; import { a } from '../src/a.js'", 'test/d.test.js': "import { a } from '../src/a.js'; 'x.y'.split('.')" };
   assert.deepEqual(planRun({ ...base, testFiles: Object.keys(dot), readFile: (f) => dot[f], changed: ['src/a.js'], marker: M('X') }).groups.map((g) => g.args),
     [['--test', 'test/d.test.js', 'test/index.mjs']], "a bare '.' string is not a directory import of test/index.mjs");
@@ -636,17 +636,18 @@ const plan = (files, extra = {}) => {
 };
 const groupArgs = (r) => r.groups.map((g) => g.args);
 
-test('final B1: a changed fixture never covers itself; the consuming test runs in the full run', async () => {
+test('final B1: a changed fixture never covers itself; the consuming test runs', async () => {
   const { repo, git, w } = fixtureRepo({ 'test/fixtures/case1.js': 'export default 1;\n', 'test/fixtures.test.mjs': READDIR_TEST }, 'node --test test/*.test.mjs');
   const r = runner(repo);
   assert.equal(await r.run(), 0);
   w('test/fixtures/case1.js', 'export default 2;\n');
   git('commit', '-qam', 'break the fixture');
   assert.notEqual(await r.run(), 0, 'the consuming test runs and fails');
-  assert.equal(r.logs.at(-1), 'full: no related test for test/fixtures/case1.js');
+  // v0.13.2: the test lists the fixture's directory and loads what it finds there, so it is the fixture's test
+  assert.equal(r.logs.at(-1), 'targeted: 1 related test file(s)');
 });
 
-test('final B1: a fixture reached from a changed source is no test under node --test; the run is full', async () => {
+test('final B1: a fixture reached from a changed source is no test under node --test; the test that loads it runs', async () => {
   const { repo, git, w } = fixtureRepo({
     'src/a.js': 'export const a = 1;\n',
     'test/fixtures/case1.js': "export { a as default } from '../../src/a.js';\n",
@@ -658,7 +659,8 @@ test('final B1: a fixture reached from a changed source is no test under node --
   w('src/a.js', 'export const a = 2;\n');
   git('commit', '-qam', 'break the fixture through its source');
   assert.notEqual(await r.run(), 0, 'the consuming test runs and fails');
-  assert.equal(r.logs.at(-1), 'full: test/fixtures/case1.js is a test only by directory and does not import node:test');
+  // v0.13.2: the script's own glob says that the fixture is no test of its own; test/fixtures.test.mjs loads it
+  assert.equal(r.logs.at(-1), 'targeted: 2 related test file(s)');
 });
 
 test('final B1: pure decisions for fixtures and tests by directory', () => {
@@ -770,7 +772,7 @@ test('final B9: node default test names are tests', () => {
   for (const f of ['src/latest.js', 'src/contest.js', 'src/test.config.js', 'src/attest-x.js']) assert.ok(!isRunnableTest(f), f);
   for (const name of ['src/x_test.js', 'src/x-test.js', 'src/test-x.js', 'test.js']) {
     const files = { 'src/x.js': '', [name]: `import 'node:test'; import { x } from '${name === 'test.js' ? './src/x.js' : './x.js'}'`, 'test/y.test.js': "import { x } from '../src/x.js'" };
-    assert.deepEqual(groupArgs(plan(files, { changed: ['src/x.js'] })), [['--test', ...[name, 'test/y.test.js'].sort()]], name);
+    assert.deepEqual(groupArgs(plan(files, { changed: ['src/x.js'], packages: [{ dir: '', testScript: 'node --test' }] })), [['--test', ...[name, 'test/y.test.js'].sort()]], name);
   }
 });
 
@@ -808,7 +810,7 @@ test('final B12: a jest or vitest config that changes the test set, coverage or 
     ['jest', "module.exports = { testMatch: ['**/*.it.js'] }", 'testMatch'],
     ['jest', "module.exports = { testPathIgnorePatterns: ['/fixtures/'] }", 'testPathIgnorePatterns'],
     ['vitest run', 'export default defineConfig({ test: { typecheck: { enabled: true } } })', 'typecheck'],
-    ['vitest run', 'export default { test: { coverage: { thresholds: { lines: 80 } } } }', 'thresholds'],
+    ['vitest run', 'export default { test: { coverage: { enabled: true, thresholds: { lines: 80 } } } }', 'thresholds'],
     ['vitest run', "export default { test: { include: ['src/**/*.check.ts'] } }", 'include'],
     ['vitest run', "export default { test: { includeSource: ['src/**/*.ts'] } }", 'includeSource'],
     ['vitest', 'export default { test: { isolate: false } }', 'isolate'],
@@ -816,12 +818,15 @@ test('final B12: a jest or vitest config that changes the test set, coverage or 
     const r = planRun({ ...p, packages: pk(script), runnerConfig: cfg });
     assert.deepEqual([r.mode, r.reason], ['full', `${classifyScript(script).kind} config sets ${key}`], cfg);
   }
+  // v0.13.2: a threshold or a type check that nothing switches on is no part of `vitest run`: coverage is collected only on request
+  for (const cfg of ['export default { test: { coverage: { thresholds: { lines: 80 } } } }', 'export default { test: { coverage: { enabled: false, thresholds: { lines: 80 } }, isolate: true } }']) assert.equal(planRun({ ...p, packages: pk('vitest run'), runnerConfig: cfg }).mode, 'targeted', cfg);
+  assert.equal(planRun({ ...p, packages: pk('jest'), runnerConfig: '{"coverageThreshold":{"global":{"lines":80}}}' }).mode, 'targeted');
   assert.equal(planRun({ ...p, packages: pk('jest'), runnerConfig: "module.exports = { testEnvironment: 'node' }" }).mode, 'targeted');
   assert.equal(planRun({ ...p, runnerConfig: '{"coverageThreshold":{}}' }).mode, 'targeted', 'node --test reads no jest config');
 });
 
 test('final B12: runTestChanged reads the jest config from package.json and from jest.config.*', async () => {
-  for (const [jestKey, configFile, key] of [[{ coverageThreshold: { global: { lines: 90 } } }, null, 'coverageThreshold'], [undefined, "module.exports = { testMatch: ['**/*.it.js'] };\n", 'testMatch']]) {
+  for (const [jestKey, configFile, key] of [[{ collectCoverage: true, coverageThreshold: { global: { lines: 90 } } }, null, 'coverageThreshold'], [undefined, "module.exports = { testMatch: ['**/*.it.js'] };\n", 'testMatch, and `jest --listTests --json` could not say which files are its tests (exit code 1)']]) {
     const repo = tmpGitRepo();
     const git = gitIn(repo);
     const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), s); };
@@ -891,7 +896,8 @@ test('follow-up 2: a test reading docs/ never stands in for the alias consumer o
   w('src/util.js', 'export const u = 2;\n');
   git('commit', '-qam', 'break util');
   assert.notEqual(await r.run(), 0, 'the alias consumer runs and fails');
-  assert.equal(r.logs.at(-1), 'full: no related test for src/util.js');
+  // (until #61 every test ran for it: turbo did not read package.json's imports; without that file, as in the test above, it still does)
+  assert.equal(r.logs.at(-1), 'targeted: 1 related test file(s)');
 });
 
 test('follow-up 2: braces in a prefix-flag value are never carried (bash expands them in the full run)', async (t) => {
@@ -953,26 +959,63 @@ test('multi: each entry is planned on its own, relative to its directory, and ru
   assert.deepEqual([none.server.mode, none.server.reason], ['full', 'unknown test runner in server'], 'no package.json of its own');
 });
 
-test('multi: a change outside an entry that the entry\'s files mention or import makes that entry run full', () => {
+// v0.13.2 (H6-7, H6-12: in six real phases 248 of 248 runs of two nested packages were full, nearly all because one file of
+// the package named one the merge had changed elsewhere): the entry's tests among the files that lead to it run
+test('multi: a change outside an entry that its files lead to runs the entry\'s tests among them; full only when none of them is a test', () => {
   const files = { 'server/test/shared.test.js': "import '../../src/core.js'" };
   const r = plansOf(multi(['src/core.js'], { files }));
   assert.equal(r[''].mode, 'targeted');
-  assert.deepEqual([r.server.mode, r.server.reason], ['full', 'server/test/shared.test.js reaches src/core.js, changed outside this entry']);
-  assert.deepEqual(r.server.groups, [{ cwd: 'server', cmd: 'npm test', args: [], shell: true }]);
-  assert.equal(r.app.mode, 'skip', 'an entry that does not mention it is not affected');
+  assert.deepEqual([r.server.mode, r.server.groups], ['targeted', [{ cwd: 'server', cmd: process.execPath, args: ['--test', 'test/shared.test.js'], shell: false }]]);
+  assert.equal(r.app.mode, 'skip', 'an entry that does not lead there is not affected');
   // and the other way round: the root imports a nested package's file
-  const back = plansOf(multi(['app/src/view.js'], { files: { 'test/view-use.test.js': "import '../app/src/view.js'" } }));
-  assert.deepEqual([back[''].mode, back[''].reason], ['full', 'test/view-use.test.js reaches app/src/view.js, changed outside this entry']);
+  const wide = multiPkgs({ '': { testScript: 'node --test "test/*.test.js"' } });
+  const back = plansOf(multi(['app/src/view.js'], { packages: wide, files: { 'test/view-use.test.js': "import '../app/src/view.js'" } }));
+  assert.deepEqual([back[''].mode, back[''].groups.map((g) => g.args)], ['targeted', [['--test', 'test/view-use.test.js']]]);
   assert.equal(back.app.mode, 'targeted');
-  // through a file of another entry: app imports server's barrel, which imports the root file
+  // a test the entry's script does not run is nothing to it
+  assert.equal(plansOf(multi(['app/src/view.js'], { files: { 'test/view-use.test.js': "import '../app/src/view.js'" } }))[''].mode, 'skip');
+  // through a file of another entry: app imports server's barrel, which imports the root file. No test of server leads there
   const chain = plansOf(multi(['src/core.js'], { files: { 'server/src/index.js': "export * from '../../src/core.js'", 'app/src/view.js': "import '../../server/src/index.js'" } }));
-  assert.deepEqual([chain.app.mode, chain.app.reason], ['full', 'app/src/view.js reaches src/core.js, changed outside this entry']);
+  assert.deepEqual([chain.app.mode, chain.app.groups.map((g) => g.args)], ['targeted', [['--test', 'test/view.test.js']]]);
+  assert.deepEqual([chain.server.mode, chain.server.reason], ['full', 'server/src/index.js reaches src/core.js, changed outside this entry']);
   // a workspace import by package name, of the changed file's package or of one that reaches it
   const pk = multiPkgs({ server: { name: '@demo/server' } });
   const byName = plansOf(multi(['server/src/store.js'], { packages: pk, files: { 'app/src/view.js': "import { store } from '@demo/server/lib'" } }));
-  assert.deepEqual([byName.app.mode, byName.app.reason], ['full', 'app/src/view.js imports @demo/server (server/src/store.js changed)']);
+  assert.deepEqual([byName.app.mode, byName.app.groups.map((g) => g.args)], ['targeted', [['--test', 'test/view.test.js']]]);
   const viaName = plansOf(multi(['src/core.js'], { packages: pk, files: { 'server/src/index.js': "export * from '../../src/core.js'", 'app/src/view.js': "import '@demo/server'" } }));
-  assert.deepEqual([viaName.app.mode, viaName.app.reason], ['full', 'app/src/view.js imports @demo/server (src/core.js changed)']);
+  assert.deepEqual(viaName.app.groups.map((g) => g.args), [['--test', 'test/view.test.js']]);
+});
+
+test('multi: the tests chosen for a change outside the entry pass every gate of a targeted run; the other full rules hold', () => {
+  const files = { 'server/test/shared.test.js': "import '../../src/core.js'" };
+  const hooks = plansOf(multi(['src/core.js'], { files, packages: multiPkgs({ server: { hooks: ['pretest'] } }) }));
+  assert.deepEqual([hooks.server.mode, hooks.server.reason], ['full', 'src/core.js changed outside server, where this command may also run tests']);
+  const jest = plansOf(multi(['src/core.js'], { files: { 'server/test/shared.test.mjs': "import '../../src/core.js'" }, packages: multiPkgs({ server: { testScript: 'jest' } }) }));
+  assert.deepEqual([jest.server.mode, jest.server.reason], ['full', 'test/shared.test.mjs is outside the jest default test match']);
+  // with the entry's own change: one run of both
+  const both = plansOf(multi(['src/core.js', 'server/src/store.js'], { files }));
+  assert.deepEqual(both.server.groups.map((g) => g.args), [['--test', 'test/shared.test.js', 'test/store.test.js']]);
+  const ownFull = plansOf(multi(['src/core.js', 'server/src/lone.js'], { files: { ...files, 'server/src/lone.js': '' } }));
+  assert.deepEqual([ownFull.server.mode, ownFull.server.reason], ['full', 'no related test for src/lone.js']);
+  const config = plansOf(multi(['src/core.js', 'app/package.json'], { files }));
+  assert.deepEqual([config.server.mode, config.server.reason], ['full', 'dependency or config file changed: app/package.json']);
+  // a file a flag loads before every test
+  const setup = plansOf(multi(['src/core.js'], { files: { ...files, 'server/setup.mjs': "import '../src/core.js'" }, packages: multiPkgs({ server: { testScript: 'node --import=./setup.mjs --test' } }) }));
+  assert.deepEqual([setup.server.mode, setup.server.reason], ['full', 'src/core.js reaches setup.mjs, loaded by --import']);
+});
+
+test('multi: a document changed outside an entry runs the entry\'s tests that read it, never the entry in full', () => {
+  // H6-7: every slice brings its own SUMMARY, and one script of the package holds '.planning'
+  const files = {
+    '.planning/STATE.md': '', '.planning/phases/01-a/01-01-SUMMARY.md': '',
+    'server/scripts/x.js': "const dir = path.join(root, '.planning'); fs.readdirSync(dir)",
+    'server/test/state.test.js': "fs.readFileSync(new URL('../../.planning/STATE.md', import.meta.url))",
+  };
+  const summary = plansOf(multi(['server/src/store.js', '.planning/phases/01-a/01-01-SUMMARY.md'], { files }));
+  assert.deepEqual(summary.server.groups.map((g) => g.args), [['--test', 'test/store.test.js']], 'full until v0.13.2');
+  assert.equal(plansOf(multi(['.planning/phases/01-a/01-01-SUMMARY.md'], { files })).server.mode, 'skip');
+  const state = plansOf(multi(['.planning/STATE.md'], { files }));
+  assert.deepEqual(state.server.groups.map((g) => g.args), [['--test', 'test/state.test.js']]);
 });
 
 test('multi review 1: an entry\'s own change selects the entry\'s tests that reach it through another entry\'s files', () => {
@@ -1007,9 +1050,9 @@ test('multi review 3: a relative import of a package directory reaches every fil
   // '../server' resolves through server/package.json "main", which an index.* rule never sees
   const main = plansOf(multi(['server/src/main.js'], {
     files: { 'server/src/main.js': '', 'server/test/main.test.js': "import '../src/main.js'", 'test/e2e.test.js': "import '../server'" },
-    packages: multiPkgs({ server: { main: 'src/main.js' } }),
+    packages: multiPkgs({ '': { testScript: 'node --test "test/*.test.js"' }, server: { main: 'src/main.js' } }),
   }));
-  assert.deepEqual([main[''].mode, main[''].reason], ['full', 'test/e2e.test.js reaches server/src/main.js, changed outside this entry']);
+  assert.deepEqual([main[''].mode, main[''].groups.map((g) => g.args)], ['targeted', [['--test', 'test/e2e.test.js']]]);
   // a package that is no entry, built to dist/: its sources reach whoever imports its directory
   const shared = plansOf(multi(['shared/src/x.js'], {
     files: { 'shared/package.json': '{}', 'shared/src/x.js': '', 'server/app.js': "const s = require('../shared');" },

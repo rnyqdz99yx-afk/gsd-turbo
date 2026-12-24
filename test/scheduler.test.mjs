@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { comparePhase, nextPhase, relaunchDecision, isFinished, inRange, rangeBlocker, rangeLabel, ANY_AREA, annotationOf, areaClashes, areasOverlap, criticalPath, maskPrefix, pickPhases } from '../lib/scheduler.mjs';
+import { comparePhase, cycleOf, nextPhase, relaunchDecision, isFinished, inRange, rangeBlocker, rangeLabel, ANY_AREA, annotationOf, areaClashes, areasOverlap, criticalPath, maskPrefix, pickPhases } from '../lib/scheduler.mjs';
 
 const P = (number, deps = [], complete = false) => ({ number, deps, complete });
 // checked off in the ROADMAP and fully implemented, but GSD reports it unfinished (verification stale)
@@ -247,4 +247,13 @@ test('review I5: extglob groups and .. segments never give a false no-overlap; a
   assert.equal(areasOverlap(['src/+(a)/**'], ['src/a/b.ts']), true);
   assert.equal(areasOverlap(['src/../lib/x.ts'], ['lib/x.ts']), true);
   assert.deepEqual(annotationOf({ fresh: true, phases: { 3: { areas: [], gates: [], confidence: 'high' } } }, '3'), { areas: ['**'], gates: [] });
+});
+
+test('cycleOf: the unfinished phases that wait on each other in a loop, never the ones behind it; a finished one breaks it', () => {
+  // an inserted phase 36.1 after 37, and 37 after 36.1; 38 waits behind them, 36 has work of its own
+  const phases = [P('36'), P('36.1', ['37']), P('37', ['36.1']), P('38', ['37'])];
+  assert.deepEqual(cycleOf(phases), ['36.1', '37']);
+  assert.deepEqual(cycleOf(phases.map((p) => (p.number === '37' ? { ...p, complete: true } : p))), []);
+  assert.deepEqual(cycleOf([P('1'), P('2', ['1']), P('3', ['1', '2'])]), []);
+  assert.deepEqual(cycleOf([P('10', ['2']), P('2', ['7']), P('7', ['10']), P('3', ['3']), P('4', ['9'])]), ['2', '3', '7', '10']);
 });

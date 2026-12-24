@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpDir } from './helpers/tmp.mjs';
 import { BROWSER_MATCHER, GUARD_MATCHER, decodeGuardArg, encodeGuardArg, guardCommand, guardDecision, guardHooks, hookOutput, readStdin, windowsPath } from '../lib/lane-guard.mjs';
 import { GUARD_SCRIPT, buildBgArgs } from '../lib/claude.mjs';
+const NO_BOT = { TURBO_TELEGRAM_TOKEN: '', TURBO_TELEGRAM_CHAT: '' }; // v0.13.2: lib/telegram-env.mjs
 
 // Smoke F2: GSD executors in lanes wrote TDD captures into the folder above the slots (the owner's Desktop); the write
 // guard denies a file tool's write outside the lane's checkout, its temp directory and the control root's .planning/turbo.
@@ -218,5 +219,5 @@ test('a lane launch gets the guard over its checkout, temp directory and control
   const matchers = (more) => settings(more).hooks.PreToolUse.map((e) => e.matcher);
   assert.deepEqual(matchers({ tmpDir: tmp, controlRoot: control, cwd: slot }), [GUARD_MATCHER, BROWSER_MATCHER]);
   for (const more of [{ tmpDir: tmp, cwd: slot, guard: false }, { cwd: slot }, { tmpDir: tmp }]) assert.deepEqual(matchers(more), [BROWSER_MATCHER], JSON.stringify(more));
-  assert.deepEqual(s.env, { TURBO_LANE: '1', TMP: tmp, TEMP: tmp, TMPDIR: tmp, TURBO_CONTROL_ROOT: control });
+  assert.deepEqual(s.env, { ...NO_BOT, TURBO_LANE: '1', TMP: tmp, TEMP: tmp, TMPDIR: tmp, TURBO_CONTROL_ROOT: control });
 });

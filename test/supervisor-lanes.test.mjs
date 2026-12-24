@@ -1,12 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { A, P, annotated, freshLanes, lanesHarness } from './helpers/lanes.mjs';
-import { tick } from '../lib/supervisor.mjs';
+import { resumableLanes, tick } from '../lib/supervisor.mjs';
+import { mergeState } from '../lib/merge.mjs';
+import { STEPS, nextStep, readProgress } from '../lib/phase-progress.mjs';
 import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { laneSessionName } from '../lib/claude.mjs';
 import { requestResume, writeAttend } from '../lib/attend.mjs';
+import { liveAnswer, readAnswers, readQuestions, writeAnswers, writeQuestions } from '../lib/questions.mjs';
 import { acquireGate, releaseGate } from '../lib/gate-locks.mjs';
 import { msg } from '../lib/messages.mjs';
+import { nextLine } from '../lib/lanes-state.mjs';
 
 test('two independent phases start together, each in its own slot, with the control root in its session; the dependent one waits (spec §5, §13)', async () => {
   const h = lanesHarness({ phases: [P('1'), P('2'), P('3', ['1'])], lanes: annotated({ 1: A('src/a/**'), 2: A('src/b/**'), 3: A('src/a/**') }) });
@@ -626,4 +632,233 @@ test('a held merge whose redo finds the lane\'s head no longer in main relaunche
   h.advance(1);
   s = await tick(s, h.ctx);
   assert.deepEqual(h.merges, ['1 again', '1']);
+});
+
+// A live run's reader, 2026-12-24: run/p<N>-merge.json of a merged phase says released for ever. A new milestone that
+// counts its phases from 1 again (or a phase opened again in ROADMAP.md) met it: the lane just opened read as merged, «done»
+// went to the owner without a session, its slot kept the job, and the next check took the next slot.
+for (const left of ['released', 'held after the merge, closed by hand']) {
+  test(`a phase whose number was merged once before starts anew (${left}): what is left of the old one is set aside, one slot is used`, async () => {
+    const h = lanesHarness({ phases: [P('1')], merge: () => ({ outcome: 'wait', reason: 'w' }) });
+    h.ctx.deps.mergeState = mergeState;
+    const run = (name) => path.join(h.root, '.planning', 'turbo', 'run', name);
+    fs.mkdirSync(run('build-p1'), { recursive: true });
+    fs.writeFileSync(run('build-p1/tests.log'), 'old');
+    const old = left === 'released' ? { state: 'released' } : { state: 'needs-owner', afterMerge: true, reason: HELD };
+    fs.writeFileSync(run('p1-merge.json'), JSON.stringify({ v: 1, phase: '1', completed: true, readyAt: '2025-12-01T00:00:00.000Z', at: '2025-12-01T01:00:00.000Z', ...old }));
+    fs.writeFileSync(run('build-p1.json'), '{}');
+    fs.writeFileSync(run('phase-p1.json'), JSON.stringify({ phase: '1', done: STEPS }));
+    let s = await tick(freshLanes(), h.ctx);
+    for (let i = 0; i < 4; i++) {
+      h.advance(1);
+      s = await tick(s, h.ctx);
+    }
+    assert.deepEqual([h.launched.length, h.notes.map((x) => x.key), h.prepared.length], [1, [], 1], h.logs.join('\n'));
+    assert.deepEqual([s.lanes['1'].sessionId, h.slots.map((x) => x.job?.state ?? null)], ['s1', ['active', null, null]]);
+    assert.equal(nextStep(readProgress(h.root, '1')), 'freshness', 'the old steps are not this phase\'s');
+    assert.deepEqual(['p1-merge.json', 'build-p1.json', 'phase-p1.json', 'build-p1'].filter((n) => fs.existsSync(run(n))), []);
+    const [aside] = fs.readdirSync(run('old'));
+    assert.deepEqual(fs.readdirSync(run(`old/${aside}`)).sort(), ['build-p1', 'build-p1.json', 'p1-merge.json', 'phase-p1.json'], 'nothing is deleted');
+  });
+}
+
+// The same number, the answers: the old phase's plans made the same question ids, and a stop at the new phase's checkpoint got
+// what the owner had said to another question. What was asked or answered since the old phase was merged is the new one's.
+test('a phase whose number was merged once before takes no answer of the old one; what was asked and answered ahead for it stays', async () => {
+  const h = lanesHarness({ phases: [P('1')], merge: () => ({ outcome: 'wait', reason: 'w' }) });
+  h.ctx.deps.mergeState = mergeState;
+  const run = path.join(h.root, '.planning', 'turbo', 'run');
+  fs.mkdirSync(run, { recursive: true });
+  const [before, merged, after] = ['2025-12-01T00:00:00.000Z', '2025-12-01T01:00:00.000Z', '2025-12-20T00:00:00.000Z'];
+  fs.writeFileSync(path.join(run, 'p1-merge.json'), JSON.stringify({ v: 1, phase: '1', completed: true, state: 'released', at: merged }));
+  const q = (id, askedAt) => ({ id, phase: '1', kind: 'decision', question: `Question ${id}?`, context: '', options: [{ label: 'A', description: '' }, { label: 'B', description: '' }], state: 'answered', source: 'plan', rev: 1, askedAt });
+  const a = (id, at) => ({ id, option: 1, answer: 'A', label: 'A', by: 'session', at, rev: 1 });
+  writeQuestions(h.root, '1', [q('01-01-t1', before), q('01-02-t1', after)]);
+  writeAnswers(h.root, '1', [a('01-01-t1', before), a('01-02-t1', after)]);
+  const kept = path.join(run, 'p1-owner-answers.md');
+  fs.writeFileSync(kept, 'the old prep');
+  fs.utimesSync(kept, new Date(before), new Date(before));
+  await tick(freshLanes(), h.ctx);
+  assert.equal(h.launched.length, 1);
+  const answers = readAnswers(h.root, '1');
+  assert.deepEqual(['01-01-t1', '01-02-t1'].map((id) => liveAnswer(answers, id)?.answer ?? null), [null, 'A']);
+  assert.equal(answers.length, 2, 'kept in the file');
+  assert.deepEqual(readQuestions(h.root, '1').map((x) => x.id), ['01-02-t1']);
+  assert.equal(fs.existsSync(kept), false);
+  assert.ok(h.logs.some((l) => l.startsWith('phase 1: 1 answer(s) to the questions of the phase that had this number no longer count')), h.logs.join('\n'));
+});
+
+test('a slot an earlier run took for a phase whose number was merged before (no lane names it): the start resumes the phase there, not its old end', async () => {
+  const h = lanesHarness({ phases: [P('1')], merge: () => ({ outcome: 'wait', reason: 'w' }) });
+  h.ctx.deps.mergeState = mergeState;
+  const file = path.join(h.root, '.planning', 'turbo', 'run', 'p1-merge.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const put = (at) => fs.writeFileSync(file, JSON.stringify({ v: 1, phase: '1', state: 'released', at }));
+  h.slots[0].job = { kind: 'phase', phase: '1', branch: 'turbo/p1', state: 'active', startedAt: h.at() };
+  put('2025-12-01T01:00:00.000Z');
+  const lanes = resumableLanes(freshLanes(), null, h.ctx);
+  const s = await tick({ ...freshLanes(), lanes }, h.ctx);
+  assert.deepEqual([h.launched.length, h.notes, s.lanes['1']?.sessionId], [1, [], 's1'], h.logs.join('\n'));
+  // merged from this very slot while no supervisor ran: its end is its own
+  const m = lanesHarness({ phases: [P('1', [], true)], merge: () => ({ outcome: 'wait', reason: 'w' }) });
+  m.ctx.deps.mergeState = () => ({ state: 'released', at: new Date(Date.parse(m.at()) + 60000).toISOString() });
+  m.slots[0].job = { kind: 'phase', phase: '1', branch: 'turbo/p1', state: 'active', startedAt: m.at() };
+  await tick({ ...freshLanes(), lanes: resumableLanes(freshLanes(), null, m.ctx) }, m.ctx);
+  assert.deepEqual([m.launched.length, m.notes[0]?.key], [0, 'phaseDone']);
+});
+
+// The same reader: turbo-run stop, start --only 2 (phase 1 half done, its slot kept, its lane no longer recorded), and once
+// that run had finished a plain start: the slots were not looked through after a finished run, so phase 1 began anew in
+// another slot, from the main branch, with its steps recorded as done.
+test('a start after a finished run of other phases takes up the half-done phase in the slot that holds it', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2')], lanes: annotated({ 1: A('a/**'), 2: A('b/**') }) });
+  h.phases = [h.phases[0]];
+  let s = await tick(freshLanes(), h.ctx);
+  h.phases = [P('1'), P('2')];
+  h.agents = []; // turbo-run stop
+  const only = { from: '2', to: '2' };
+  s = { ...freshLanes(), range: only, lanes: resumableLanes(s, only, h.ctx) };
+  assert.deepEqual(s.lanes, {});
+  s = await tick(s, h.ctx);
+  assert.deepEqual([Object.keys(s.lanes), s.lanes['2'].slot], [['2'], 2]);
+  h.phases[1].complete = true;
+  writeLaneStatus(h.root, '2', 'done', { at: h.at() });
+  h.agents = [];
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.finished, s.lanes], [true, {}], h.logs.join('\n'));
+  // turbo-run start: the whole milestone
+  const lanes = resumableLanes(s, null, h.ctx);
+  assert.deepEqual([lanes['1']?.slot, lanes['1']?.launch], [1, 'resume'], h.logs.join('\n'));
+  s = await tick({ ...freshLanes(), lanes }, h.ctx);
+  assert.deepEqual([h.launched.at(-1).cwd, h.launched.at(-1).prompt.startsWith('Resume phase 1.')], [h.slots[0].path, true]);
+  assert.deepEqual(h.prepared.map((p) => [p[0], p[2]]), [[1, '1'], [2, '2']], 'no other slot is prepared for it');
+});
+
+// The same reader: a slot left with uncommitted files by a job that died is no free slot, so nothing ever tried to prepare
+// it, its refusal never came, and with no other slot the run stood still without a word (100 hours in the trial).
+test('a slot no job can use is told to the owner once while a phase waits for a slot, and named in the state until it is usable again', async () => {
+  const h = lanesHarness({ phases: [P('1')], slots: 1, maxLanes: 1 });
+  h.bad[1] = { state: 'dirty', dirty: ['?? src/half.js'] };
+  let s = await tick(freshLanes(), h.ctx);
+  const why = `slot 1 has changes no finished job explains (?? src/half.js): nothing was changed; look at ${h.slots[0].path}`;
+  assert.deepEqual(h.notes, [{ key: 'slotRefused', vars: { k: 1, why, minutes: 10 } }]);
+  assert.equal(s.slotRefused[1].why, why, 'what turbo-run wait and status say');
+  for (let i = 0; i < 5; i++) {
+    h.advance(30);
+    s = await tick(s, h.ctx);
+  }
+  assert.equal(h.notes.length, 1, 'once');
+  assert.deepEqual(s.next, { phase: '1', why: 'slots', waitsFor: [] });
+  // the owner cleaned it: the very next check uses it
+  delete h.bad[1];
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([Object.keys(s.lanes), s.slotRefused?.[1]], [['1'], undefined]);
+  // one git cannot read, and one that is not there
+  const b = lanesHarness({ phases: [P('1')], slots: 3, maxLanes: 2 });
+  b.bad[3] = { state: 'foreign' };
+  b.bad[1] = { state: 'broken', why: 'git status failed: bad config line 1' };
+  b.bad[2] = { state: 'missing' };
+  await tick(freshLanes(), b.ctx);
+  assert.deepEqual(b.notes.map((x) => [x.vars.k, x.vars.why]), [
+    [1, `slot 1 cannot be read (git status failed: bad config line 1): nothing was changed; look at ${b.slots[0].path}`],
+    [2, `slot 2 does not exist (${b.slots[1].path}): turbo-run lanes setup`],
+  ]);
+});
+
+test('max_lanes 1 and a run of phase 2 alone while the only slot holds the half-done phase 1: the owner is told what holds it', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2')], slots: 1, maxLanes: 1 });
+  h.slots[0].job = { kind: 'phase', phase: '1', branch: 'turbo/p1', state: 'active' };
+  const range = { from: '2', to: '2' };
+  let s = await tick({ ...freshLanes(), range, lanes: resumableLanes(freshLanes(), range, h.ctx) }, h.ctx);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.notes.map((x) => [x.key, x.vars.why]), [['slotRefused', 'slot 1 holds phase 1 on turbo/p1, which this run does not go on with: its work stays there until a start that includes it (turbo-run stop, then turbo-run start --all)']]);
+  // a slot whose lane runs is no such slot
+  const two = lanesHarness({ phases: [P('1'), P('2')], slots: 1, maxLanes: 2, lanes: annotated({ 1: A('a/**'), 2: A('b/**') }) });
+  s = await tick(freshLanes(), two.ctx);
+  s = await tick(s, two.ctx);
+  assert.deepEqual([Object.keys(s.lanes), two.notes, s.next.why], [['1'], [], 'slots']);
+});
+
+test('a loop between phases is named in the log while other lanes still run, and the run\'s end names the loop alone, not what waits behind it', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2', ['3']), P('3', ['2']), P('4', ['3'])] });
+  let s = await tick(freshLanes(), h.ctx);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1']);
+  const said = h.logs.filter((l) => /wait on each other in a loop/.test(l));
+  assert.equal(said.length, 1, h.logs.join('\n'));
+  assert.match(said[0], /^phases 2, 3 wait on each other in a loop/);
+  assert.deepEqual(h.notes, []);
+  h.phases[0].complete = true;
+  h.agentOf('1').state = 'done';
+  writeLaneStatus(h.root, '1', 'done', { at: h.at() });
+  s = await tick(s, h.ctx);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(h.notes.filter((x) => x.key === 'noReadyPhase').map((x) => x.vars), [{ phases: '2, 3' }]);
+});
+
+test('a build that ends at each start is stopped with the error of its log, not only as «no progress»', async () => {
+  const h = lanesHarness({ phases: [P('1')] });
+  const live = new Set();
+  let pid = 4242;
+  h.ctx.deps.build = {
+    pathFor: () => ({ build: true, why: '' }), running: () => null, alive: (l) => live.has(l.pid), stop: () => {},
+    launch: () => ({ pid: ++pid }), started: () => true, lastError: (phase) => `Error: phase ${phase}: findingsPath is required`,
+  };
+  let s = await tick(freshLanes(), h.ctx);
+  for (let i = 0; i < 6 && !s.lanes['1'].halted; i++) {
+    h.advance(1);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([s.lanes['1'].halted.why, s.lanes['1'].halted.error], ['noProgress', 'Error: phase 1: findingsPath is required']);
+  assert.equal(h.notes.find((x) => x.key === 'laneStopped').vars.error, 'Error: phase 1: findingsPath is required');
+});
+
+// v0.13.2 (journal of a live run): a session had the main folder on a branch of its own when the next phase came due
+test('the main folder on another branch than the run\'s: nothing new starts, told once with both branches; back on it, the phase starts', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2')], slots: 2, maxLanes: 1, merge: () => ({ outcome: 'merged', sha: 'a'.repeat(40) }) });
+  let on = 'main';
+  h.ctx.deps.slots.branches = () => ({ on, jobs: h.slots.some((x) => x.job?.state === 'active') ? 'main' : null });
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1']);
+  on = 'fix/x';
+  h.phases[0].complete = true;
+  h.release(1, 'merged');
+  s.lanes = {};
+  for (let i = 0; i < 3; i++) { h.advance(1); s = await tick(s, h.ctx); }
+  assert.deepEqual(Object.keys(s.lanes), []);
+  assert.equal(s.finished, false, 'a phase that waits is no end of the run');
+  assert.deepEqual(h.notes.filter((x) => x.key === 'startWaits').map((x) => x.vars), [{ phase: '2', on: 'fix/x', want: 'main' }]);
+  assert.equal(nextLine(s.next), 'phase 2 waits for the main folder: it is on fix/x, this run works on main');
+  on = 'main';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['2']);
+  assert.equal(h.notes.filter((x) => x.key === 'startWaits').length, 1);
+});
+
+// v0.13.2 (found where the areas of the release met): the notice said that turbo starts the phase once the folder is back,
+// and in the same check the run halted, for its only lane was stopped: back on the branch nothing started.
+test('the only lane is stopped while the main folder is on another branch: the run waits for the folder and starts the next phase once it is back', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2')], slots: 2, maxLanes: 2, lanes: annotated({ 1: A('a/**'), 2: A('b/**') }) });
+  let on = 'main';
+  h.ctx.deps.slots.branches = () => ({ on, jobs: 'main' });
+  h.phases = [h.phases[0]];
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1']);
+  h.phases = [P('1'), P('2')];
+  s.lanes['1'].halted = { why: 'failed', at: h.at() };
+  on = 'fix/x';
+  for (let i = 0; i < 3; i++) { h.advance(1); s = await tick(s, h.ctx); }
+  assert.deepEqual([s.halted, Object.keys(s.lanes), s.next.why], [false, ['1'], 'branch'], h.logs.join('\n'));
+  assert.equal(h.notes.filter((x) => x.key === 'startWaits').length, 1, 'told once');
+  on = 'main';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.halted, Object.keys(s.lanes)], [false, ['1', '2']]);
+  // with nothing left that could start the run halts as before
+  s.lanes['2'].halted = { why: 'failed', at: h.at() };
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.equal(s.halted, true);
 });

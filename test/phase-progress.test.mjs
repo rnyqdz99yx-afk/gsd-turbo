@@ -82,8 +82,15 @@ test('attempt counters: increment, persist across sessions and steps, reset, unk
   assert.match(errs.at(-1), /unknown step: bogus/);
   assert.equal(await run('3', '--attempt'), 2);
   assert.match(errs.at(-1), /--attempt <step>/);
-  // --reset clears the progress and every counter with it
+  // --reset clears the progress and every counter with it; v0.13.2: what an earlier phase 3 left of its merge and its
+  // build steps aside as well
+  const runFile = (name) => path.join(root, '.planning', 'turbo', 'run', name);
+  fs.writeFileSync(runFile('p3-merge.json'), JSON.stringify({ state: 'released' }));
+  fs.writeFileSync(runFile('build-p3.json'), '{}');
   assert.equal(await run('3', '--reset'), 0);
+  const old = /set aside in \.planning\/turbo\/run\/(old\/p3-\w+)$/.exec(lines.at(-1))?.[1];
+  assert.deepEqual(fs.readdirSync(runFile(old)).sort(), ['build-p3.json', 'p3-merge.json']);
+  assert.deepEqual([fs.existsSync(runFile('p3-merge.json')), fs.existsSync(runFile('build-p3.json'))], [false, false]);
   assert.equal(await run('3', '--attempt', 'fix'), 0);
   assert.equal(lines.at(-1), 'attempt fix 1');
   // the owner's resume clears the counters only: the steps done stay done

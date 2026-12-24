@@ -7,7 +7,7 @@ import { DECISION_PLAN, VERIFY_PLAN, ACTION_PLAN, SITTING_PLAN, writePhase } fro
 import { DEFAULTS } from '../lib/config.mjs';
 import { askOwner, buildQuestion, classifyQuestions, laneQuestion, readAnswers, readQuestions, refreshQuestions, stopQuestion, writeQuestions } from '../lib/questions.mjs';
 import { parseCheckpoints } from '../lib/checkpoints.mjs';
-import { AnswerRefused, answerQuestion, deliveryMessage, laneDeliveryMessage, preAnswerText, undoAutoAnswer } from '../lib/answers.mjs';
+import { AnswerRefused, answerQuestion, applyStandingRule, deliveryMessage, laneDeliveryMessage, preAnswerText, undoAutoAnswer, withdrawAnswer } from '../lib/answers.mjs';
 import { autoAnswerMinutes, autoChoice, autoTick, denied, deniedPlan } from '../lib/auto-answer.mjs';
 import { relaxCard } from '../lib/annotate.mjs';
 import { readInbox } from '../lib/inbox.mjs';
@@ -122,6 +122,17 @@ test('autoTick stamps a question without askedAt and counts from then; off at 0;
   assert.equal((await autoTick(ctx, later(500))).length, 2);
 });
 
+test('the time the machine slept is no wait: the owner has the whole time again after the waking (v0.13.2)', async () => {
+  const { root, ctx } = project();
+  assert.deepEqual(await autoTick(ctx, later(1)), []);
+  // asleep from the second minute on, for ten hours
+  ctx.wokeAt = Number(later(600));
+  assert.deepEqual(await autoTick(ctx, later(600.5)), []);
+  assert.deepEqual(await autoTick(ctx, later(659)), []);
+  assert.deepEqual(readAnswers(root, '32'), []);
+  assert.equal((await autoTick(ctx, later(660))).length, 2);
+});
+
 test('a stop restarts the clock; a stopped verification is approved with the evidence condition; a stop-time question is never taken', async () => {
   const { root, ctx } = project();
   stopQuestion(root, '32', '32-10-t3', { agentId: 'a1', now: later(50) });
@@ -161,6 +172,26 @@ test('undo: a standing auto answer not yet delivered reopens with a new rev and 
   assert.equal(readQuestions(root, '32').find((x) => x.id === '32-09-t2').state, 'open', 'a rebuild keeps it open');
 });
 
+// v0.13.2: a consent the owner took back must not be given in their place, whoever is next in line and however long it waits
+test('an automatic answer that is due right after the owner withdrew theirs never comes: the card waits for a person', async () => {
+  const { root, ctx, notes } = project({ autonomy: 'max', deploy: { command: 'a', snapshot: 'b', health: 'c', rollback: 'd' }, owner: { auto_answer_minutes: 1 } });
+  answerQuestion({ root, phase: '32', id: '32-09-t2', option: 2, by: 'session', now: later(1), laneRunning: true });
+  await autoTick(ctx, later(2));
+  notes.length = 0;
+  withdrawAnswer({ root, phase: '32', id: '32-09-t2', now: later(90), laneRunning: true });
+  for (const min of [90, 91, 92, 5000]) assert.deepEqual(await autoTick(ctx, later(min)), [], String(min));
+  // nor the standing deploy rule, also when the plan writes the checkpoint anew
+  classifyQuestions(root, '32', '32-09-t2=consent:deploy');
+  assert.deepEqual(applyStandingRule({ root, phase: '32', config: ctx.config, now: later(5001), laneRunning: true }), []);
+  const file = path.join(root, '.planning', 'phases', '32-auth', '32-09-PLAN.md');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('Select the authentication provider', 'Select the session store'));
+  refreshQuestions(root, '32', { now: later(5002) });
+  classifyQuestions(root, '32', '32-09-t2=decision');
+  assert.deepEqual(await autoTick(ctx, later(9000)), []);
+  for (const by of ['auto', 'standing-rule', 'agent']) assert.throws(() => answerQuestion({ root, phase: '32', id: '32-09-t2', option: 1, by, laneRunning: true }), /the owner took back their own answer/, by);
+  assert.deepEqual([readQuestions(root, '32').find((q) => q.id === '32-09-t2').state, notes], ['open', []]);
+});
+
 test('undo of a delivered auto answer reopens nothing and leaves the lane a correction; only auto answers can be undone', async () => {
   const { root, ctx } = project();
   stopQuestion(root, '32', '32-10-t3', { agentId: 'a1', now: T0 });
@@ -184,6 +215,17 @@ test('a rebuilt question keeps its clock; new options (a new rev) start it again
   refreshQuestions(root, '32', { now: later(40) });
   const q = readQuestions(root, '32').find((x) => x.id === '32-09-t2');
   assert.deepEqual([q.rev, q.askedAt], [2, later(40).toISOString()]);
+});
+
+test('a verification the plan rewrote is never accepted on the clock and the class of the check it was', async () => {
+  const { root, ctx } = project();
+  const file = path.join(root, '.planning', 'phases', '32-auth', '32-10-PLAN.md');
+  fs.writeFileSync(file, VERIFY_PLAN.replace('Dashboard layout - dev server running at http://localhost:3000', 'All old sessions are ended for every user'));
+  refreshQuestions(root, '32', { now: later(50) });
+  assert.deepEqual((await autoTick(ctx, later(61))).map((d) => d.id), ['32-09-t2'], 'not 11 min after it was written');
+  assert.deepEqual(await autoTick(ctx, later(500)), [], 'nor later, before the phase has classified it');
+  classifyQuestions(root, '32', '32-10-t3=verify');
+  assert.deepEqual((await autoTick(ctx, later(501))).map((d) => d.id), ['32-10-t3']);
 });
 
 test('the lane reads an owner-correction as data with what to do', async () => {
@@ -450,9 +492,36 @@ test('the safety net reads what a verb acts on: near it, in one sentence, in eit
   assert.ok(deniedPlan({ howToVerify: '1. Open the page. 2. Clear the orders table.' }), 'a field of the plan counts');
 });
 
-test('turbo\'s own cards pass the safety net: the markup card, the only card turbo marks autoOk, and the options it gives a verification', () => {
+// v0.13.2: and a build's card of a step whose session ended without an answer (lib/build.mjs haltQuestion), with its wordings
+// held to the net in test/build-steps.test.mjs
+// v0.13.2: the net read the card, and «then deploy it to production» at the end of a long context was not on it
+test('a phase\'s own question whose words did not all fit on the card is never answered by turbo', () => {
+  const pad = 'The page reads its rows from the list and shows them in the same order as before. '.repeat(6);
+  const ask = (over = {}, last = '') => ({ ...laneQuestion({ phase: '3', id: 'ask-1', question: 'Which way do we go?', context: pad.slice(0, 300), recommended: 1, autoOk: true, options: [{ label: 'Memory', description: `It is simple.${last}` }, { label: 'Disk', description: 'It stays.' }], ...over }), classified: true });
+  assert.equal(autoChoice(ask()).option, 1, 'all of it is on the card');
+  for (const q of [ask({ context: `${pad}${pad}Then deploy it to production.` }), ask({ question: `${pad}Which way do we go?`, context: `${pad}Then deploy it to production.` }), ask({}, ` ${pad}Then deploy it to production.`)]) {
+    assert.equal(denied(q), null, 'the word is not on the card');
+    assert.ok(autoChoice(q).skip, JSON.stringify(q));
+  }
+});
+
+// v0.13.2: a card an older turbo asked, still open after an update: its texts end where the room did, with no … to tell by
+test('a lane\'s card of an older turbo whose words were cut off is not answered by turbo either; one that holds them all is', () => {
+  const long = (n) => 'The page reads its rows from the list in the same order. '.repeat(20).slice(0, n);
+  const old = (over = {}) => Q({ source: 'lane', id: 'ask-1', plan: null, task: null, autoOk: true, ...over });
+  assert.equal(autoChoice(old({ context: long(599), question: long(299), options: [opt(long(79), { recommended: true }), opt('Disk')] })).option, 1);
+  for (const over of [{ context: long(600) }, { question: long(300) }, { options: [opt(long(80), { recommended: true }), opt('Disk')] }, { options: [opt('Memory', { recommended: true, description: `${long(300)}…` }), opt('Disk')] }]) {
+    assert.match(autoChoice(old(over)).skip ?? '', /did not all fit/, JSON.stringify(over));
+  }
+  // a long question of today goes on in its context, all of it on the card
+  const now = laneQuestion({ phase: '3', id: 'ask-1', question: `${long(340)} Which way?`, recommended: 1, autoOk: true, options: [{ label: `${long(90)}`, description: 'It is simple.' }, { label: 'Disk', description: 'It stays.' }] });
+  assert.ok(now.question.endsWith('…') && now.options[0].label.endsWith('…'));
+  assert.equal(autoChoice(now).option, 1);
+});
+
+test('turbo\'s own cards pass the safety net: the markup card, the options it gives a verification; no other card is marked autoOk', () => {
   const lib = fs.readdirSync('lib').filter((f) => f.endsWith('.mjs') && /autoOk: true/.test(fs.readFileSync(path.join('lib', f), 'utf8')));
-  assert.deepEqual(lib, ['annotate.mjs'], 'another card with autoOk: add it here');
+  assert.deepEqual(lib, ['annotate.mjs', 'build.mjs'], 'another card with autoOk: add it here');
   for (const lang of ['en', 'ru']) {
     for (const kind of ['prose', 'imaginary']) {
       for (const n of [1, 2, 5]) {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { msg } from '../lib/messages.mjs';
-import { desktopCommand, notify } from '../lib/notify.mjs';
+import { desktopCommand, notify, retryingNotify } from '../lib/notify.mjs';
 
 const INJECT = '’) ; Get-Process ; (’';
 const decode = (c) => Buffer.from(c.args[c.args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
@@ -44,6 +44,29 @@ test('msg renders phasesParked in en and ru: the parked phase and the command th
     const m = msg(lang, 'phasesParked', vars);
     assert.ok(m.body.includes('turbo-run park 45 --undo'), lang);
     assert.doesNotMatch(m.body, /ROADMAP/, lang);
+  }
+});
+
+// review of 2026-12-24: where Claude leads, the words that take commands out of turbo's reasons also cut the owner's own
+// question («Нужно от вас: затем нажмите «Сделано»») and took the bracket turbo's reason is recognised by
+test('where Claude leads, an owner\'s question and option keep their commands; turbo\'s own reason comes in words, without its ids', () => {
+  const lead = { lead: true };
+  const ask = 'Нужно от вас: выполните `turbo-run park 3 --undo` в терминале, затем нажмите «Сделано»';
+  assert.ok(msg('ru', 'questionsReady', { phase: '3', n: 1, list: ask }, lead).body.startsWith(`${ask}. `));
+  const auto = msg('ru', 'autoAnswered', { question: 'Что убрать?', option: 'Убрать /turbo-autonomous, оставить остальное', undo: 'turbo-run answer 3 ask-1 --undo' }, lead).body;
+  assert.ok(auto.startsWith('Что убрать? → Убрать /turbo-autonomous, оставить остальное. '), auto);
+  const lost = 'the answers to ask-1 did not reach session abc123 (claude stop failed: timed out)';
+  assert.equal(msg('ru', 'laneNeedsOwner', { phase: '3', reason: lost }, lead).body, 'ваши ответы не дошли до сессии фазы. Остальное — в чате проекта с Claude.');
+  assert.equal(msg('en', 'laneNeedsOwner', { phase: '3', reason: lost }, lead).body, "your answers did not reach the phase's session. The rest is in the project's chat with Claude.");
+});
+
+test('several parked phases are told in the plural, one as one', () => {
+  for (const o of [{}, { lead: true }]) {
+    const said = (lang, phases) => { const m = msg(lang, 'phasesParked', { phases, undo: 'x' }, o); return `${m.title}\n${m.body}`; };
+    assert.match(said('ru', '3, 4'), /^Ни одна фаза не может начаться: 3, 4 отложены\nФазы 3, 4 отложены, /);
+    assert.match(said('en', '3, 4'), /\nPhases 3, 4 are parked, /);
+    assert.match(said('ru', '3'), /^Ни одна фаза не может начаться: 3 отложена\nФаза 3 отложена, /);
+    assert.match(said('en', '3'), /\nPhase 3 is parked, /);
   }
 });
 
@@ -240,6 +263,24 @@ test('push and CI messages exist in en and ru with the same placeholders (S2)', 
   }
 });
 
+// v0.13.2: a merged phase asks for no push by itself, and it waits for its CI: the texts promised another try that never
+// came and said «the phase goes on» of a phase that stood
+test('the push and CI notices of a merged phase that waits say so and name the way on; a lane\'s own stay as they were', () => {
+  const vars = { phase: '3', remote: 'origin', branch: 'main', error: 'no login', sha: 'a', commit: 'a', repo: '', minutes: 30 };
+  for (const lang of ['en', 'ru']) {
+    for (const key of ['pushDiverged', 'pushFailed']) {
+      const held = msg(lang, key, { ...vars, held: 'yes' }).body;
+      assert.match(held, /git push origin main/, `${lang} ${key}`);
+      assert.match(held, /turbo-autonomous resume 3/, `${lang} ${key}`);
+      assert.doesNotMatch(held, /next request|следующем запросе/, `${lang} ${key}`);
+      assert.match(msg(lang, key, vars).body, /next request|следующем запросе/, `${lang} ${key}`);
+      assert.doesNotMatch(msg(lang, key, { ...vars, held: 'yes' }, { lead: true }).body, /next request|следующем запросе|turbo-run/, `${lang} ${key}`);
+    }
+    assert.doesNotMatch(msg(lang, 'ciTimeout', { ...vars, held: 'yes' }).body, /The phase goes on|Фаза идёт дальше/, lang);
+    assert.match(msg(lang, 'ciTimeout', vars).body, /The phase goes on|Фаза идёт дальше/, lang);
+  }
+});
+
 test('laneStalled exists in en and ru with the same placeholders (S1)', () => {
   const keep = new Proxy({}, { get: (_, k) => `{${String(k)}}` });
   const holes = (m) => [...`${m.title}\n${m.body}`.matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort();
@@ -405,4 +446,38 @@ test('notify sends desktop and Telegram at once: a slow desktop notifier never h
   const r = await notify({ notify: { desktop: true, telegram: true } }, { title: 't', body: 'b' }, { platform: 'linux', exec, fetchImpl, env: { TURBO_TELEGRAM_TOKEN: 'T', TURBO_TELEGRAM_CHAT: '42' } });
   assert.deepEqual(r, { desktop: true, telegram: true });
   assert.equal(desktopEndedFirst, false, 'Telegram was sent while the desktop notifier still ran');
+});
+
+// review of 2026-12-24: one failed call in the ten seconds the network was away, and the owner never heard of the card
+test('retryingNotify: a channel that did not take a notice gets it again, five minutes apart and three sends at most, while it is still true', async () => {
+  const T = Date.parse('2026-01-01T10:00:00.000Z');
+  const at = (min) => new Date(T + min * 60000);
+  const sent = [];
+  let up = false;
+  const send = async (config, text) => {
+    const on = ['desktop', 'telegram'].filter((c) => config.notify[c]);
+    sent.push(`${on.join('+')}: ${text.title}`);
+    return { desktop: on.includes('desktop'), telegram: on.includes('telegram') && up };
+  };
+  const n = retryingNotify({ notify: { desktop: true, telegram: true } }, { send });
+  await n.tell({ title: 'A', body: '' }, { now: at(0) });
+  await n.again(at(4));
+  assert.deepEqual(sent, ['desktop+telegram: A'], 'not yet');
+  up = true;
+  await n.again(at(5));
+  await n.again(at(60));
+  assert.deepEqual(sent, ['desktop+telegram: A', 'telegram: A'], 'the channel that took it hears nothing twice');
+  up = false;
+  await n.tell({ title: 'B', body: '' }, { now: at(60) });
+  for (const min of [65, 70, 75, 80]) await n.again(at(min));
+  assert.deepEqual(sent.slice(2), ['desktop+telegram: B', 'telegram: B', 'telegram: B']);
+  // answered meanwhile: nothing to tell any more
+  await n.tell({ title: 'C', body: '' }, { now: at(90), still: () => false });
+  await n.again(at(96));
+  assert.equal(sent.length, 6);
+  // a channel that is off is no failure
+  const off = retryingNotify({ notify: { desktop: false, telegram: false } }, { send: async () => { sent.push('x'); return { desktop: false, telegram: false }; } });
+  await off.tell({ title: 'D', body: '' }, { now: at(0) });
+  await off.again(at(10));
+  assert.equal(sent.length, 7);
 });

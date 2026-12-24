@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import { maskOutput, forbiddenName, nameIsSoft, codeCredential, proseCredential, isCodeFile, isProseFile, entropy, ENTROPY_MIN, ENTROPY_MIN_HEX, CREDENTIAL_RULE } from '../lib/push-guard.mjs';
+import { maskOutput, forbiddenName, nameIsSoft, codeCredential, plainCredential, proseCredential, isCodeFile, isProseFile, entropy, ENTROPY_MIN, ENTROPY_MIN_HEX, CREDENTIAL_RULE } from '../lib/push-guard.mjs';
 import { SECRET_RULES } from '../lib/secrets.mjs';
 
 test('the push and CI sources and tests hold no line the push scan would refuse, so turbo can push gsd-turbo itself', () => {
@@ -43,6 +43,17 @@ test('forbiddenName matches the spec list by base name, any case; ordinary files
   for (const file of ['README.md', 'lib/env.mjs', 'docs/catalog.md', 'src/keyboard.js', 'my-accounts.json.md', 'login.mjs', 'dbutil.js', '']) {
     assert.equal(forbiddenName(file), null, file);
   }
+});
+
+// H4-10 of the hunt of 2026-12-24: the usual names of a database and of a key store were not on the list, whose class they are
+test('v0.13.2: a database under its other names, its write-ahead files and a key store are forbidden and hard; the Android debug key is not', () => {
+  const cases = {
+    'db.sqlite3': '*.sqlite', 'data/app.sqlite-wal': '*.sqlite', 'app.sqlite3-journal': '*.sqlite', 'data/app.db3': '*.db', 'app.db-wal': '*.db', 'app.db-shm': '*.db',
+    'certs/site.p12': '*.p12', 'certs/site.PFX': '*.pfx', 'app/release.jks': '*.jks', 'app/release.keystore': '*.keystore', 'team.kdbx': '*.kdbx',
+  };
+  for (const [file, glob] of Object.entries(cases)) assert.deepEqual([forbiddenName(file), nameIsSoft(file)], [`forbidden name ${glob}`, false], file);
+  // every Android project has the same one, its password is public, and the usual template commits it
+  for (const file of ['android/app/debug.keystore', 'src/keystore.js', 'docs/p12.md', 'src/db-journal.mjs', 'lib/sqlite3.js']) assert.equal(forbiddenName(file), null, file);
 });
 
 test('#20: the committed .env templates are no forbidden names (their lines are still scanned); every other .env* name is', () => {
@@ -296,6 +307,132 @@ test('#44, N1: in a code file a random literal default of a lookup is a finding,
     }
   }
   assert.deepEqual(over, []);
+});
+
+// J4-1 of the hunt of 2026-12-24: a value that is a name or a property path did not match the shared rule at all, so the
+// literal after || or ?? was never judged: a password written as the default of an environment variable was pushed.
+test('v0.13.2: in a code file a literal fallback of a name or a property path is a credential; a word the code looks up is not', () => {
+  const lit = `Made${'up4'.repeat(3)}x`;
+  const found = [
+    `const ${kv('password', `process.env.DB_PASSWORD || "${lit}";`)}`,
+    `const ${kv('DB_PASSWORD', `process.env.DB_PASSWORD ?? '${lit}';`)}`,
+    kv('DB_PASSWORD', `env.PW ?? "${lit}"`),
+    kv('password', `process.env.PW||\`${lit}\`,`, ': '),
+    kv('password', `process.env.PW ? process.env.PW : "${lit}",`, ': '),
+    `const ${kv('password', `PW || "${lit}";`)}`,
+    `const ${kv('password', `opts.pw || PW || "${lit}";`)}`,
+    kv('password', `settings.pw or "${lit}"`),
+    kv('password', `settings.pw if settings.pw else "${lit}"`),
+    // a mail server's pass, and the end of DB_PASS
+    `auth: { user, ${kv('pass', `process.env.SMTP_PASS || "${lit}"`, ': ')} }`,
+    kv('DB_PASS', `env.PW || "${lit}"`),
+    // letters only, but no key: a random mix of cases
+    kv('token', `env.TOKEN || "${['xKqPzRt', 'WmNvBcDfG'].join('')}"`),
+  ];
+  for (const line of found) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(codeCredential(line), true, line);
+  }
+  const code = [
+    kv('host', 'process.env.DB_HOST || "localhost"', ': '),
+    kv('token', 'this.authToken || "none";'),
+    kv('token', 'this.authToken || "anonymous";'),
+    kv('DB_PASSWORD', 'process.env.DB_PASSWORD || "postgres";'),
+    kv('token', 'opts.auth ? opts.auth : "access_token_v2"', ': '),
+    // another property of the same object, an arrow function's body, a comparison
+    `{ ${kv('token', 'authToken', ': ')}, name: "${lit}" }`,
+    `list.map((token) => names[token] || "${lit}")`,
+    `if (token === other || "${lit}")`,
+  ];
+  for (const line of code) assert.equal(SHARED.test(line) && codeCredential(line), false, line);
+});
+
+test('v0.13.2: in prose a quoted line of code counts by the literal its fallback holds', () => {
+  const lit = `Made${'up4'.repeat(3)}x`;
+  assert.equal(proseCredential(`\`${kv('password', `process.env.PW || "${lit}"`)}\` is what the file holds`), true);
+  assert.equal(proseCredential(`\`${kv('token', 'this.authToken || "anonymous"')}\` stays`), false);
+  // a bare value before the fallback is a value as before
+  assert.equal(proseCredential(`${kv('TOKEN', `${lit} || "https://host.example/a1"`, '=')}`), true);
+});
+
+// J4-2 of the hunt of 2026-12-24. A camelCase key names much that is no credential (a message, a route, a storage key), so
+// its literal is judged by its shape in every kind of file, as the literal of a lookup is.
+test('v0.13.2: the literal of a camelCase key counts by its shape in code, data and prose', () => {
+  const v = `Made${'up4'.repeat(3)}x`;
+  const found = [
+    kv('const accessToken', `"${v}";`), kv('clientSecret', `"${v}",`, ': '), kv('dbPassword', `'${v}'`, ': '), kv('openaiApiKey', `"${WORD.slice(0, 24)}"`, ': '),
+    kv('dbPassword', "'blue-house-77'", ': '), kv('authToken', "'user-auth-token-456'", ': '),
+    // the passwords people choose: a word and a year, a snake-case one
+    kv('dbPassword', "'Summer2024'", ': '), kv('adminPassword', '"admin123"', ': '), kv('dbPassword', "'summer_2024'", ': '), kv('const accessToken', `process.env.ACCESS_TOKEN || "${v}";`),
+    // a key after one whose literal is no value, and a literal joined to it
+    `{ ${kv('storeToken', "'access_token_v2'", ': ')}, ${kv('password', `'${v}'`, ': ')} }`,
+    kv('accessToken', `'access_token_v2' + "${v}"`),
+  ];
+  for (const line of found) for (const judge of [codeCredential, plainCredential, proseCredential]) assert.equal(judge(line), true, `${judge.name}: ${line}`);
+  const none = [
+    kv('accessToken', "'access_token_v2'", ': '), `{ ${kv('storeToken', "'token_v2'", ': ')}, id: "${v}" }`,
+    kv('resetPassword', "'/api/v2/password/reset'", ': '),
+  ];
+  for (const line of none) for (const judge of [codeCredential, plainCredential, proseCredential]) assert.equal(judge(line), false, `${judge.name}: ${line}`);
+  // a bare value of such a key in a data file, and code in a code file
+  assert.equal(plainCredential(kv('dbPassword', v, ': ')), true);
+  assert.equal(codeCredential(kv('accessToken', 'oauth2.getToken();')), false);
+  // any other key keeps the shared rule whole in a file that is neither code nor prose
+  assert.equal(plainCredential(kv('db_password', "'access_token_v2'", ': ')), true);
+});
+
+// J4-8 of the hunt of 2026-12-24: the push of eight of nine phases in a row was refused, most of them for a value a test
+// makes up. In a test file a quoted literal of plain words is none when one of them says so.
+test('v0.13.2: in a test file a literal whose words say it is made up is no credential; any other literal is, and so is each of them elsewhere', () => {
+  const made = [
+    kv('token', "'tok-modelA'", ': '), kv('token', "'wrong-token'", ': '), kv('secret', "'SYNTH-SECRET'", ': '), kv('password', "'synthetic-pass'", ': '),
+    kv('password', "'invented-password'", ': '), kv('secret', "'MARKER'", ': '), kv('const secret', "'Invented goal one';"), kv('apiKey', "'test-captcha-key-0000'", ': '),
+    kv('const TOKEN', "'bad-token';"), kv('api_key', '`fake_key_1`', ': '),
+    `hub.push({ id: '96', ${kv('token', "'tok-modelF'", ': ')}, name: 'Model-F1' });`,
+    `const ${kv('token', "opts.token || 'tok-b1';")}`,
+  ];
+  for (const line of made) {
+    assert.equal(codeCredential(line, { test: true }), false, line);
+    assert.equal(codeCredential(line), true, `in the program: ${line}`);
+  }
+  assert.equal(plainCredential(kv('"token"', '"tok-modelA"', ': '), { test: true }), false);
+  assert.equal(plainCredential(kv('"token"', '"tok-modelA"', ': ')), true);
+  const real = [
+    kv('password', `'S3cret-${'x9'.repeat(2)}'`, ': '), kv('token', `'${HEX.slice(0, 32)}'`, ': '), kv('token', `'test-${WORD.slice(0, 24)}'`, ': '),
+    // a passphrase, also with a word of the list in it; a password chosen for a test account; one word and a number
+    kv('password', "'blue-house-garden'", ': '), kv('password', "'wrong-horse-battery-staple'", ': '), kv('password', "'test-account-pass'", ': '), kv('password', "'test1234'", ': '),
+    kv('secret', "'my-test-secret'", ': '), kv('token', "'three-plain-words'", ': '), kv('token', "'user-auth-token-456'", ': '), kv('token', "'tok-xKqPzRtWmN'", ': '), kv('token', "'tok-qwzxkvjpqrtwmnv'", ': '),
+    // a made-up value never hides what is joined to it, or a later key
+    kv('token', `'wrong-token' + '${'m4'.repeat(4)}'`, ': '), `{ ${kv('token', "'wrong-token'", ': ')}, ${kv('password', `'${'k9'.repeat(5)}'`, ': ')} }`,
+    // bare: judged as in any code file
+    kv('token', WORD.slice(0, 24)),
+  ];
+  for (const line of real) assert.equal(codeCredential(line, { test: true }), true, line);
+});
+
+test('v0.13.2: the name of an encoding or a cipher in an expression is no credential', () => {
+  for (const name of ['base64url', 'utf16le', 'aes-256-gcm', 'SHA-256']) {
+    assert.equal(codeCredential(`const ${kv('secret', `make(32).toString('${name}');`)}`), false, name);
+  }
+  assert.equal(codeCredential(`const ${kv('secret', "create('base64url9x');")}`), true);
+});
+
+test('v0.13.2: in prose a call of quoted code and a file name are no credential; a word in brackets, a value in a call and hyphened words are', () => {
+  const none = [
+    kv('`secret', 'lib.fn(32)`'), kv('Token', "`randomBytes(32).toString('base64url')`"), kv('`m.token', "crypto.randomBytes(24).toString('hex')`, then renamed"),
+    kv('`const password', "document.getElementById('login-password').value`"),
+    kv('secret', 'backend/test/admin-login.test.js', ': '), kv('the token', '`frontend/admin-page.html:898-907`', ': '), kv('pass', '`run-stats.cjs`'),
+    kv('password', '46-UAT.md', ': '),
+  ];
+  for (const line of none) {
+    assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
+    assert.equal(proseCredential(line), false, line);
+  }
+  const found = [
+    kv('password', 'Summer(2024)'), kv('password', 'hunter(2024)'), kv('password', 'summer.house(2024)', ': '), kv('secret', `lib.fn(${WORD.slice(0, 24)})`), kv('secret', `lib.fn(32, "${'m4'.repeat(4)}")`),
+    kv('secret', 'lib.fn(x9k2m4)'), kv('token', `${WORD.slice(0, 24)}.md`, ': '), kv('password', 'x9k2/m4q7.txt', ': '), kv('token', 'rotate-monthly', ': '), kv('SECRET', 'backend/a.js', '='),
+  ];
+  for (const line of found) assert.equal(proseCredential(line), true, line);
 });
 
 test('#44: code files by their extension, any case; env, ini, yaml, properties, shell, json, markdown and extensionless files are not', () => {

@@ -55,6 +55,10 @@ test('review 3: the closed-phases line is skipped while the supervisor runs, cac
   const { root, core, deps } = adoptProject();
   const line = 'closed phases not re-verified: 1 (checked off, verification stale; turbo skips them) · /turbo-adopt';
   assert.equal(closedLineFor(root, 'en', { running: true }), null);
+  // a project that never used turbo keeps no file of turbo's after a look at status (hunt of 2026-12-24)
+  assert.equal(closedLineFor(root, 'en'), line);
+  assert.equal(fs.existsSync(path.join(root, '.planning', 'turbo')), false);
+  fs.mkdirSync(path.join(root, '.planning', 'turbo'));
   assert.equal(closedLineFor(root, 'en'), line);
   assert.ok(fs.existsSync(closedCacheFile(root)));
   // GSD's answer changes, nothing the line depends on did: the cached line, init manager not asked again

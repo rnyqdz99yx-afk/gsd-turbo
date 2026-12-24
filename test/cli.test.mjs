@@ -18,6 +18,7 @@ import { liveSupervisors } from '../lib/update.mjs';
 import { dirKey } from '../lib/paths.mjs';
 import { closeRefused } from '../lib/merge.mjs';
 import { loadConfig } from '../lib/config.mjs';
+const NO_BOT = { TURBO_TELEGRAM_TOKEN: '', TURBO_TELEGRAM_CHAT: '' }; // v0.13.2: lib/telegram-env.mjs
 
 const CLI = path.resolve('bin/turbo-run.mjs');
 // NOT_LANE: turbo's own tests may run inside a turbo lane; a CLI call is the owner's unless a test says otherwise
@@ -180,7 +181,7 @@ function fakeProject({
   fs.writeFileSync(path.join(home, 'skills', 'turbo-phase', 'SKILL.md'), 'x');
   fs.mkdirSync(path.join(home, 'agents'), { recursive: true });
   fs.writeFileSync(path.join(home, 'agents', 'turbo-uat.md'), 'x');
-  const env = { ...process.env, TURBO_LANE: '', [PATH_KEY]: `${bin}${path.delimiter}${process.env[PATH_KEY]}`, CLAUDE_CONFIG_DIR: path.join(root, 'claude-home') };
+  const env = { ...process.env, TURBO_LANE: '', TURBO_ATTEND_SETTLE_MS: '0', [PATH_KEY]: `${bin}${path.delimiter}${process.env[PATH_KEY]}`, CLAUDE_CONFIG_DIR: path.join(root, 'claude-home') };
   return {
     root,
     env,
@@ -695,6 +696,17 @@ test('a daemon that dies on a fatal error notifies the owner', async () => {
   assert.match(logOf(p.root), /fatal/);
 });
 
+// a live run: a machine under load; start said the supervisor did not report, exit 1, and it ran a moment later
+test('start waits for a daemon that takes its time to come up', async () => {
+  const p = fakeProject({ phases: [] });
+  const slow = path.join(tmpDir('slow'), 'slow.cjs');
+  fs.writeFileSync(slow, "if (process.argv[2] === 'daemon') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7000);\n");
+  const r = await runAsync(['start'], p.root, { ...p.env, NODE_OPTIONS: `--require "${slow.replace(/\\/g, '/')}"` });
+  assert.equal(r.code, 0, `${r.stdout}${r.stderr}`);
+  assert.doesNotMatch(r.stderr, /did not report/);
+  await runAsync(['stop'], p.root, p.env);
+});
+
 test('start fails with the log tail when the daemon exits at once', async (t) => {
   const p = fakeProject({ phases: [{ number: '4', name: 'four', phase_complete: false }] });
   const holder = sleeper(t); // a daemon that holds the lock but never wrote supervisor.json
@@ -848,7 +860,7 @@ test('start passes doctor\'s full mode to the daemon: the lane runs the turbo-ph
   // never in the project's tree: this fixture's CLAUDE_CONFIG_DIR lies inside the project, so the system temp directory
   const tmp = path.join(os.tmpdir(), 'gsd-turbo', 'tmp', projectHash(p.root, 16), 'p4');
   const { hooks, ...settings } = JSON.parse(bg[bg.indexOf('--settings') + 1]);
-  assert.deepEqual(settings, { worktree: { bgIsolation: 'none' }, env: { TURBO_LANE: '1', TMP: tmp, TEMP: tmp, TMPDIR: tmp } });
+  assert.deepEqual(settings, { worktree: { bgIsolation: 'none' }, env: { ...NO_BOT, TURBO_LANE: '1', TMP: tmp, TEMP: tmp, TMPDIR: tmp } });
   // smoke F2: the lane's write guard, over its checkout and its temp directory
   const [entry] = hooks.PreToolUse;
   assert.equal(entry.matcher, 'Write|Edit|MultiEdit|NotebookEdit');
@@ -860,6 +872,26 @@ test('start passes doctor\'s full mode to the daemon: the lane runs the turbo-ph
   assert.equal(sup?.lane?.mode, 'full', logOf(p.root));
   const stop = await runAsync(['stop'], p.root, p.env);
   assert.equal(stop.code, 0, stop.stderr);
+});
+
+// v0.13.2: which processes of a run have the owner's Telegram bot token in their environment (a session had printed it)
+test('start hands the bot token to the supervisor alone: not to GSD\'s tools, git or the lane\'s Claude Code', async (t) => {
+  const p = fakeProject({ phases: [{ number: '4', name: 'four', phase_complete: false }], config: { notify: { desktop: false, telegram: false }, poll_seconds: 5 } });
+  t.after(() => { const pid = readSup(p.root)?.pid; if (pid) try { process.kill(pid); } catch { /* gone */ } });
+  const seen = path.join(p.root, 'seen.jsonl');
+  const preload = path.join(p.root, 'seen.cjs');
+  fs.writeFileSync(preload, `require('fs').appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ argv: process.argv.slice(1, 4), token: Boolean(process.env.TURBO_TELEGRAM_TOKEN), chat: Boolean(process.env.TURBO_TELEGRAM_CHAT) }) + '\\n');\n`);
+  const env = { ...p.env, TURBO_TELEGRAM_TOKEN: `${'123456789'}:${'A'.repeat(35)}`, TURBO_TELEGRAM_CHAT: '4242', NODE_OPTIONS: `--require "${preload.replace(/\\/g, '/')}"` };
+  const r = await runAsync(['start'], p.root, env);
+  assert.equal(r.code, 0, r.stderr);
+  const bg = await waitFor(() => p.claudeCalls().find((a) => a[0] === '--bg'), 15000);
+  assert.ok(bg, logOf(p.root));
+  const stop = await runAsync(['stop'], p.root, p.env);
+  assert.equal(stop.code, 0, stop.stderr);
+  const runs = readLines(seen);
+  const what = (x) => (/turbo-run\.mjs$/.test(x.argv[0] ?? '') ? x.argv[1] : 'other');
+  assert.ok(runs.some((x) => what(x) === 'other'), JSON.stringify(runs));
+  assert.deepEqual([...new Set(runs.filter((x) => x.token || x.chat).map(what))].sort(), ['daemon', 'start']);
 });
 
 test('start refuses conflicting or invalid range flags with exit 1 and starts nothing', async () => {
@@ -1555,6 +1587,25 @@ test('attend stops a lane session the killed supervisor registers after the firs
   assert.match(r.stdout, /^stopped late lane session late01 \(started by the stopped supervisor\)$/m);
 });
 
+// v0.13.2: so does stop: a start by mistake and a stop right after it is the very moment of a launch, and the phase went on
+// alone, with no supervisor, for as long as it liked.
+test('stop stops a lane session the killed supervisor registers after the first look', async (t) => {
+  const { p, env } = attendProject(t);
+  const lane = laneSessionName(p.root, '4');
+  p.setClaude({ agentsSeq: [
+    [{ id: 'abc123', name: lane, cwd: p.root, state: 'blocked' }],
+    [{ id: 'abc123', name: lane, cwd: p.root, state: 'stopped' }, { id: 'late01', name: lane, cwd: p.root, state: 'working' }, { id: 'other9', name: 'another session', cwd: p.root, state: 'working' }],
+  ] });
+  const r = await runAsync(['stop'], p.root, { ...env, TURBO_ATTEND_SETTLE_MS: '1500' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(p.claudeCalls().filter((a) => a[0] === 'stop'), [['stop', 'abc123'], ['stop', 'late01']]);
+  assert.match(r.stdout, /^stopped late lane session late01 \(started by the stopped supervisor\)$/m);
+  // with no supervisor there is nobody whose launch could still be on its way
+  const calls = p.claudeCalls().length;
+  await runAsync(['stop'], p.root, { ...env, TURBO_ATTEND_SETTLE_MS: '1500' });
+  assert.equal(p.claudeCalls().slice(calls).filter((a) => a[0] === 'agents').length, 1);
+});
+
 test('attend goes on when the lane session is a stale record of a stopped background service with no process: one plain line in lang, exit 0 (journal 2026-10-14 15:34Z)', async (t) => {
   const { p, env } = attendProject(t);
   const cfg = path.join(p.root, '.planning', 'turbo', 'config.json');
@@ -1646,6 +1697,11 @@ test('#8: status names a lane that waits for the account\'s usage limit to reset
   const text = run(['status'], p.root, env);
   // #35: and the command that ends the wait when the limit was renewed sooner
   assert.ok(text.includes(`  waits for the account's usage limit to reset (resets Dec 5, 5am (Asia/Bangkok)): the supervisor resumes session abc333 after ${until}; renewed sooner: turbo-run limit-reset`), text);
+  // v0.13.2: a reset turbo could not read: the time is the next try's, no reset
+  sup.lanes['prep-6'].limit = { id: 'abc333', waits: 1, blind: 1, unread: true, resets: 'some day', until, at: ago(1) };
+  writeSup(p.root, sup);
+  const blind = run(['status'], p.root, env);
+  assert.ok(blind.includes(`  waits for the account's usage limit to reset (resets some day, which turbo cannot read): the supervisor tries session abc333 again after ${until}, then every hour; renewed sooner: turbo-run limit-reset`), blind);
   // #35: no supervisor runs: nothing waits (a start relaunches a session the stop ended)
   writeSup(p.root, { ...sup, pid: DEAD_PID });
   assert.doesNotMatch(run(['status'], p.root, env), /waits for the account's usage limit/);
@@ -1826,7 +1882,8 @@ test('F5: resume N in slots mode with a running supervisor hands the phase to it
   assert.match(done.stdout, /^phase 4: handed to the running supervisor /m);
   assert.ok(fs.existsSync(path.join(runDir, 'p4-resume.json')));
   assert.equal(await exited(child, 300), false);
-  // a phase without a lane: only cleared
+  // a phase without a lane: only cleared (one the project has: another is refused, test/cli-project-arg.test.mjs)
+  fs.mkdirSync(path.join(p.root, '.planning', 'phases', '07-seven'), { recursive: true });
   assert.match((await runAsync(['resume', '7'], p.root, env)).stdout, /^phase 7: handed to the running supervisor \(pid \d+\): at its next check it clears the phase; the other lanes keep running$/m);
 });
 

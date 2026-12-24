@@ -5,7 +5,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { BuildFailed, openBuild, runStep } from '../lib/build.mjs';
+import { BuildFailed, HALT_KINDS, haltQuestion, openBuild, runStep } from '../lib/build.mjs';
+import { autoChoice, autoTick } from '../lib/auto-answer.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
 import { gsdText } from '../lib/gates.mjs';
 import { gsdCoreDir } from '../lib/paths.mjs';
@@ -14,7 +15,8 @@ import { rolePrompt } from '../lib/roles.mjs';
 import { formatProblems } from '../lib/slice-lint.mjs';
 import { LEAN_RESEARCH_RULE, ownerAnswersRule } from '../lib/lane-prompt.mjs';
 import { ownerAnswersFile, takeOwnerAnswers, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
-import { readQuestions } from '../lib/questions.mjs';
+import { askOwner, readQuestions } from '../lib/questions.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 
 const H = claudeHome();
@@ -159,7 +161,7 @@ test('research: by the phase\'s signals', async (t) => {
   assert.equal(await runStep(b.ctx, 'research'), 'done');
   const call = b.f.calls()[0];
   assert.equal(call.argv[call.argv.indexOf('--agent') + 1], 'gsd-phase-researcher');
-  assert.equal(call.argv[call.argv.indexOf('--effort') + 1], 'medium');
+  assert.equal(call.argv[call.argv.indexOf('--effort') + 1], 'high');
   for (const s of ['Research how to implement Phase 5: Demo Feature', `Write to: ${REL}/05-RESEARCH.md`, LEAN_RESEARCH_RULE, 'Keep RESEARCH.md under 25 KB.']) assert.ok(call.stdin.includes(s), s);
   assert.equal(b.git('log', '-1', '--format=%s'), 'docs(phase-5): research');
 
@@ -359,4 +361,100 @@ test('slice: adopted GSD plans skip the slicer', async (t) => {
   assert.equal(ctx.state.steps.slice.why, 'GSD plans adopted (2)');
   assert.deepEqual(a.acts(), []);
   assert.deepEqual(Object.keys(ctx.state.slices), ['05-01', '05-02']);
+});
+
+// The step's sessions end as `ends` says, in order (what a SessionResult holds of a failed run); after them they run for
+// real. Returns how many were started.
+function failing(ctx, ends) {
+  const real = ctx.deps.runSession;
+  const seen = { n: 0 };
+  ctx.deps.runSession = async (o) => {
+    seen.n += 1;
+    if (!ends.length) return real(o);
+    o.onStart({ sessionId: `gone-${seen.n}`, pid: null, transcript: null });
+    return { sessionId: `gone-${seen.n}`, result: null, messages: [], usage: {}, exitCode: 1, timedOut: false, stalled: false, waiting: null, wallMs: 1, ownerQuestion: null, isError: true, accountStop: null, stderrTail: '', ...ends.shift() };
+  };
+  return seen;
+}
+const cardsOf = (root) => readQuestions(root, '5');
+
+// v0.13.2: a restart of the machine (Windows Update, at night) ended a step's session, the build started the next one into
+// the shutdown, and after the restart the phase stood on «failed twice» until a person came. A slice was spared that since
+// v0.10; a step was not.
+test('a step\'s session that a shutdown of the machine ended is no try: it starts again after a pause, twice at most, with no card', { timeout: 90000 }, async (t) => {
+  const SHUTDOWN = { exitCode: 0xC000013A };
+  const a = await rig(t, { script: { plans: PLANS }, deps: { lint: OK } });
+  a.ctx.deps.interruptGraceMs = 40;
+  const n = failing(a.ctx, [SHUTDOWN, { exitCode: 1 }, SHUTDOWN]);
+  assert.equal(await runStep(a.ctx, 'slice'), 'done');
+  assert.deepEqual([n.n, cardsOf(a.root)], [4, []], 'two shutdowns and one failure: still one try left');
+  assert.equal(a.lines.filter((l) => l.endsWith('slicer session ended by a shutdown of the machine (exit 3221225786): not counted as a try')).length, 2, a.lines.join('\n'));
+
+  // a third such end is a failure like any other
+  const b = await rig(t, { script: { plans: PLANS }, deps: { lint: OK } });
+  b.ctx.deps.interruptGraceMs = 1;
+  failing(b.ctx, Array(4).fill(SHUTDOWN));
+  t.after(answerWhenAsked(b.root, 1));
+  assert.equal(await runStep(b.ctx, 'slice'), 'done');
+  assert.equal(cardsOf(b.root).length, 1);
+});
+
+// v0.13.2 (live run 2026-11-30): the login expired at night; the slicer ended twice within seconds, and the card said only
+// that the last try ended with an error. Try again, recommended, failed the same way, card after card.
+test('a step\'s session the account stopped is not tried twice, and its card names the way out', { timeout: 90000 }, async (t) => {
+  for (const [accountStop, en, ru] of [
+    [{ kind: 'auth', limit: null, resets: null }, /`\/login`/, /`\/login`/],
+    [{ kind: 'payment', limit: null, resets: null }, /payment or credit/, /оплат/],
+  ]) {
+    const a = await rig(t, { script: { plans: PLANS }, deps: { lint: OK } });
+    const n = failing(a.ctx, [{ accountStop }]);
+    let asked = null;
+    t.after(answerWhenAsked(a.root, 1, { before: (q) => { asked = { ...q, started: n.n }; } }));
+    assert.equal(await runStep(a.ctx, 'slice'), 'done');
+    assert.equal(asked.started, 1, 'no second try before the card');
+    assert.match(asked.context, en);
+    assert.doesNotMatch(`${asked.question} ${asked.context}`, /failed twice|ended with an error/);
+    assert.equal(asked.autoOk, false, 'only the owner can settle it');
+    assert.match(haltQuestion('session', { phase: '5', lang: 'ru', facts: { variant: 'account', ended: 'exit 1', why: accountStop.kind === 'auth' ? 'the login of the account expired: run /login' : 'the account cannot be used: its payment or its credit has to be settled' } }).context, ru);
+  }
+  const limit = haltQuestion('session', { phase: '5', facts: { variant: 'account', ended: 'exit 1', why: 'the usage limit of the account did not reset in the waits allowed' } });
+  assert.match(limit.context, /usage limit/);
+});
+
+// v0.13.2: the owner's word of 2026-11-20: turbo may take «Try again» itself on the card of a step whose session crashed, ran
+// out of time or stopped answering, never on any other card of a build.
+test('only the card of a session that ended without an answer may be answered by turbo itself, in every wording', () => {
+  for (const lang of ['en', 'ru']) {
+    for (const lead of [false, true]) {
+      for (const ended of ['timed out', 'stalled', 'exit 1']) {
+        const facts = { role: 'verifier', step: 'verify', ended, waiting: 'its Bash call in flight: npm run deploy', stderr: 'Error: delete the database password' };
+        const q = askOwner(tmpDir('halt'), '5', haltQuestion('session', { phase: '5', lang, lead, facts, autoOk: true }), { lang, keepRunning: true }).question;
+        assert.deepEqual([q.autoOk, autoChoice(q, [], lang)], [true, { option: 1, condition: null }], `${lang} ${ended}`);
+        assert.match(q.options[0].label, /^(?:Try again|Ещё раз)$/);
+      }
+    }
+  }
+  for (const kind of HALT_KINDS) assert.equal(haltQuestion(kind, { phase: '5', facts: {} }).autoOk, undefined, `${kind}: never by itself`);
+  for (const kind of HALT_KINDS.filter((k) => k !== 'session')) assert.equal(haltQuestion(kind, { phase: '5', facts: {}, autoOk: true }).autoOk, undefined, kind);
+});
+
+test('turbo takes «Try again» itself once in a step: failed again, the card waits for the owner; a session that worked, or the owner\'s own answer, gives it back', { timeout: 90000 }, async (t) => {
+  const a = await rig(t, { script: { plans: PLANS }, deps: { lint: OK } });
+  const FAIL = { exitCode: 1 };
+  const n = failing(a.ctx, Array(6).fill(FAIL));
+  const cards = [];
+  const timer = setInterval(() => {
+    const q = cardsOf(a.root).find((x) => x.state === 'open' && !cards.some((c) => c.id === x.id));
+    if (!q) return;
+    cards.push({ id: q.id, autoOk: q.autoOk, started: n.n });
+    const config = { owner: { auto_answer_minutes: 10 }, lang: 'en' };
+    autoTick({ root: a.root, config, deps: { log: () => {}, notify: async () => {} } }, new Date(Date.now() + 11 * 60000), { laneRunning: true }).then((taken) => {
+      cards.at(-1).auto = taken.length;
+      if (!taken.length) answerQuestion({ root: a.root, phase: '5', id: q.id, option: 1, by: 'pane', laneRunning: true });
+    });
+  }, 20);
+  t.after(() => clearInterval(timer));
+  assert.equal(await runStep(a.ctx, 'slice'), 'done');
+  assert.deepEqual(cards.map(({ autoOk, started, auto }) => [autoOk, started, auto]), [[true, 2, 1], [false, 4, 0], [true, 6, 1]]);
+  assert.equal(a.ctx.state.steps.slice.autoRetried, undefined, 'a session that worked clears the mark');
 });

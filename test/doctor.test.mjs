@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { tmpDir } from './helpers/tmp.mjs';
 import { bashCheck, doctor, supportsMods } from '../lib/doctor.mjs';
 import { mainProject, slotFixture } from './helpers/slots.mjs';
@@ -61,6 +62,67 @@ test('#27 bash: doctor names the bash turbo runs commands through; on Windows on
   assert.equal(r.mode, 'full', JSON.stringify(r.checks));
   assert.deepEqual(r.checks.find((c) => c.name === 'bash'), { name: 'bash', ok: false, detail: `${SYS}\\bash.exe is WSL's launcher, and no Git Bash was found: turbo runs commands through Git Bash; install Git for Windows, or start turbo from Git Bash` });
   assert.deepEqual(r.warnings, []);
+});
+
+// GitHub #58: 50 full runs of one phase, and doctor said nothing
+test('a warning where targeted tests are off for good, with the reason', () => {
+  const e = env();
+  fs.writeFileSync(path.join(e.root, 'package.json'), JSON.stringify({ scripts: { test: 'jest' }, jest: { collectCoverage: true, coverageThreshold: {} } }));
+  const exec = (cmd, args, opts) => (cmd === 'git' && args[0] === 'ls-files' ? 'package.json\0' : execOk('2.1.291')(cmd, args, opts));
+  assert.deepEqual(doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home }, exec, claudeBin: BIN }).warnings, ['targeted tests are off in (root): jest config sets coverageThreshold; every merge of a build runs all of its tests']);
+});
+
+// GitHub #61
+test('test.merge_skip and test.merge_always: no line without them; what they come to in this project; a warning where they do nothing', () => {
+  const e = env();
+  const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(e.root, f)), { recursive: true }); fs.writeFileSync(path.join(e.root, f), s); };
+  const files = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' } }), 'src/a.test.ts': '', 'e2e/buy.test.ts': '', 'e2e/tour.test.ts': '', 'e2e/helper.ts': '' };
+  for (const [f, s] of Object.entries(files)) w(f, s);
+  const exec = (cmd, args, opts) => (cmd === 'git' && args[0] === 'ls-files' ? Object.keys(files).join('\0') : execOk('2.1.291')(cmd, args, opts));
+  const line = (test, more = {}) => {
+    w('.planning/turbo/config.json', JSON.stringify({ test: { full: 'npm test', ...test }, ...more }));
+    const r = doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home }, exec, claudeBin: BIN });
+    assert.equal(r.mode, 'full', JSON.stringify(r.checks));
+    return r.checks.find((c) => c.name === 'merge-tests') ?? r.warnings;
+  };
+  assert.deepEqual(line({}), []);
+  assert.deepEqual(line({ merge_skip: ['e2e/**'], merge_always: ['e2e/buy.test.ts'] }), { name: 'merge-tests', ok: true, detail: "a merge of a build leaves out 1 of 3 test files unless it changed them, and the phase's full run holds them; 1 runs with every targeted run" });
+  const wrong = line({ merge_skip: ['e2e/**', 'e2e'], merge_always: ['e2e/gone.test.ts'] }, { build: { enabled: false } });
+  assert.equal(wrong.warn, true);
+  assert.match(wrong.detail, /But the mask e2e fits no test file that test\.full holds; git does not track e2e\/gone\.test\.ts, so it does not run; the build path is off \(build\.enabled\), and only its merges leave tests out: every run holds them$/);
+  w('package.json', JSON.stringify({ scripts: { test: 'jest' }, jest: { collectCoverage: true, coverageThreshold: {} } }));
+  assert.match(line({ merge_skip: ['e2e/**'] }).detail, /But in \(root\) targeted tests are off, so nothing is left out there$/);
+  assert.deepEqual(line({ merge_skip: 'e2e/**' }).filter((x) => /merge_skip/.test(x)), ['invalid turbo config test.merge_skip: must be a list of path masks, for example ["e2e/**"]']);
+});
+
+test('tests a phase\'s merges left out and no full run ever held (a phase completed by hand) are told until one has', () => {
+  const e = env();
+  const git = (...a) => execFileSync('git', a, { cwd: e.root, encoding: 'utf8', stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
+  const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(e.root, f)), { recursive: true }); fs.writeFileSync(path.join(e.root, f), s); };
+  const commit = (n) => { w('src/a.js', `${n}\n`); git('add', '-A'); git('commit', '-q', '-m', `c${n}`); return git('rev-parse', 'HEAD'); };
+  w('package.json', JSON.stringify({ scripts: { test: 'node --test' } }));
+  w('.gitignore', '.planning/turbo/run/\n');
+  w('.planning/turbo/config.json', JSON.stringify({ test: { full: 'npm test' } }));
+  git('init', '-q', '-b', 'main');
+  const base = commit(1);
+  const merged = commit(2);
+  const exec = (cmd, args, opts) => (cmd === 'git' && args[0] !== '--version' ? execFileSync(cmd, args, opts) : execOk('2.1.291')(cmd, args, opts));
+  const told = () => doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home }, exec, claudeBin: BIN }).warnings.filter((x) => /merge_skip/.test(x));
+  const state = (leftOut) => w('.planning/turbo/run/build-p5.json', JSON.stringify({ v: 1, phase: '5', leftOut }));
+  const green = (sha) => fs.writeFileSync(path.resolve(e.root, git('rev-parse', '--git-path', 'turbo-last-green')), JSON.stringify({ fullSha: sha, targetedSince: 0 }));
+  state({ files: ['e2e/buy.test.js', 'e2e/tour.test.js'], at: merged });
+  green(base);
+  assert.deepEqual(told(), ["phase 5: 2 test file(s) its merges left out (test.merge_skip) have run in no full run since: e2e/buy.test.js, e2e/tour.test.js. The phase's own full run holds them; if its build does not go on, run TURBO_FULL=1 turbo-run test-changed"]);
+  // a phase in a slot, its commits not here yet: its build goes on
+  state({ files: ['e2e/buy.test.js'], at: 'a'.repeat(40) });
+  assert.deepEqual(told(), []);
+  // a full run by hand, on that code or later: held
+  state({ files: ['e2e/buy.test.js'], at: merged });
+  green(commit(3));
+  assert.deepEqual(told(), []);
+  state(undefined);
+  green(base);
+  assert.deepEqual(told(), []);
 });
 
 test('a warning per nested package with its own test script that test.full does not run; an invalid test.full is reported', () => {
@@ -143,7 +205,8 @@ test('context-window: the lean split is ok with the lean line; equal values stay
 test('gsd-effort: not checked without GSD agents; a warning naming the values when they differ from lean; ok when they match; the mode stays full', () => {
   const e = env();
   const check = (r) => r.checks.find((c) => c.name === 'gsd-effort');
-  const run = () => doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home }, exec: execOk('2.1.291'), claudeBin: BIN });
+  const home = tmpDir('effort-user');
+  const run = () => doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home, HOME: home, USERPROFILE: home }, exec: execOk('2.1.291'), claudeBin: BIN });
   assert.deepEqual(check(run()), { name: 'gsd-effort', ok: true, detail: `GSD agents not found in ${path.join(e.home, 'agents')}: not checked` });
   const agents = (planner, analyzer, researcher) => {
     for (const [a, v] of [['gsd-planner', planner], ['gsd-assumptions-analyzer', analyzer], ['gsd-phase-researcher', researcher]]) fs.writeFileSync(path.join(e.home, 'agents', `${a}.md`), `---\nname: ${a}\neffort: ${v}\n---\n`);
@@ -154,6 +217,11 @@ test('gsd-effort: not checked without GSD agents; a warning naming the values wh
   assert.equal(r.mode, 'full');
   agents('high', 'high', 'medium');
   assert.deepEqual(check(run()), { name: 'gsd-effort', ok: true, detail: 'gsd-planner high, gsd-assumptions-analyzer high, gsd-phase-researcher medium (lean)' });
+  // #56: a level the user set for one of them is what lean wants there
+  fs.mkdirSync(path.join(home, '.gsd'));
+  fs.writeFileSync(path.join(home, '.gsd', 'defaults.json'), JSON.stringify({ effort: { agent_overrides: { 'gsd-planner': 'max' } } }));
+  agents('max', 'high', 'medium');
+  assert.deepEqual(check(run()), { name: 'gsd-effort', ok: true, detail: 'gsd-planner max, gsd-assumptions-analyzer high, gsd-phase-researcher medium (lean; your own: gsd-planner)' });
   // lean off: the values, never a warning
   agents('xhigh', 'xhigh', 'high');
   fs.mkdirSync(path.join(e.root, '.planning', 'turbo'));
@@ -351,7 +419,7 @@ test('turbo-view-mod: the installed mod passes, a missing one says how to instal
     return [c.ok, c.detail];
   };
   const hooks = path.join(e.home, 'skills', 'turbo-view', 'hooks', 'hooks.json');
-  assert.deepEqual(check('2.1.291'), [false, `${hooks} missing: no /turbo-view and no turbo pane (run node install.mjs again in the gsd-turbo checkout, then open a new Claude Code session)`]);
+  assert.deepEqual(check('2.1.291'), [false, `${hooks} missing: no /turbo-view and no turbo pane (while no run is on: git pull and node install.mjs in the gsd-turbo clone, then open a new Claude Code session)`]);
   fs.mkdirSync(path.dirname(hooks), { recursive: true });
   fs.writeFileSync(hooks, '{ "modules": ["./register.mjs"] }');
   assert.deepEqual(check('2.1.291'), [true, '']);

@@ -209,7 +209,7 @@ test('e2e (Stage 4 integration): two independent phases run in two slots at once
         free: ({ skip = [] } = {}) => listSlots(root, config, fx.deps).find((x) => x.state === 'free' && !skip.includes(x.k)) || null,
         untrusted: () => [],
         prepare: (slot, job) => prepareSlot(root, slot, job, fx.deps),
-        release: (k, outcome) => releaseSlot(root, k, { outcome, config }),
+        release: (k, outcome, job) => releaseSlot(root, k, { outcome, config, job }),
         forJob: (phase, kind) => slotForPhase(root, config, phase, { kind }),
       },
       mergeReady: async (c, lane) => {

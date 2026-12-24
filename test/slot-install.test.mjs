@@ -38,6 +38,18 @@ test('a running install holds its slot (installing); prepare refuses it; a stale
   assert.equal(installRunning({ state: 'running', pid: 1, beatAt: fresh() }), false);
 });
 
+// v0.13.2: the supervisor looks first when a machine wakes; the host beats at its next timer.
+test('a living install under an old beat holds its slot for the supervisor until it had the time for its next beat', () => {
+  const { p, t, s1 } = ready();
+  running(s1, { beatAt: '2026-01-02T00:00:00.000Z' });
+  assert.equal(listSlots(p.root, t.config, { ...t.deps, late: true })[0].state, 'installing');
+  refused(() => prepareSlot(p.root, 1, { kind: 'phase', phase: '3' }, { ...t.deps, late: true }), 'installing');
+  const rec = readInstall(s1);
+  const at = (ms, alive = () => true) => installRunning(rec, { late: true, now: Date.now() + ms, alive });
+  assert.deepEqual([at(20000), at(40000), at(60000), at(0, () => false)], [true, true, false, false]);
+  assert.equal(installState(s1, { late: true }).state, 'gone', 'silent for good');
+});
+
 test('prepare with a background installer: no job, no install in the call; once the host recorded the deps the next prepare records the job', () => {
   const { p, t, s1 } = ready();
   const launched = [];
@@ -99,6 +111,16 @@ test('runInstallTree: the exit code and the last output; a quiet or too long ins
   const long = await runInstallTree(`${node} -e "setInterval(() => console.log('.'), 50)"`, { cwd: process.cwd(), quietMs: 60000, timeoutMs: 400, kill, write: () => {} });
   assert.match(long.tail, /^timed out after 0 min/);
   assert.equal(killed.length, 2);
+});
+
+test('runInstallTree: the time the machine slept is neither the install\'s nor its silence', async (t) => {
+  const real = Date.now;
+  let shift = 0;
+  t.after(() => { Date.now = real; });
+  Date.now = () => real() + shift;
+  setTimeout(() => { shift = 8 * 3600000; }, 300);
+  const r = await runInstallTree(`${node} -e "setTimeout(() => console.log('added 3 packages'), 2500)"`, { cwd: process.cwd(), quietMs: 4000, timeoutMs: 30000, write: () => {} });
+  assert.deepEqual([r.code, r.tail], [0, 'added 3 packages']);
 });
 
 test('#27 runInstallTree on Windows with the logon PATH runs Git Bash by its path, never WSL\'s launcher; with only the launcher nothing runs', async () => {

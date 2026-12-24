@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
-import { AGENT, AGENT2, DEFAULT_META, entry, projectDirFor, setMtime, writeAgent, writeJob, writeSession } from './helpers/transcripts.mjs';
+import { AGENT, AGENT2, DEFAULT_META, entry, jsonl, projectDirFor, setMtime, writeAgent, writeJob, writeSession } from './helpers/transcripts.mjs';
 import { sessionTreeMtimeMs } from '../lib/transcripts.mjs';
-import { activityOf, answerWakePrompt, createLaneProbe, stallWakePrompt } from '../lib/wake.mjs';
+import { COMMANDS_ENDED, activityOf, answerWakePrompt, createLaneProbe, inboxWakePrompt, stallWakePrompt } from '../lib/wake.mjs';
 import { laneUserPrompt } from '../lib/lane-prompt.mjs';
 
 // a claude argv value: no double quotes, no percent signs, never an option
@@ -13,7 +13,7 @@ const plain = (s) => !s.includes('"') && !s.includes('%') && !s.startsWith('-');
 
 test('the answer wake prompt names the questions and the delivery command, never an answer (Review Focus 4)', () => {
   const p = answerWakePrompt({ phase: '32', turboRun: 'node /t/turbo-run.mjs', ids: ['32-09-t2', '32-10-t3'] });
-  assert.equal(p, 'The owner answered the questions phase 32 stopped for: 32-09-t2, 32-10-t3. Deliver them first: run node /t/turbo-run.mjs questions 32 --deliver and follow the turbo-phase skill, section Owner questions, Delivery: SendMessage each answer to the agent it names and wait for its result. Then go on with the turbo-phase skill for phase 32 from where you stopped; its step loop resumes by itself (arguments: 32 --resume).');
+  assert.equal(p, 'The owner answered the questions phase 32 stopped for: 32-09-t2, 32-10-t3. Deliver them first: run node /t/turbo-run.mjs questions 32 --deliver and follow the turbo-phase skill, section Owner questions, Delivery: SendMessage each answer to the agent it names and wait for its result. Every command this session had left running in the background ended when it was stopped, and no notice of its end will come: start again what you still need. Then go on with the turbo-phase skill for phase 32 from where you stopped; its step loop resumes by itself (arguments: 32 --resume).');
   assert.ok(plain(p));
 });
 
@@ -24,6 +24,11 @@ test('the stall wake prompt: the unfinished subagents first, then the lane\'s ow
   const safe = stallWakePrompt({ phase: '32', turboRun: 'node x', mode: 'safe', minutes: 20 });
   assert.match(safe, /SendMessage with the current state of the disk and git \(git status --short, git log --oneline -5\)/);
   assert.match(safe, /Then: Resume phase 32\. First run node x gates restore 32 .*--only 32\. The state on disk/);
+  // v0.13.2: the stop ended its commands too, and nothing tells the session so
+  for (const p of [full, safe]) assert.match(p, /partial write\. Every command this session had left running in the background ended when it was stopped, .+: start again what you still need\. Then/);
+  // and so do the other wakes: each stops the session
+  for (const mode of ['full', 'safe']) assert.ok(answerWakePrompt({ phase: '32', turboRun: 'node x', lane: [{ id: 'ask-1', option: 1, label: 'Fix' }], mode }).includes(` ${COMMANDS_ENDED} Then`), mode);
+  assert.ok(inboxWakePrompt({ phase: '32', turboRun: 'node x', kind: 'reintegrate' }).includes(` ${COMMANDS_ENDED} Then`));
   assert.ok(plain(full) && plain(safe));
   // #40 (v0.13.1): the resume of a phase session the usage limit made wrap up: no silence to name, the same procedure
   for (const mode of ['full', 'safe']) {
@@ -36,7 +41,7 @@ test('the stall wake prompt: the unfinished subagents first, then the lane\'s ow
 test('laneUserPrompt carries the owner\'s undelivered answers into a new full-mode session; unchanged without them and in safe mode', () => {
   assert.equal(laneUserPrompt({ phase: '2', mode: 'full', resume: true, turboRun: 'node x' }), 'Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume');
   const p = laneUserPrompt({ phase: '2', mode: 'full', resume: true, turboRun: 'node x', answered: ['02-01-t2'] });
-  assert.equal(p, "Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume. Before its step loop, deliver the owner's answers to 02-01-t2: run node x questions 2 --deliver and follow the skill's section Owner questions, Delivery. This is a new session: SendMessage cannot reach those agents, so take the continuation path for each.");
+  assert.equal(p, "Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume. Before its step loop, deliver the answers to 02-01-t2: run node x questions 2 --deliver and follow the skill's section Owner questions, Delivery. This is a new session: SendMessage cannot reach those agents, so take the continuation path for each.");
   assert.ok(plain(p));
   assert.equal(laneUserPrompt({ phase: '2', resume: true, turboRun: 'node x', answered: ['02-01-t2'] }), laneUserPrompt({ phase: '2', resume: true, turboRun: 'node x' }));
 });
@@ -98,6 +103,14 @@ test('#8: the probe reads the usage limit that ended a lane session\'s turn: Cla
   writeSession(dir, SID, [entry.assistant({ ts: at('10:00'), text: 'working' }), entry.user('Resume preparing phase 39.1', at('10:20')), synthetic(at('10:20'), LIMIT), ...after]);
   assert.deepEqual(probe.limit(JOB, since), { limit: 'weekly', resets: 'Dec 5, 5am (Asia/Bangkok)', atMs: Date.parse(at('10:20')) });
   assert.equal(probe.limit(JOB, Date.parse(at('10:25'))), null, 'a stop from before the lane\'s last launch or wake is spent');
+  // v0.13.2: the reset as a number, where Claude Code's entry carries it (2.1.332 on)
+  const reset = Date.parse('2027-01-01T22:00:00.000Z');
+  const seen = Date.parse('2026-12-27T10:00:00.000Z');
+  writeSession(dir, SID, [{ ...synthetic(new Date(seen).toISOString(), "You've hit your weekly limit · resets in five days"), quotaLimits: { status: 'rejected', resetsAt: reset / 1000 } }]);
+  assert.deepEqual(probe.limit(JOB, since), { limit: 'weekly', resets: 'in five days', resetsAt: reset, atMs: seen });
+  // v0.13.2: a stop of the account that is no usage limit says what it is
+  writeSession(dir, SID, [{ ...synthetic(at('10:20'), 'Login reached its time limit · Please run /login'), error: 'authentication_failed' }]);
+  assert.deepEqual(probe.limit(JOB, since), { kind: 'auth', limit: null, resets: null, atMs: Date.parse(at('10:20')) });
   // the session goes on after the reset: its own answer is the last word
   writeSession(dir, SID, [synthetic(at('10:20'), LIMIT), entry.user('The account usage limit that stopped you has reset.', at('10:40')), entry.assistant({ ts: at('10:41'), text: 'Resuming' })]);
   assert.equal(probe.limit(JOB, since), null);
@@ -107,6 +120,25 @@ test('#8: the probe reads the usage limit that ended a lane session\'s turn: Cla
   writeSession(dir, SID, [synthetic(at('10:20'), 'API Error: Connection lost mid-response.')]);
   assert.equal(probe.limit(JOB, since), null);
   assert.equal(probe.limit('ffffffff', since), null);
+});
+
+test('the probe names the lane session\'s own background command that has not ended: after a time, read on as the transcript grows', () => {
+  const base = tmpDir('background');
+  const root = path.join(base, 'app');
+  fs.mkdirSync(root);
+  const home = path.join(base, 'home');
+  const dir = projectDirFor(home, root);
+  writeJob(home, JOB, { sessionId: SID, cwd: root });
+  const probe = createLaneProbe(root, { CLAUDE_CONFIG_DIR: home });
+  const call = (id, command, ts) => entry.assistant({ ts, tool: { id, name: 'Bash', input: { command, timeout: 600000 } } });
+  const moved = (id, taskId, ts) => ({ ...entry.toolResult(id, 'Command was moved to the background', ts), toolUseResult: { backgroundTaskId: taskId } });
+  assert.equal(probe.background(JOB, 0), null, 'no transcript');
+  const file = writeSession(dir, SID, [call('toolu_a', 'npm run dev', at('09:00')), moved('toolu_a', 'b0000000a', at('09:10')), call('toolu_b', 'npm test', at('10:00')), moved('toolu_b', 'b0000000b', at('10:10'))]);
+  assert.deepEqual(probe.background(JOB, Date.parse(at('09:30'))), { command: 'npm test', startMs: Date.parse(at('10:10')) }, 'one from before the last wake went with it');
+  assert.equal(probe.background(JOB, 0).command, 'npm test', 'the newest: a server left running hides no test run that began after it');
+  assert.equal(probe.background(JOB, Date.parse(at('10:30'))), null);
+  fs.appendFileSync(file, jsonl([entry.note('b0000000b', 'completed', at('10:40'))]));
+  assert.equal(probe.background(JOB, Date.parse(at('09:30'))), null);
 });
 
 // #40 (Claude Code 2.1.337): a prep session reached the usage limit and got a grace allowance instead of a stop. Claude
@@ -186,11 +218,11 @@ test('#40: on one transcript with the wrap-up note, the session\'s own words and
 
 test('v0.3.3: a wake for checkpoint answers and the lane\'s own question names both; a new full session takes the lane\'s own one itself', () => {
   const p = answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'], lane: [{ id: 'ask-2', option: 1, label: 'Go -on' }] });
-  assert.match(p, /^The owner answered the questions phase 32 stopped for: 32-09-t2\. Deliver them first: .* The owner answered the question you asked at your stop: ask-2 \(option 1, Go -on\)\. .*--delivered ask-2 --path lane\. Then go on with the turbo-phase skill for phase 32 /);
+  assert.match(p, /^The owner answered the questions phase 32 stopped for: 32-09-t2\. Deliver them first: .* The owner answered the question you asked at your stop: ask-2 \(option 1, Go -on\)\. .*--delivered ask-2 --path lane\. Every command .* start again what you still need\. Then go on with the turbo-phase skill for phase 32 /);
   assert.ok(plain(p));
   assert.equal(answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'] }), answerWakePrompt({ phase: '32', turboRun: 'node x', ids: ['32-09-t2'], lane: [], mode: 'full' }), 'a checkpoint wake is unchanged');
   const u = laneUserPrompt({ phase: '2', mode: 'full', resume: true, turboRun: 'node x', laneAnswered: ['ask-1'] });
-  assert.equal(u, "Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume. Before its step loop, take the owner's answer to the question you asked: ask-1. Run node x questions 2 --deliver, do what the chosen option says, then run node x questions 2 --delivered ask-1 --path lane.");
+  assert.equal(u, "Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume. Before its step loop, take the answer to the question you asked: ask-1. Run node x questions 2 --deliver, do what the chosen option says, then run node x questions 2 --delivered ask-1 --path lane.");
   assert.ok(plain(u));
 });
 

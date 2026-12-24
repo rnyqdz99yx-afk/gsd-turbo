@@ -15,11 +15,12 @@ const LABEL_MAX = 80;
 // An option's text on its button: a longer one is cut there with … and listed in full above the buttons, so two long
 // options never read alike on their buttons alone
 const BUTTON_MAX = 30;
-// v0.8.1: a question card's context and each option's description are wrapped and shown up to the card's own limit
-// (lib/questions.mjs DESCRIPTION_MAX): a cut at 200 hid where the sentence goes
-const CARD_TEXT_MAX = 400;
-// #17: a sign-off card's context lists every row its Accept signs, each whole (lib/questions.mjs SIGN_CONTEXT_MAX)
-const SIGN_TEXT_MAX = 2000;
+// A question card's context and each option's description are wrapped and shown whole: lib/questions.mjs already holds each
+// to its own limit (600 characters, 2000 for the steps the owner follows and for the rows a sign-off card signs). Cuts
+// made here at 200 (v0.8.1), at the sign-off rows (#17) and at 400 (v0.13.2: what happens to the work a blocked slice
+// keeps was past it) each hid what the owner had to know. In terminal cells, two for a wide character: a bound against a
+// questions file nobody checked, no more
+const CARD_TEXT_MAX = 4000;
 const ACTIVE = new Set(['running', 'quiet']);
 const STOPPED = new Set(['needs-owner', 'failed']);
 // S2's CI states; none and superseded show no mark, cancelled (nothing was tested) shows as unknown
@@ -46,6 +47,9 @@ export const WORDS = {
     buildStep: { begin: 'starting the build', discuss: 'discussing the phase', research: 'researching', slice: 'cutting the work into slices', build: 'building slices', review: 'reviewing the code', verify: 'checking the phase goals', security: 'checking security', uat: 'checking it works', tests: 'running all tests', close: 'closing the phase' },
     // #01122: the same steps as nouns, for the phase's steps and what comes next (buildStep is what the build does now)
     buildNoun: { begin: 'start', discuss: 'discussion', research: 'research', slice: 'work plan', build: 'building slices', review: 'code review', verify: 'goal check', security: 'security check', uat: 'acceptance', tests: 'all tests', close: 'merge and close' },
+    // v0.13.2: what a build failed in, before its reason, which is turbo's own and technical (whyOf)
+    buildFailed: { begin: 'the build could not start', discuss: 'the discussion of the phase did not come out', research: 'the research did not come out', slice: 'no work plan came out', build: 'a part of the work could not be built', review: 'the code review did not come through', verify: 'the check against the goals did not pass', security: 'the security check did not pass', uat: 'the check of the finished work did not pass', tests: 'the tests did not pass', close: 'the merge and the close of the phase did not work' },
+    buildStopped: 'stopped at the step',
     sliceState: { waiting: 'waits', dispatched: 'starting', running: 'building', merged: 'merged', owner: 'waits for you', failed: 'failed', blocked: 'blocked', 'done-before': 'done before' },
     agent: { 'gsd-executor': 'Executor', 'gsd-verifier': 'Verifier', 'gsd-code-reviewer': 'Reviewer', 'gsd-code-fixer': 'Fixer', 'gsd-planner': 'Planner', 'gsd-plan-checker': 'Plan checker', 'gsd-phase-researcher': 'Researcher', 'gsd-security-auditor': 'Security auditor', 'gsd-nyquist-auditor': 'Test auditor', 'gsd-integration-checker': 'Integration checker', 'gsd-debugger': 'Debugger', 'turbo-uat': 'Acceptance tester', 'general-purpose': 'Helper', Explore: 'Scout' },
   },
@@ -53,6 +57,8 @@ export const WORDS = {
     step: { freshness: 'проверка актуальности', discuss: 'обсуждение', prologue: 'подготовка к планированию', plan: 'планирование', 'gates-off': 'подготовка к выполнению', execute: 'выполняются планы', restore: 'восстановление настроек', fanout: 'проверки качества', fix: 'исправления', 'final-gate': 'финальная проверка', uat: 'приёмка', close: 'завершение', integrate: 'слияние с основной веткой', ci: 'проверка CI' },
     buildStep: { begin: 'запускаю сборку', discuss: 'обсуждаю фазу', research: 'исследую', slice: 'режу работу на куски', build: 'собираю куски', review: 'ревью кода', verify: 'сверяю с целями фазы', security: 'проверяю безопасность', uat: 'проверяю, что работает', tests: 'гоняю все тесты', close: 'закрываю фазу' },
     buildNoun: { begin: 'начало', discuss: 'обсуждение', research: 'разведка', slice: 'план работ', build: 'сборка кусков', review: 'ревью кода', verify: 'сверка с целями', security: 'проверка защиты', uat: 'приёмка', tests: 'все тесты', close: 'слияние и закрытие' },
+    buildFailed: { begin: 'сборка не смогла начаться', discuss: 'обсуждение фазы не получилось', research: 'разведка не получилась', slice: 'план работ не получился', build: 'часть работы не удалось собрать', review: 'ревью кода не прошло до конца', verify: 'сверка с целями не прошла', security: 'проверка защиты не прошла', uat: 'проверка готовой работы не прошла', tests: 'тесты не прошли', close: 'слить и закрыть фазу не получилось' },
+    buildStopped: 'остановлена на шаге',
     sliceState: { waiting: 'ждёт', dispatched: 'запускается', running: 'собирается', merged: 'слит', owner: 'ждёт вас', failed: 'не получился', blocked: 'заблокирован', 'done-before': 'был готов' },
     // all masculine, so «… молчит» and «… закончил» agree with each
     agent: { 'gsd-executor': 'Исполнитель', 'gsd-verifier': 'Проверяющий', 'gsd-code-reviewer': 'Ревьюер', 'gsd-code-fixer': 'Исправляющий', 'gsd-planner': 'Планировщик', 'gsd-plan-checker': 'Контролёр плана', 'gsd-phase-researcher': 'Исследователь', 'gsd-security-auditor': 'Аудитор безопасности', 'gsd-nyquist-auditor': 'Аудитор тестов', 'gsd-integration-checker': 'Контролёр связей', 'gsd-debugger': 'Отладчик', 'turbo-uat': 'Приёмщик', 'general-purpose': 'Помощник', Explore: 'Разведчик' },
@@ -62,6 +68,16 @@ export const WORDS = {
 // The words of the run (verdicts, steps, helpers, questions, commits, the supervisor): lib/view.mjs carries the same
 // for turbo-run view and status --watch; test/view.test.mjs holds every one of them equal. The mod's own (controls,
 // the band, toasts) follow in TEXT.
+// v0.13.2: what a wait for the account waits for, and when it ends. blind: Claude Code named no reset turbo could read, so the
+// time is only the next try's (lib/headless.mjs limitWait), or 'auth' | 'payment': no usage limit at all (accountStop).
+const LIMIT_WAIT = {
+  en: (at, blind) => (blind === 'auth' || blind === 'payment'
+    ? `${blind === 'auth' ? 'waits for your login: Claude Code is signed out, run /login' : 'waits for your account: its payment or credit has to be settled'} (it tries again about ${at}, then every hour; done already`
+    : `waits for the account's usage limit to reset (${blind ? `turbo could not read when: it tries again about ${at}, then every hour` : `about ${at}`}; renewed sooner`),
+  ru: (at, blind) => (blind === 'auth' || blind === 'payment'
+    ? `${blind === 'auth' ? 'ждёт входа: Claude Code вышел из аккаунта, выполните /login' : 'ждёт аккаунт: нужно уладить вопрос с оплатой или пополнить счёт'} (пробует снова около ${at}, дальше каждый час; если уже сделано`
+    : `ждёт сброса лимита подписки (${blind ? `когда именно, turbo прочитать не смог: пробует снова около ${at}, дальше каждый час` : `около ${at}`}; если его обновили раньше`),
+};
 const VIEW_WORDS = {
   en: {
     ...WORDS.en,
@@ -115,12 +131,14 @@ const VIEW_WORDS = {
     sliceBuilt: 'built, waits for its merge',
     sliceBuiltRed: 'the phase tests are red',
     slicesWaiting: (k) => `${k} waiting`,
+    // #62: seats are free and slices are ready, and no builder starts: a merge is being tested
+    slicesUntested: (ids) => `no new one starts until the tests after ${ids} are done`,
     slicesYours: (k) => `${k} ${k === 1 ? 'waits' : 'wait'} for you`,
     slicesRed: 'tests red, fixing',
     // v0.8.1: a red put off (tests a later part of the work updates): said, so a build that goes on with red tests is no surprise
-    slicesRedOff: (n) => `${n} test${n === 1 ? '' : 's'} red on purpose until a later part updates ${n === 1 ? 'it' : 'them'}`,
+    slicesRedOff: (n, loose = 0) => [n - loose ? `${n - loose} test${n - loose === 1 ? '' : 's'} red on purpose until a later part updates ${n - loose === 1 ? 'it' : 'them'}` : '', loose ? `${loose} red test${loose === 1 ? '' : 's'} put off until the later parts are built` : ''].filter(Boolean).join(', '),
     // #35: and the owner's command for a limit renewed before that time
-    slicesLimit: (at) => `waits for the account's usage limit to reset (about ${at}; renewed sooner: turbo-run limit-reset)`,
+    slicesLimit: (at, blind) => `${LIMIT_WAIT.en(at, blind)}: turbo-run limit-reset)`,
     // #55: with the command that asks, when the transcripts show it
     permission: (what, d) => `a command ${d ? `has waited ${d}` : 'waits'} for a permission nobody can see${what ? `: ${what}` : ''}`,
     // prep.slice_ahead: the plans of the next phase written while this one is checked (view.ahead)
@@ -179,6 +197,8 @@ const VIEW_WORDS = {
       decide: 'Needed from you: the phase waits for your decision — the reason is above', failed: 'Needed from you: the phase stopped by a failure and will not go on by itself', fullMode: 'Needed from you: its final checks need full mode',
       ciLast: 'If the last CI attempt fails, the phase will ask you',
       halted: 'Needed from you: a stopped lane waits for you to resume it',
+      // v0.13.2: the supervisor itself (stands)
+      down: 'Needed from you: the run stands still and does not go on by itself — start it again: /turbo-autonomous', failing: 'Needed from you: the supervisor cannot go on — see why: /turbo-autonomous status',
       permission: (id) => `Needed from you: a command waits for your permission — to answer: claude attach ${id}`,
       stalled: (id) => `Needed from you: the phase stays silent after turbo woke it — to look inside: claude attach ${id}`,
       // an attended phase: its session asks the owner now, or its questions wait there
@@ -249,10 +269,11 @@ const VIEW_WORDS = {
     sliceBuilt: 'собран, ждёт слияния',
     sliceBuiltRed: 'тесты фазы красные',
     slicesWaiting: (k) => `в очереди ${k}`,
+    slicesUntested: (ids) => `новые не запускаются, пока не закончатся тесты после ${ids}`,
     slicesYours: (k) => `ждут вас ${k}`,
     slicesRed: 'тесты красные, чиню',
-    slicesRedOff: (n) => `красных по плану тестов: ${n} (их обновит одна из следующих частей)`,
-    slicesLimit: (at) => `ждёт сброса лимита подписки (около ${at}; если его обновили раньше: turbo-run limit-reset)`,
+    slicesRedOff: (n, loose = 0) => [n - loose ? `красных по плану тестов: ${n - loose} (их обновит одна из следующих частей)` : '', loose ? `красных тестов отложено: ${loose} (до сборки следующих частей)` : ''].filter(Boolean).join(', '),
+    slicesLimit: (at, blind) => `${LIMIT_WAIT.ru(at, blind)}: turbo-run limit-reset)`,
     permission: (what, d) => `команда ждёт разрешения, которого никто не видит${d ? `, уже ${d}` : ''}${what ? `: ${what}` : ''}`,
     planAhead: (p, asked) => `Фаза ${p}: план работ уже составляется заранее${asked ? ' — ждёт вашего ответа' : ''}`,
     gapRound: (k) => `круг доработки ${k}`,
@@ -300,6 +321,7 @@ const VIEW_WORDS = {
       decide: 'Нужны вы: фаза ждёт вашего решения — причина выше', failed: 'Нужны вы: фаза остановилась из-за сбоя и сама не продолжит', fullMode: 'Нужны вы: финальным проверкам нужен полный режим',
       ciLast: 'Если последняя попытка починить CI не выйдет, фаза спросит вас',
       halted: 'Нужны вы: остановленная полоса ждёт, что вы её возобновите',
+      down: 'Нужны вы: работа стоит и сама не продолжится — запустите её снова: /turbo-autonomous', failing: 'Нужны вы: супервизор не может продолжить — посмотрите почему: /turbo-autonomous status',
       permission: (id) => `Нужны вы: команда ждёт вашего разрешения — ответить: claude attach ${id}`,
       stalled: (id) => `Нужны вы: фаза молчит и после пробуждений — посмотреть: claude attach ${id}`,
       inSession: (asking, n) => (asking ? 'Ваша сессия ждёт вашего ответа' : `Вопросы фазы (${n}) ждут вас в вашей сессии`),
@@ -353,7 +375,7 @@ export const TEXT = {
     answered: (what, at, note) => `Answer recorded: “${what}”${at ? ` · ${at}` : ''}${note ? ` · not committed to git: ${note}` : ''}`,
     parkedToast: (phase) => `Phase ${phase} parked: the phases waiting for it may start; its question stays open`,
     already: (what, how, at) => `Already answered${how || at ? ` (${[how, at].filter(Boolean).join(', ')})` : ''}${what ? `: “${what}”` : ''}`,
-    channel: { session: 'in a session', pane: 'in the pane', telegram: 'in Telegram', agent: 'by your assistant, not by you', 'standing-rule': 'by a standing rule' },
+    channel: { session: 'in a session', pane: 'in the pane', telegram: 'in Telegram', agent: 'by your assistant, not by you', 'standing-rule': 'by a standing rule', auto: 'by turbo itself' },
     changed: 'The question changed — the pane now shows the new one; answer again',
     refused: (why) => `Not recorded: ${why}`,
     refusal: { secret: 'the answer looks like it holds a secret — say it without', tooLong: (n) => `the answer is longer than ${n} characters`, empty: 'the answer is empty', gone: 'the question is closed', noOption: 'no such option', optionsOnly: 'this question takes one of its options only', sitting: (p) => `this is a live sitting, never answered done: run /turbo-autonomous attend ${p} in a new Claude Code window`, lane: "a phase's own session cannot answer" },
@@ -386,7 +408,7 @@ export const TEXT = {
     answered: (what, at, note) => `Ответ принят: «${what}»${at ? ` · ${at}` : ''}${note ? ` · не сохранён в git: ${note}` : ''}`,
     parkedToast: (phase) => `Фаза ${phase} отложена: фазы, которые её ждут, могут начинать; её вопрос остаётся открытым`,
     already: (what, how, at) => `Уже отвечено${how || at ? ` (${[how, at].filter(Boolean).join(', ')})` : ''}${what ? `: «${what}»` : ''}`,
-    channel: { session: 'в сессии', pane: 'в панели', telegram: 'в Telegram', agent: 'вашим помощником, не вами', 'standing-rule': 'по постоянному правилу' },
+    channel: { session: 'в сессии', pane: 'в панели', telegram: 'в Telegram', agent: 'вашим помощником, не вами', 'standing-rule': 'по постоянному правилу', auto: 'самим turbo' },
     changed: 'Вопрос изменился — панель показала новый, ответьте ещё раз',
     refused: (why) => `Не принято: ${why}`,
     refusal: { secret: 'похоже, в ответе секрет — напишите без него', tooLong: (n) => `ответ длиннее ${n} символов`, empty: 'пустой ответ', gone: 'вопрос уже закрыт', noOption: 'такого варианта нет', optionsOnly: 'этот вопрос принимает только варианты из списка', sitting: (p) => `это живой сеанс, «сделано» здесь не ответ: запустите /turbo-autonomous attend ${p} в новом окне Claude Code`, lane: 'из сессии самой фазы отвечать нельзя' },
@@ -403,24 +425,26 @@ export const TEXT = {
 const LEAD_WORDS = {
   en: {
     verdict: { damaged: "supervisor state damaged (likely a machine crash) — Claude rebuilds it in the project's chat", fullMode: "waits: its final checks need full mode — Claude deals with it in the project's chat" },
-    slicesLimit: (at) => `waits for the account's usage limit to reset (about ${at}; renewed sooner: tell Claude in the project's chat)`,
+    slicesLimit: (at, blind) => `${LIMIT_WAIT.en(at, blind)}: tell Claude in the project's chat)`,
     awayOn: "Away mode — turbo takes the safe questions itself; when you are back, write in the project's chat",
     undoHow: "say so in the project's chat with Claude",
     sittingAsks: (n) => `${n} ${n === 1 ? 'question' : 'questions'} of the phase in its sitting · it goes on in the project's chat with Claude`,
     need: {
       failed: "The phase stopped by a failure — Claude deals with it in the project's chat", fullMode: "The final checks need full mode — Claude deals with it in the project's chat",
+      down: "The run stands still — Claude starts it again; if it has said nothing about it yet, write «go on» in the project's chat", failing: "The supervisor cannot go on — Claude deals with it in the project's chat",
       permission: () => "A command waits for a permission — Claude deals with it in the project's chat",
       halted: "A lane stopped — Claude starts it again from the project's chat", stalled: () => "The phase stays silent after turbo woke it — Claude looks into it in the project's chat",
     },
   },
   ru: {
     verdict: { damaged: 'состояние супервизора повреждено (вероятно, сбой машины) — Claude восстановит его в чате проекта', fullMode: 'ждёт: для финальных проверок нужен полный режим — этим займётся Claude в чате проекта' },
-    slicesLimit: (at) => `ждёт сброса лимита подписки (около ${at}; если его обновили раньше, скажите Claude в чате проекта)`,
+    slicesLimit: (at, blind) => `${LIMIT_WAIT.ru(at, blind)}, скажите Claude в чате проекта)`,
     awayOn: 'Режим «ушёл» — безопасные вопросы turbo решает сам; когда вернётесь, напишите в чат проекта',
     undoHow: 'скажите об этом в чате проекта с Claude',
     sittingAsks: (n) => `${n} ${ruPlural(n, 'вопрос', 'вопроса', 'вопросов')} фазы — в её сеансе · он продолжается в чате проекта с Claude`,
     need: {
       failed: 'Фаза остановилась из-за сбоя — этим займётся Claude в чате проекта', fullMode: 'Финальным проверкам нужен полный режим — этим займётся Claude в чате проекта',
+      down: 'Работа стоит — Claude запустит её снова; если он ещё не написал об этом, напишите «продолжай» в чат проекта', failing: 'Супервизор не может продолжить — этим займётся Claude в чате проекта',
       permission: () => 'Команда ждёт разрешения — Claude разберётся в чате проекта',
       halted: 'Полоса остановилась — Claude запустит её снова из чата проекта', stalled: () => 'Фаза молчит и после пробуждений — Claude разберётся в чате проекта',
     },
@@ -685,7 +709,8 @@ function verdictOf(t, view) {
     if (asks.length) return asks.some((l) => l.prompt.stands) ? v('permissionStands', 'bad') : v('permission', 'warn');
     const quiet = lanes.find((l) => l.quiet && l.status === 'running');
     if (quiet) return v('quiet', 'warn', quietWords(t, quiet, view.at));
-    const silent = lanes.filter((l) => l.status === 'running').flatMap((l) => list(l.agents)).filter((a) => a.state === 'quiet').sort((a, b) => String(a.lastAt).localeCompare(String(b.lastAt)));
+    // (a lane that waits for the usage limit is not silent, nor are the helpers the limit cut off)
+    const silent = lanes.filter((l) => l.status === 'running' && !l.limitAt).flatMap((l) => list(l.agents)).filter((a) => a.state === 'quiet').sort((a, b) => String(a.lastAt).localeCompare(String(b.lastAt)));
     if (silent.length) return v('quietHelper', 'warn', t.verdict.quietHelper(agentWord(t, silent[0].type), since(t, silent[0].lastAt, view.at), silent.length - 1));
   }
   if (lanes.length && lanes.every((l) => l.status === 'done')) return attended != null ? v('attended', 'plain', t.verdict.attended(cut(attended, 20))) : v('done', 'ok');
@@ -731,6 +756,17 @@ function laneState(t, view, lane, asked) {
   // v0.9.2: merged into the main branch, its close still owed (lib/view.mjs closeOwed): never «being merged»
   const [kind, tone] = lane.status === 'ready' && lane.closeOwed === true ? ['closeOwed', 'warn'] : LANE_KINDS[lane.status] ?? [];
   return kind ? { kind, tone, text: kind === 'needsOwner' ? t.verdict.needsOwner(asked) : t.verdict[kind] } : null;
+}
+
+// Why a lane stopped. v0.13.2: a build's reason is written for whoever repairs it, in English and with GSD's words
+// («verification gaps_found after UAT: UAT rows still open: 3»): what it failed in, in the owner's words, stands before it.
+// A stop somebody chose (a card's Stop here or Not now) is no failure, and a build that was refused has no step of its own.
+function whyOf(t, lane) {
+  const why = laneReason(lane.reason);
+  if (!isBuild(lane) || lane.status !== 'failed' || /^build refused\b/.test(why)) return why;
+  const step = lane.build.step;
+  const say = /\bbuild stopped at step\b/.test(why) ? (t.buildNoun[step] ? `${t.buildStopped} «${t.buildNoun[step]}»` : null) : t.buildFailed[step] ?? null;
+  return [say, why].filter(Boolean).join(' — ');
 }
 
 // How a lane line reads: 'state' (it stopped, finished or pauses: that first), 'held' (it would run, but the supervisor
@@ -844,10 +880,11 @@ export function buildRows(build, lang, { lead = false } = {}) {
     building ? t.slicesBuilding(building) : null,
     built ? t.slicesBuilt(built) : null,
     count(build.waiting) ? t.slicesWaiting(build.waiting) : null,
+    list(build.untested).length ? t.slicesUntested(build.untested.join(', ')) : null,
     yours ? t.slicesYours(yours) : null,
     build.red ? t.slicesRed : null,
-    !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff) : null,
-    typeof build.limitAt === 'string' && build.limitAt ? t.slicesLimit(build.limitAt) : null,
+    !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff, build.redOffLoose) : null,
+    typeof build.limitAt === 'string' && build.limitAt ? t.slicesLimit(build.limitAt, build.limitBlind) : null,
     count(build.round) ? t.gapRound(build.round) : null,
     count(build.fixRound) ? t.fixRound(build.fixRound) : null,
   ].filter(Boolean).join(' · ')];
@@ -908,9 +945,10 @@ export function buildBlock(build, lang, { columns = null, lead = false } = {}) {
       building ? t.slicesBuilding(building) : null,
       built ? t.slicesBuilt(built) : null,
       count(build.waiting) ? t.slicesWaiting(build.waiting) : null,
+      list(build.untested).length ? t.slicesUntested(build.untested.join(', ')) : null,
       yours ? t.slicesYours(yours) : null,
       build.red ? t.slicesRed : null,
-      !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff) : null,
+      !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff, build.redOffLoose) : null,
     ].filter(Boolean);
     const merged = count(build.merged);
     const tally = t.partsCount(merged, build.total);
@@ -925,7 +963,7 @@ export function buildBlock(build, lang, { columns = null, lead = false } = {}) {
     rows.push({ label: label(t.nowHead), body: [s0.fixing === 'review' ? t.now.agent['gsd-code-fixer'] : null, doingWords(t, s0.action ?? null), runs ? t.sessionRuns(runs) : null].filter(Boolean).join(' · '), tone: null });
   }
   besideRows(t, build).forEach((body, i) => rows.push({ label: label(!s0 && i === 0 ? t.nowHead : ''), body, tone: null }));
-  if (typeof build.limitAt === 'string' && build.limitAt) rows.push({ label: '', body: t.slicesLimit(build.limitAt), tone: 'warn' });
+  if (typeof build.limitAt === 'string' && build.limitAt) rows.push({ label: '', body: t.slicesLimit(build.limitAt, build.limitBlind), tone: 'warn' });
   for (const r of sliceRows(t, build, null)) rows.push({ label: '', body: r, tone: null });
   return rows;
 }
@@ -948,7 +986,7 @@ function runSection(t, view, v, columns) {
     rows.push(laneLine(t, view, lane, first ? v : null, asked, look));
     if (!full) rows.push(stepsLine(t, view, lane));
     // #8: a lane session that waits for the account's usage limit to reset, with its time (calm lanes too)
-    if (typeof lane.limitAt === 'string' && lane.limitAt) rows.push(box({ paddingLeft: 2 }, [text(toned('warn', { wrap: 'wrap' }), t.slicesLimit(lane.limitAt))]));
+    if (typeof lane.limitAt === 'string' && lane.limitAt) rows.push(box({ paddingLeft: 2 }, [text(toned('warn', { wrap: 'wrap' }), t.slicesLimit(lane.limitAt, lane.limitBlind))]));
     // #55: and a command that waits for a permission
     if (lane.prompt) rows.push(box({ paddingLeft: 2 }, [text(toned(lane.prompt.stands ? 'bad' : 'warn', { wrap: 'wrap' }), t.permission(lane.prompt.what, since(t, lane.prompt.since, view.at)))]));
     if (!open) return;
@@ -970,7 +1008,7 @@ function runSection(t, view, v, columns) {
     const agents = list(lane.agents);
     const working = agents.filter((a) => ACTIVE.has(a.state));
     const finished = agents.length - working.length;
-    const why = laneReason(lane.reason);
+    const why = whyOf(t, lane);
     const sign = lastSign(lane);
     // a red CI the verdict does not speak of (an answer waits, the phase stopped) is said under it all the same
     // a red CI the phase fixes itself is said by Now (nowRow); one that needs the owner, here unless the verdict says it.
@@ -996,6 +1034,14 @@ function runSection(t, view, v, columns) {
   return box({ flexDirection: 'column' }, rows);
 }
 
+// v0.13.2: one address per card, its phase and its id. A phase's own questions are numbered within the phase, so two
+// lanes that each ask their first one show two cards ask-1: by the id alone «Your own answer…» opened a field in both, and
+// the words went to the phase drawn first. The controls carry the revision too: Claude Code finds a pressed button
+// again by its key after a redraw, and one pressed under the old text must not reach the new.
+export const cardKey = (q) => clean(`${q?.phase ?? ''}:${q?.id}`);
+const revOf = (q) => (Number.isInteger(q?.rev) && q.rev > 0 ? q.rev : 1);
+const shownKey = (q) => `${cardKey(q)}:${revOf(q)}`;
+
 // One question as a card: whether the phase waits for it (red) or it can be answered ahead (dim), the question in bold
 // with where it comes from, its context dim, the options listed in full when a button would cut one or an option has a
 // description, a row of option buttons (number and text, ★ and the primary look for the recommended one) and, on a row
@@ -1003,7 +1049,8 @@ function runSection(t, view, v, columns) {
 function questionCard(t, view, q, field) {
   const id = String(q.id);
   // the revision drawn (S1: every question starts at rev 1); turbo-run answer gets it as --rev
-  const question = { id, phase: String(q.phase ?? ''), rev: Number.isInteger(q.rev) && q.rev > 0 ? q.rev : 1 };
+  const question = { id, phase: String(q.phase ?? ''), rev: revOf(q) };
+  const key = shownKey(question);
   const plain = planWords(t, { plan: q.plan == null ? null : cut(q.plan, 20), task: q.task == null ? null : cut(q.task, 10) }) ?? (question.phase === 'annotate' ? t.markup : question.phase ? t.phaseOnly(cut(question.phase, 20)) : null);
   // Stage 4 (spec §8): the lane the question's phase runs in (`plan 34-02, task 3 · lane 2`)
   const slot = laneSlot(view, question.phase);
@@ -1012,14 +1059,14 @@ function questionCard(t, view, q, field) {
   const running = Boolean(view.supervisor?.running) && list(view.lanes).some((l) => String(l.phase) === question.phase && l.status === 'running');
   const options = list(q.options).map((o, i) => ({ n: i + 1, label: cut(typeof o === 'string' ? o : o?.label ?? '', LABEL_MAX), description: cut(o?.description ?? '', CARD_TEXT_MAX), recommended: o?.recommended === true }));
   const listed = options.some((o) => o.description || textWidth(o.label) > BUTTON_MAX);
-  const buttons = options.map((o) => ({ type: 'Button', props: { key: `q:${id}:${o.n}`, label: `${o.n}. ${cut(o.label, BUTTON_MAX)}${o.recommended ? ' ★' : ''}`, ...(o.recommended ? { variant: 'primary' } : {}) }, press: { question, option: o.n, label: o.label } }));
-  const other = q.allowOther === false ? null : field.inputFor === id
-    ? { type: 'Input', props: { key: `q:${id}:text`, label: t.answer, placeholder: t.answerHint, value: field.draft, submitLabel: t.send, autoFocus: true }, input: { question } }
-    : { type: 'Button', props: { key: `q:${id}:other`, label: t.other }, press: { question, other: true } };
+  const buttons = options.map((o) => ({ type: 'Button', props: { key: `q:${key}:${o.n}`, label: `${o.n}. ${cut(o.label, BUTTON_MAX)}${o.recommended ? ' ★' : ''}`, ...(o.recommended ? { variant: 'primary' } : {}) }, press: { question, option: o.n, label: o.label } }));
+  const other = q.allowOther === false ? null : field.inputFor === key
+    ? { type: 'Input', props: { key: `q:${key}:text`, label: t.answer, placeholder: t.answerHint, value: field.draft, submitLabel: t.send, autoFocus: true }, input: { question } }
+    : { type: 'Button', props: { key: `q:${key}:other`, label: t.other }, press: { question, other: true } };
   return box({ flexDirection: 'column', borderStyle: 'round', borderColor: (holds ? TONES.bad : TONES.warn).color, paddingX: 1 },
     holds ? text(toned('bad', { bold: true }), t.holds) : text(TONES.dim, t.ahead(running)),
     text({ bold: true, wrap: 'wrap' }, cut(q.question || q.header || '', QUESTION_MAX), where ? text(TONES.dim, ` (${where})`) : null),
-    q.context ? text(toned('dim', { wrap: 'wrap' }), cut(q.context, Array.isArray(q.sign) ? SIGN_TEXT_MAX : CARD_TEXT_MAX)) : null,
+    q.context ? text(toned('dim', { wrap: 'wrap' }), cut(q.context, CARD_TEXT_MAX)) : null,
     listed ? box({ flexDirection: 'column', paddingLeft: 2 }, options.map((o) => text({ wrap: 'wrap' }, `${o.n}. ${o.label}`, o.recommended ? text(TONES.ok, ` ★ ${t.recommended}`) : null, o.description ? text(TONES.dim, ` — ${o.description}`) : null))) : null,
     buttons.length ? box({ flexDirection: 'row', columnGap: 2, flexWrap: 'wrap', paddingLeft: 2 }, buttons) : null,
     other ? box({ flexDirection: 'row', paddingLeft: 2 }, other) : null);
@@ -1117,6 +1164,17 @@ const besideAtWork = (lane, s, halt) => s.state === 'beside' && (!halt || lane.b
 // A step of the lane's list in words: a build phase's as a noun of its own (buildNoun), else /turbo-phase's.
 const stepsWord = (t, lane, step) => (isBuild(lane) ? t.buildNoun[step] ?? cut(step, 40) : stepWord(t, step));
 
+// v0.13.2: whether the run goes on at all: 'down' (the supervisor halted, crashed or lost its state), 'failing' (its checks
+// fail one after the other), else null: also where the owner stopped it, where it finished, and while attend holds it. The
+// pane said «state damaged» in red and, under it, «Nothing needed from you now» in green.
+function stands(view) {
+  const sup = view?.supervisor;
+  if (!sup || sup.stoppedByOwner) return null;
+  if (sup.damaged || sup.halted) return 'down';
+  if (sup.running) return sup.failingSince ? 'failing' : null;
+  return sup.finished || list(view.attended).length ? null : 'down';
+}
+
 // What comes next (D4): the steps ahead joined with arrows, to the next phase or the end of the run; then when the
 // owner is needed, from what turbo knows: the question the phase waits for, or a stop for a decision without one, a
 // failure, full mode, the questions that can be answered ahead, the last CI attempt; else nothing needed. null for a
@@ -1141,6 +1199,8 @@ function nextOf(t, view, lane) {
   if (own && lane.halted) need('bad', t.need.halted);
   if (own && lane.prompt?.stands) need('bad', t.need.permission(cut(lane.sessionId ?? '', 64)));
   if (own && gaveUp(view, lane)) need('bad', t.need.stalled(cut(lane.sessionId ?? '', 64)));
+  // a stop of the phase says already why nothing goes on
+  if (own && !needs.length && stands(view)) need('bad', t.need[stands(view)]);
   if (questions.length > held) need('warn', t.need.ahead(questions.length - held));
   if (selfFixing(view, lane)?.last) need('warn', t.need.ciLast);
   const sitting = attended ? sittingNeed(t, [lane]) : null;
@@ -1181,6 +1241,7 @@ function nextOfRun(t, view) {
   if (asks) need('bad', t.need.permission(cut(asks.sessionId ?? '', 64)));
   const stalled = lanes.find((l) => gaveUp(view, l));
   if (stalled) need('bad', t.need.stalled(cut(stalled.sessionId ?? '', 64)));
+  if (!needs.length && stands(view)) need('bad', t.need[stands(view)]);
   if (questions.length > held) need('warn', t.need.ahead(questions.length - held));
   if (lanes.some((l) => selfFixing(view, l)?.last)) need('warn', t.need.ciLast);
   const sitting = sittingNeed(t, list(view?.lanes).filter((l) => attendedLane(view, l)));
@@ -1396,8 +1457,8 @@ export function diffViews(prev, next, seen = lanesSeen(prev)) {
   if (!prev) return { toasts: [], seen: { ...seen, ...lanesSeen(next) } };
   const t = textOf(next);
   const out = [];
-  const asked = new Set(shownQuestions(prev).map((q) => q.id));
-  const fresh = shownQuestions(next).filter((q) => !asked.has(q.id));
+  const asked = new Set(shownQuestions(prev).map(cardKey));
+  const fresh = shownQuestions(next).filter((q) => !asked.has(cardKey(q)));
   const asks = (q) => cut(q.question || q.header || '', 80);
   if (fresh.length === 1) out.push(fresh[0].phase === 'annotate' ? t.newMarkupQuestion(asks(fresh[0])) : t.newQuestion(cut(fresh[0].phase ?? '', 20), asks(fresh[0])));
   else if (fresh.length > 1) out.push(t.newQuestions(fresh.length));
@@ -1415,7 +1476,7 @@ export function diffViews(prev, next, seen = lanesSeen(prev)) {
     const last = seen[phase] ?? { status: null, red: null };
     if (n.status === 'done' && last.status !== 'done') out.push(t.phaseDone(phase));
     // an attended phase's lane record is its stopped session's: the owner is with the phase in their own session
-    if (STOPPED.has(n.status) && n.status !== last.status && !attendedLane(next, n)) out.push((n.status === 'failed' ? t.laneFailed : t.laneNeedsOwner)(phase, cut(laneReason(n.reason), 80)));
+    if (STOPPED.has(n.status) && n.status !== last.status && !attendedLane(next, n)) out.push((n.status === 'failed' ? t.laneFailed : t.laneNeedsOwner)(phase, cut(whyOf(t, n), 80)));
     const red = redOf(n);
     if (red !== null && red !== last.red) out.push(t.ciRed(phase, sup?.running ? ciFixing(n) : null, shownQuestions(next).length));
     after[phase] = { status: n.status, red, slot: slotOf(n) };
@@ -1464,7 +1525,8 @@ function refusalWords(t, why) {
 // turbo-run answer's line for exit 3: the first answer, its channel and time. The answer may be own words with line
 // breaks (describeAnswer cuts it, newlines kept), so the whole output is read as one line and the channel and time are
 // taken from its end.
-const ALREADY = /^already answered: (.*), (session|pane|telegram|standing-rule), (\S+)$/;
+// (lib/answers.mjs CHANNELS, held equal by test/view-model.test.mjs)
+const ALREADY = /^already answered: (.*), (session|pane|telegram|agent|standing-rule|auto), (\S+)$/;
 const NOT_COMMITTED = / · not committed: (.*)$/;
 
 // The toast after `turbo-run answer` exits, from S1's exit code (0 recorded, 3 already answered, 4 changed since it
@@ -1574,20 +1636,21 @@ export function nodeCandidates({ pathVar, windows }) {
   return out;
 }
 
-// The "Other…" field: { inputFor (the question whose field is open), draft (what is typed), draftFor (its question) }.
+// The "Other…" field: { inputFor (the card whose field is open, as drawn: shownKey, so a question that changed closes
+// it), draft (what is typed), draftFor (its card: cardKey, so the draft outlives the change) }.
 export const NO_FIELD = Object.freeze({ inputFor: null, draft: '', draftFor: null });
 
-// Opens the field of question id, with the text typed for it before (kept after a changed question), else empty.
-export const openField = (field, id) => ({ inputFor: id, draft: field.draftFor === id ? field.draft : '', draftFor: id });
+// Opens the field of a card's question ({ id, phase, rev }, as its controls carry it), with the text typed for it before (kept after a changed question), else empty.
+export const openField = (field, q) => ({ inputFor: shownKey(q), draft: field.draftFor === cardKey(q) ? field.draft : '', draftFor: cardKey(q) });
 
 // After `turbo-run answer` exits (S1's codes): 0 answered and 3 already answered close the field and drop its
 // draft; 4 (the question changed since it was drawn) closes it and keeps the draft; 1 refused and 2 usage leave
 // both, so the owner can rephrase.
-export function afterAnswer(field, id, code) {
+export function afterAnswer(field, q, code) {
   const settled = code === 0 || code === 3;
-  const drop = settled && field.draftFor === id;
+  const drop = settled && field.draftFor === cardKey(q);
   return {
-    inputFor: field.inputFor === id && (settled || code === 4) ? null : field.inputFor,
+    inputFor: field.inputFor === shownKey(q) && (settled || code === 4) ? null : field.inputFor,
     draft: drop ? '' : field.draft,
     draftFor: drop ? null : field.draftFor,
   };
@@ -1595,8 +1658,8 @@ export function afterAnswer(field, id, code) {
 
 // A draft lives as long as its question is open in the view.
 export function keepDraft(field, view) {
-  if (field.draftFor === null || shownQuestions(view).some((q) => String(q.id) === field.draftFor)) return field;
-  return { inputFor: field.inputFor === field.draftFor ? null : field.inputFor, draft: '', draftFor: null };
+  if (field.draftFor === null || shownQuestions(view).some((q) => cardKey(q) === field.draftFor)) return field;
+  return { inputFor: field.inputFor?.startsWith(`${field.draftFor}:`) ? null : field.inputFor, draft: '', draftFor: null };
 }
 
 // Joins with "/", which Windows accepts too; a trailing separator of dir is dropped (C:\ → C:/x, / → /x).

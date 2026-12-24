@@ -531,3 +531,47 @@ test('a session that could be neither stopped nor replaced goes on, and so does 
   await h.tick(20);
   assert.deepEqual(h.logs.filter((x) => /; waking session/.test(x)).length, 1, h.logs.join('\n'));
 });
+
+// v0.13.2, where #55 met the work on lanes: a full test run Claude Code moved to the background at its timeout is no call in
+// flight (its call was answered at once), so the wake out of a helper's prompt ended it.
+test('a command the session left running in the background is work of the lane: the wake waits for its end, and for one that never ends stall_minutes at the longest', async () => {
+  const h = await lane();
+  const startMs = Date.parse(h.at());
+  let runs = { command: 'npm test', startMs };
+  h.ctx.deps.lanes.background = (id, sinceMs) => (runs && startMs >= sinceMs ? runs : null);
+  h.advance(12);
+  h.asks();
+  await h.tick();
+  await h.tick(4);
+  assert.deepEqual([h.resumed.length, told(h).map((v) => v.next)], [0, ['later']], h.logs.join('\n'));
+  await h.tick(5);
+  assert.equal(h.resumed.length, 0);
+  runs = null;
+  await h.tick(1);
+  assert.equal(h.resumed.length, 1, 'it ended: the session is woken');
+
+  // a server somebody left running
+  const s = await lane();
+  s.ctx.deps.lanes.background = () => ({ command: 'npm run dev', startMs: Date.parse(s.at()) - 60000 });
+  s.advance(1);
+  s.asks();
+  await s.tick();
+  await s.tick(10);
+  assert.equal(s.resumed.length, 0);
+  await s.tick(5);
+  assert.equal(s.resumed.length, 1, 'no prompt stands for longer than that');
+});
+
+test('the time the machine slept is no wait at a permission prompt: whatever the lane had at work gets its three minutes after the waking', async () => {
+  const h = await lane();
+  h.advance(1);
+  h.asks();
+  await h.tick();
+  h.advance(480);
+  h.ctx.wokeAt = Date.parse(h.at());
+  await h.tick();
+  await h.tick(2);
+  assert.deepEqual([h.resumed.length, h.notes], [0, []], h.logs.join('\n'));
+  await h.tick(1);
+  assert.equal(h.resumed.length, 1);
+});

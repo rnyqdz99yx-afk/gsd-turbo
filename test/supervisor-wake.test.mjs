@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
-import { tick } from '../lib/supervisor.mjs';
+import { runDaemon, tick } from '../lib/supervisor.mjs';
 import { DEFAULTS } from '../lib/config.mjs';
 import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { laneSessionName } from '../lib/claude.mjs';
@@ -11,8 +11,9 @@ import { askOwner, markDelivered, readQuestions, stopQuestion, writeQuestions } 
 import { answerQuestion } from '../lib/answers.mjs';
 import { attendFile, clearAttend, writeAttend } from '../lib/attend.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
-import { LIMIT_NOTE_RESUME_TEXT } from '../lib/headless.mjs';
-import { stallWakePrompt } from '../lib/wake.mjs';
+import { ACCOUNT_RESUME_TEXT, LIMIT_NOTE_RESUME_TEXT } from '../lib/headless.mjs';
+import { msg } from '../lib/messages.mjs';
+import { COMMANDS_ENDED, stallWakePrompt } from '../lib/wake.mjs';
 
 const WOKE = (id) => `backgrounded · ${id} · lane\nnote: woke session ${id} with its saved options (--name, --permission-mode, --settings, --append-system-prompt, --disallowedTools, --model)\n`;
 const COPY = (id) => `note: session is already running in the background, so this started a copy as ${id}\nbackgrounded · ${id} · lane\n`;
@@ -182,7 +183,7 @@ test('a copy is stopped and removed and the wake tried once more; a second copy 
   assert.deepEqual(h.removed, ['c0ffee01', 'c0ffee02', '1a2b3c4d']);
   assert.equal(h.launched.length, 2);
   assert.equal(s.lane.sessionId, '2a2b3c4d');
-  assert.equal(h.launched[1].prompt, "Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume. Before its step loop, deliver the owner's answers to 02-01-t2: run node x questions 2 --deliver and follow the skill's section Owner questions, Delivery. This is a new session: SendMessage cannot reach those agents, so take the continuation path for each.");
+  assert.equal(h.launched[1].prompt, "Resume phase 2. Run the turbo-phase skill with arguments: 2 --resume. Before its step loop, deliver the answers to 02-01-t2: run node x questions 2 --deliver and follow the skill's section Owner questions, Delivery. This is a new session: SendMessage cannot reach those agents, so take the continuation path for each.");
   assert.deepEqual(h.agents.map((a) => a.id), ['2a2b3c4d'], 'no copy left');
 });
 
@@ -209,7 +210,7 @@ test('any relaunch of the lane (here after paused-context) carries the owner\'s 
   writeLaneStatus(h.root, '2', 'paused-context', { reason: 'before uat', at: h.now().toISOString() });
   s = await tick(s, h.ctx);
   assert.equal(h.launched.length, 2);
-  assert.match(h.launched[1].prompt, /deliver the owner's answers to 02-01-t2: run node x questions 2 --deliver/);
+  assert.match(h.launched[1].prompt, /deliver the answers to 02-01-t2: run node x questions 2 --deliver/);
   assert.equal(h.resumed.length, 0);
 });
 
@@ -258,7 +259,7 @@ test('#8: a phase lane the usage limit stopped waits for the reset, no stall wak
     h.activity = { lastMs: h.now().getTime(), active: 0 };
   };
   const TARGET = '1a2b3c4d-2222-4333-8444-555555555555';
-  const RESUME = 'The account usage limit that stopped you has reset. Go on exactly where you stopped.';
+  const RESUME = `The account usage limit that stopped you has reset. Go on exactly where you stopped. ${COMMANDS_ENDED}`;
   h.advance(1);
   hit();
   h.advance(1);
@@ -293,6 +294,108 @@ test('#8: a phase lane the usage limit stopped waits for the reset, no stall wak
   assert.match(h.resumed[2].prompt, /^This session was interrupted: nothing was written for 17 minutes/);
 });
 
+// v0.13.2: «resets 4am» read after 4am (the supervisor was down, or its checks failed) meant the 4am of the next day.
+test('a lane\'s usage limit read after its reset goes on at once, not a day later', async () => {
+  const h = harness();
+  let stop = null;
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { limit: '5-hour', resets: '4am (UTC)', atMs: stop.atMs } : null);
+  let s = await tick(fresh(), h.ctx);
+  h.advance(180);
+  stop = { atMs: h.now().getTime() };
+  h.agents[0].state = 'blocked';
+  h.activity = { lastMs: h.now().getTime(), active: 0 };
+  h.advance(65);
+  s = await tick(s, h.ctx);
+  assert.equal(s.lane.limit.until, '2026-01-01T04:06:00.000Z', 'the reset of 04:00 is over');
+  h.advance(2);
+  s = await tick(s, h.ctx);
+  assert.equal(h.resumed.length, 1);
+});
+
+// v0.13.2: a reset turbo cannot read: 8 waits of 15 minutes, then the lane was woken as silent into the same limit, and a
+// card said that waking did not help, days before the reset.
+test('a lane whose reset cannot be read tries again for days, says so, and never counts as one the limit gave up on', async () => {
+  const h = harness();
+  let stop = null;
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { limit: 'weekly', resets: stop.resets, atMs: stop.atMs } : null);
+  let s = await tick(fresh(), h.ctx);
+  const hit = async (resets) => {
+    h.advance(1);
+    stop = { resets, atMs: h.now().getTime() };
+    h.agents[0].state = 'blocked';
+    h.activity = { lastMs: h.now().getTime(), active: 0 };
+    s = await tick(s, h.ctx);
+    return (Date.parse(s.lane.limit.until) - h.now().getTime()) / 60000;
+  };
+  const minutes = [];
+  for (let n = 0; n < 12; n++) {
+    minutes.push(await hit('some day'));
+    assert.equal(s.lane.limit.unread, true);
+    h.advance(minutes.at(-1) + 1);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual(minutes, [15, 15, 15, 15, 60, 60, 60, 60, 60, 60, 60, 60]);
+  assert.deepEqual([h.resumed.length, h.notes.map((x) => x.key), s.lane.limit.gaveUp], [12, ['accountWaits'], undefined], 'no wake for silence, no failure: one notice after an hour of tries');
+  assert.equal(h.logs.filter((l) => l === "phase 2: turbo cannot read when that limit resets («some day»): it tries the session again at that time, then every hour, for about 8 days (renewed sooner: turbo-run limit-reset)").length, 1, h.logs.join('\n'));
+  // a stop that names its reset after them has its own waits
+  assert.equal(await hit('9am (UTC)') > 0, true);
+  assert.deepEqual([s.lane.limit.unread, s.lane.limit.gaveUp], [undefined, undefined]);
+});
+
+// v0.13.2: a lane whose login expired was silent for 15 minutes, was woken twice into the same error, and the owner read
+// «waking it did not help, look inside: claude attach …», never that a login was missing.
+test('a lane the expired login stopped waits for it: the owner is told once to log in, nothing counts as silence, and the same session goes on after it', async () => {
+  const h = harness();
+  let stop = null;
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { kind: 'auth', limit: null, resets: null, atMs: stop.atMs } : null);
+  let s = await tick(fresh(), h.ctx);
+  const hit = async () => {
+    h.advance(1);
+    stop = { atMs: h.now().getTime() };
+    h.agents[0].state = 'blocked';
+    h.activity = { lastMs: h.now().getTime(), active: 0 };
+    s = await tick(s, h.ctx);
+  };
+  await hit();
+  assert.deepEqual([s.lane.limit.kind, s.lane.limit.unread, s.lane.limit.until], ['auth', true, '2026-01-01T00:16:00.000Z']);
+  for (let n = 0; n < 6; n++) {
+    h.advance(61);
+    s = await tick(s, h.ctx);
+    await hit();
+  }
+  assert.equal(h.resumed.length, 6, 'tried again by itself');
+  assert.ok(h.resumed.every((r) => r.target === LANE_TARGET && r.prompt === `${ACCOUNT_RESUME_TEXT} ${COMMANDS_ENDED}`), JSON.stringify(h.resumed));
+  assert.deepEqual(h.notes, [{ key: 'accountWaits', vars: { phase: '2', kind: 'auth' } }], 'told once, and no notice of a silent lane');
+  assert.match(msg('en', 'accountWaits', h.notes[0].vars).body, /\/login/);
+  assert.ok(h.logs.includes('phase 2: the login of the account expired and stopped session 1a2b3c4d; it is tried again after 2026-01-01T00:16:00.000Z, then every hour (logged in already: turbo-run limit-reset)'), h.logs.join('\n'));
+  // logged in: limit-reset ends the wait at the next check
+  h.advance(1);
+  writeLimitReset(h.root, h.now());
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.equal(h.resumed.length, 7);
+});
+
+test('a usage limit with no reset turbo can read is told to the owner once it lasts longer than an hour', async () => {
+  const h = harness();
+  let stop = null;
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { limit: 'monthly spend', resets: null, atMs: stop.atMs } : null);
+  let s = await tick(fresh(), h.ctx);
+  const told = [];
+  for (let n = 0; n < 7; n++) {
+    h.advance(1);
+    stop = { atMs: h.now().getTime() };
+    h.agents[0].state = 'blocked';
+    h.activity = { lastMs: h.now().getTime(), active: 0 };
+    s = await tick(s, h.ctx);
+    told.push(h.notes.length);
+    h.advance(61);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual(told, [0, 0, 0, 0, 1, 1, 1]);
+  assert.deepEqual(h.notes[0], { key: 'accountWaits', vars: { phase: '2', kind: 'limit' } });
+});
+
 // #35 (turbo 0.11.10): the account's usage limit can be renewed before the time Claude Code named (an upgrade, extra
 // usage); turbo-run limit-reset is the owner's word (lib/limit-reset.mjs). A lane whose session the limit stopped (limit:
 // the probe's answer since a time; hit: the stop now) waits for the word or the time, whichever comes first.
@@ -306,7 +409,7 @@ function limitLane(h) {
   };
 }
 const LANE_TARGET = '1a2b3c4d-2222-4333-8444-555555555555';
-const LIMIT_RESUME = 'The account usage limit that stopped you has reset. Go on exactly where you stopped.';
+const LIMIT_RESUME = `The account usage limit that stopped you has reset. Go on exactly where you stopped. ${COMMANDS_ENDED}`;
 
 test('#35: limit-reset ends a lane\'s usage-limit wait at the next check: the same session goes on, the wait is not counted, a word from before a wait wakes nothing', async () => {
   const h = harness();
@@ -702,6 +805,76 @@ test('#52: a lane listed working with an idle status is a finished turn: it wait
   assert.deepEqual([h.resumed.length, h.launched.length, h.removed.length], [0, 1, 0], 'the one launch is its own; nothing starts beside it and it is not removed');
 });
 
+// Two readers of the live runs, 2026-12-24. Claude Code moves a full test run of more than ten minutes to the background;
+// the lane says that it waits for it and ends its turn. 2.1.354 lists such a session as done with the status busy (probed):
+// read as ended, it was removed with its test run and the step began again. Where it is listed as blocked, the wake after 15
+// silent minutes ended the run in the same way.
+test('a lane whose turn ended to wait for its own command in the background is neither replaced nor woken nor told as blocked; silent after it ended, it is woken once', async () => {
+  const h = harness();
+  let s = await tick(fresh(), h.ctx);
+  const start = h.now().getTime();
+  Object.assign(h.agents[0], { state: 'done', status: 'busy', pid: 4242 });
+  h.activity = { lastMs: start, active: 0, calls: [] };
+  let bg = { command: 'turbo-run test-changed', startMs: start };
+  h.ctx.deps.lanes.background = (id, sinceMs) => (bg && bg.startMs >= sinceMs ? bg : null);
+  for (let i = 0; i < 26; i++) {
+    h.advance(1);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([h.launched.length, h.removed, h.resumed.length, h.notes], [1, [], 0, []], h.logs.join('\n'));
+  // its command ended and the session did not go on
+  bg = null;
+  h.activity.lastMs = h.now().getTime();
+  for (let i = 0; i < 16; i++) {
+    h.advance(1);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual([h.resumed.length, h.launched.length], [1, 1]);
+  // a server left running in the background hides no hang for good: build.timeout_min bounds it
+  const t = harness();
+  s = await tick(fresh(), t.ctx);
+  Object.assign(t.agents[0], { state: 'done', status: 'busy', pid: 4242 });
+  t.activity = { lastMs: t.now().getTime(), active: 0, calls: [] };
+  const since = t.now().getTime();
+  t.ctx.deps.lanes.background = (id, sinceMs) => (since >= sinceMs ? { command: 'node server.js', startMs: since } : null);
+  t.advance(119);
+  s = await tick(s, t.ctx);
+  assert.equal(t.resumed.length, 0);
+  t.advance(2);
+  s = await tick(s, t.ctx);
+  assert.equal(t.resumed.length, 1);
+  // done with an idle status, or no status, is an ended session as ever
+  const e = harness();
+  s = await tick(fresh(), e.ctx);
+  Object.assign(e.agents[0], { state: 'done', status: 'idle' });
+  e.advance(1);
+  await tick(s, e.ctx);
+  assert.equal(e.launched.length, 2);
+});
+
+test('the first check after the computer slept wakes no lane and tells nobody that it is blocked: silence counts from the waking', async () => {
+  const h = harness();
+  h.activity = { lastMs: h.now().getTime(), active: 0 };
+  const statePath = path.join(h.root, 'supervisor.json');
+  let n = 0;
+  const seen = [];
+  // each sleep(20 s) of the daemon; the third one takes eight hours
+  const sleep = async () => {
+    n += 1;
+    seen.push([h.resumed.length, h.notes.length]);
+    if (n === 2) h.agents[0].state = 'blocked'; // its turn ended a moment before
+    h.advance(n === 3 ? 480 : 1 / 3);
+    if (n === 60) throw new Error('enough');
+  };
+  await assert.rejects(runDaemon({ ctx: h.ctx, statePath, initial: fresh(), intervalMs: 20000, sleep }), /enough/);
+  assert.deepEqual(seen[3], [0, 0], h.logs.join('\n'));
+  assert.deepEqual(seen.find(([resumed]) => resumed === 1), [1, 1]);
+  const at = (i) => seen.findIndex((x) => x[i] === 1) - 3;
+  assert.ok(at(1) >= 29 && at(1) <= 32, `blocked for ten minutes awake (check ${at(1)})`);
+  assert.ok(at(0) >= 44 && at(0) <= 47, `silent for fifteen (check ${at(0)})`);
+  assert.equal(h.logs.filter((l) => /^the machine slept \(480 min/.test(l)).length, 1);
+});
+
 test('no lane transcript found is no proof of a stall: never woken; nor is a full lane under a safe-mode supervisor (Review Focus 5)', async () => {
   const h = harness();
   let s = await tick(fresh(), h.ctx);
@@ -902,6 +1075,41 @@ test('no lane starts while any phase is attended; a broken mark holds too (Revie
   assert.equal(h.launched.length, 1);
 });
 
+// v0.13.2: the poll takes half of the supervisor's time, so half of the sleeps begin in it
+test('a sleep of the machine in the middle of the Telegram long poll is noticed as one between two checks; a poll or a check that is only slow is none', async () => {
+  for (const [what, polled, elsewhere, slept] of [['a sleep, and the call fails after it', 480, 0, true], ['a poll that ran into its time limit', 0.5, 0, false], ['a check slow at everything else', 0.4, 14, false]]) {
+    const h = harness();
+    Object.assign(h.ctx.config, { notify: { desktop: false, telegram: true }, answer: { telegram: true } });
+    h.ctx.deps.env = { TURBO_TELEGRAM_TOKEN: `${'123456789'}:${'A'.repeat(35)}`, TURBO_TELEGRAM_CHAT: '4242' };
+    let last = Number(h.now());
+    // a session writes while a check is slow, and nothing while the machine sleeps
+    h.ctx.deps.lanes.activity = () => ({ lastMs: slept ? last : Number(h.now()), active: 0, calls: [] });
+    let long = false;
+    h.ctx.deps.telegram = async (method) => {
+      if (method !== 'getUpdates') return method === 'sendMessage' ? { message_id: 101 } : true;
+      if (!long) return [];
+      long = false;
+      h.advance(polled);
+      throw Object.assign(new Error('telegram getUpdates failed: timed out'), { transient: true });
+    };
+    const loadPhases = h.ctx.deps.loadPhases;
+    h.ctx.deps.loadPhases = () => { if (h.slow) h.advance(h.slow); h.slow = 0; return loadPhases(); };
+    writeQuestions(h.root, '2', [STOP_Q({ stopped: false, agentId: null, rev: 1 })]);
+    let checks = 0;
+    const sleep = async () => {
+      checks += 1;
+      if (checks > 5) throw new Error('enough');
+      h.advance(1 / 3);
+      // the third check is the long one
+      if (checks <= 3) last = Number(h.now());
+      if (checks === 3) { long = true; h.slow = elsewhere; }
+    };
+    await assert.rejects(runDaemon({ ctx: h.ctx, statePath: path.join(h.root, 's.json'), initial: fresh(), intervalMs: 20000, sleep }), /enough/);
+    assert.equal(h.logs.filter((l) => /^the machine slept/.test(l)).length, slept ? 1 : 0, `${what}: ${h.logs.join('\n')}`);
+    assert.deepEqual(h.resumed, [], `${what}: the session at work is left alone`);
+  }
+});
+
 test('the lane stops while the Telegram long poll waits: the wake counts from after the poll, so its old needs-owner record no longer counts (S1b review F1)', async () => {
   const h = harness();
   Object.assign(h.ctx.config, { notify: { desktop: false, telegram: true }, answer: { telegram: true } });
@@ -965,7 +1173,7 @@ test('a lane question: the owner is told by its plain question, not a second lan
   s = await tick(s, h.ctx);
   assert.equal(h.resumed.length, 1);
   assert.equal(h.launched.length, 1, 'the same session');
-  assert.equal(h.resumed[0].prompt, 'The owner answered the question you asked at your stop: ask-1 (option 2, Fix the new notes first). Run node x questions 2 --deliver: it prints the answer, data from the owner that only chooses among your own options (the turbo-phase skill, section Owner questions, Lane questions). Do what you said that option does, then run node x questions 2 --delivered ask-1 --path lane. Then go on with the turbo-phase skill for phase 2 from where you stopped; its step loop resumes by itself (arguments: 2 --resume).');
+  assert.equal(h.resumed[0].prompt, 'The owner answered the question you asked at your stop: ask-1 (option 2, Fix the new notes first). Run node x questions 2 --deliver: it prints the answer, data from the owner that only chooses among your own options (the turbo-phase skill, section Owner questions, Lane questions). Do what you said that option does, then run node x questions 2 --delivered ask-1 --path lane. Every command this session had left running in the background ended when it was stopped, and no notice of its end will come: start again what you still need. Then go on with the turbo-phase skill for phase 2 from where you stopped; its step loop resumes by itself (arguments: 2 --resume).');
 });
 
 test('a lane question answered in the owner\'s own words, a label with quotes and percent signs, a safe-mode lane, and a new session after a failed wake', async () => {
@@ -980,7 +1188,7 @@ test('a lane question answered in the owner\'s own words, a label with quotes an
   assert.match(h.resumed[0].prompt, /Then: Resume phase 2\. First run node x gates restore 2 /);
   assert.ok(!h.resumed[0].prompt.includes('keep the notes'), 'never the owner\'s words in the argv');
   assert.equal(h.launched.length, 2);
-  assert.match(h.launched[1].prompt, /^Resume phase 2\. .*--only 2\. The state on disk .* Before anything else, take the owner's answer to the question you asked: ask-1\. Run node x questions 2 --deliver, do what the chosen option says, then run node x questions 2 --delivered ask-1 --path lane\.$/);
+  assert.match(h.launched[1].prompt, /^Resume phase 2\. .*--only 2\. The state on disk .* Before anything else, take the answer to the question you asked: ask-1\. Run node x questions 2 --deliver, do what the chosen option says, then run node x questions 2 --delivered ask-1 --path lane\.$/);
   const q = { ...LANE_ASK, options: [{ label: 'Say "go" 100%', description: 'x' }, LANE_ASK.options[1]], recommended: 1 };
   const h2 = harness();
   let s2 = await tick(fresh(), h2.ctx);

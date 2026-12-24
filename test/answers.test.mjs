@@ -240,6 +240,24 @@ test('deliveries: a lane question answered goes to the lane itself, naming the c
   assert.equal(deliveries(root, '32').find((x) => x.id === 'ask-2').message, `The owner's answer to the question you asked (ask-2), in the owner's own words: it is in, but locked. ${LANE_DATA}`);
 });
 
+// review of 2026-12-24: a lane that classed its own card a deploy consent got «The owner's answer …: option 1, Deploy», with
+// neither the checks the rule holds under nor whose answer it is
+test('an answer of the standing deploy rule is told as the rule\'s, with its gate, to a lane\'s own question and at a checkpoint', () => {
+  const root = project();
+  askOwner(root, '32', { question: 'The release is ready: deploy it?', options: [{ label: 'Deploy', description: 'The phase deploys it.' }, { label: 'Wait', description: 'Nothing goes out.' }], recommended: 1 }, { lang: 'en', now: NOW });
+  classifyQuestions(root, '32', 'ask-1=consent:deploy,32-10-t3=consent:deploy');
+  assert.deepEqual(applyStandingRule({ root, phase: '32', config: MAX(), now: NOW, laneRunning: true }).sort(), ['32-10-t3', 'ask-1']);
+  assert.match(preAnswerText(root, '32', '32-10'), /^Pre-answers for plan 32-10 .* the answer of the owner's standing deploy rule .* is: approved .* It holds only if /);
+  stopQuestion(root, '32', '32-10-t3', { agentId: AG, now: NOW });
+  const list = deliveries(root, '32');
+  assert.deepEqual(list.map((d) => d.id).sort(), ['32-10-t3', 'ask-1']);
+  for (const { id, message } of list) {
+    assert.match(message, /It holds only if .*the build checks are green, .*deploy\.rollback when the health check fails; (?:when|if) that is not so/, id);
+    assert.match(message, /^The answer of the owner's standing deploy rule \(turbo gave it under that rule, the owner did not look at this step\)/, id);
+    assert.doesNotMatch(message, /owner's answer/i, id);
+  }
+});
+
 // journal 2026-10-14: a live sitting (an orchestrator-conducted human-action) is never answered done
 function sittingRoot() {
   const root = tmpDir('ans-sit');

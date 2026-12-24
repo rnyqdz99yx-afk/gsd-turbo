@@ -11,6 +11,7 @@ import { requestResume } from '../lib/attend.mjs';
 import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { unreadInbox } from '../lib/inbox.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
+import { recordFile } from '../lib/push.mjs';
 
 // Issue #12 (seen live twice), through the supervisor: the real merge (lib/merge.mjs), real git and the
 // fake gsd-tools; the lane is a build lane whose process ended after it reported ready. Live, the owner's resume
@@ -222,4 +223,79 @@ test('a resume of a merge a stop cut short before it reached main redoes it from
   await tick(s, h.ctx);
   assert.equal(mergeState(p.root, '3').state, 'merged');
   assert.equal(launches(b), 0);
+});
+
+// The lane merged with push on (this project has no remote): the push record is written as the push work leaves it.
+async function mergedLane(p, h, s) {
+  finishPhase(p);
+  reportReady(p);
+  h.advance(1);
+  const st = await tick(s, h.ctx);
+  assert.equal(mergeState(p.root, '3').state, 'merged');
+  const { pushRequestId, finalSha } = mergeState(p.root, '3');
+  const push = (outcome, fields = {}, id = pushRequestId) => writeJsonAtomic(recordFile(p.root, '3'), { requestId: id, phase: '3', remote: 'origin', branch: 'main', at: h.at(), outcome, sha: finalSha, ...fields });
+  const pushed = (state, id = pushRequestId) => push('pushed', { lastPush: { requestId: id, sha: finalSha, branch: 'main', remote: 'origin', at: h.at(), ci: { state, since: h.at(), runs: [] } } }, id);
+  return { st, push, pushed };
+}
+const CI = { mode: 'after-phase', ci: 'github' };
+
+test('a stop of the push that is over is never told again: no «needs the owner» and no «merge waits» once the push went through', async () => {
+  const p = laneProject();
+  const { h, b, s } = supervised(p, mergeCtx(p, { push: CI }));
+  h.ctx.deps.gh = () => JSON.stringify([{ databaseId: 1, name: 'CI', status: 'in_progress', conclusion: '' }]);
+  let { st, push, pushed } = await mergedLane(p, h, s);
+  push('refused', { findings: [{ file: 'a.log', kind: 'forbidden name *.log' }], scan: 3 });
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  assert.equal(readLaneStatus(p.root, '3').status, 'needs-owner');
+  // the owner allowed it and the push work pushed; CI runs
+  pushed('pending');
+  h.notes.length = 0;
+  h.logs.length = 0;
+  for (let i = 0; i < 3; i++) { h.advance(1); st = await tick(st, h.ctx); }
+  assert.deepEqual(h.notes.map((x) => x.key), []);
+  assert.deepEqual(h.logs.filter((l) => /needs the owner|merge waits/.test(l)), []);
+  assert.equal(launches(b), 0);
+});
+
+test('a resume of a merged phase asks for its push again and relaunches nothing, also while its CI still runs', async () => {
+  const p = laneProject();
+  const { h, b, s } = supervised(p, mergeCtx(p, { push: CI }));
+  h.ctx.deps.gh = () => JSON.stringify([{ databaseId: 1, name: 'CI', status: 'in_progress', conclusion: '' }]);
+  let { st, push, pushed } = await mergedLane(p, h, s);
+  const id = mergeState(p.root, '3').pushRequestId;
+  push('failed', { reason: 'no login' });
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  requestResume(p.root, '3');
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  const again = mergeState(p.root, '3').pushRequestId;
+  assert.notEqual(again, id, 'a new request');
+  pushed('pending', again);
+  // the resume took the lane's ready record away; without it the finished build was relaunched until noProgress
+  requestResume(p.root, '3');
+  for (let i = 0; i < 8; i++) { h.advance(1); st = await tick(st, h.ctx); }
+  assert.equal(launches(b), 0);
+  assert.deepEqual([st.halted, st.lanes['3'].halted], [false, undefined]);
+  assert.equal(mergeState(p.root, '3').pushRequestId, again, 'a running CI is waited for, not asked again');
+  assert.equal(readLaneStatus(p.root, '3').status, 'ready');
+});
+
+test('a resume of a merged phase whose CI is red relaunches its lane, which fixes it', async () => {
+  const p = laneProject();
+  const { h, b, s } = supervised(p, mergeCtx(p, { push: CI }));
+  let { st, pushed } = await mergedLane(p, h, s);
+  pushed('red');
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  assert.equal(launches(b), 1, 'the lane is started to fix it');
+  writeLaneStatus(p.root, '3', 'needs-owner', { reason: 'CI red after 2 fix rounds', at: h.at() });
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  assert.equal(launches(b), 1);
+  requestResume(p.root, '3');
+  h.advance(1);
+  await tick(st, h.ctx);
+  assert.equal(launches(b), 2);
 });

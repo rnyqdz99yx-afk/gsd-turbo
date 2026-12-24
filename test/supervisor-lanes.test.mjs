@@ -836,3 +836,29 @@ test('the main folder on another branch than the run\'s: nothing new starts, tol
   assert.deepEqual(Object.keys(s.lanes), ['2']);
   assert.equal(h.notes.filter((x) => x.key === 'startWaits').length, 1);
 });
+
+// v0.13.2 (found where the areas of the release met): the notice said that turbo starts the phase once the folder is back,
+// and in the same check the run halted, for its only lane was stopped: back on the branch nothing started.
+test('the only lane is stopped while the main folder is on another branch: the run waits for the folder and starts the next phase once it is back', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2')], slots: 2, maxLanes: 2, lanes: annotated({ 1: A('a/**'), 2: A('b/**') }) });
+  let on = 'main';
+  h.ctx.deps.slots.branches = () => ({ on, jobs: 'main' });
+  h.phases = [h.phases[0]];
+  let s = await tick(freshLanes(), h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1']);
+  h.phases = [P('1'), P('2')];
+  s.lanes['1'].halted = { why: 'failed', at: h.at() };
+  on = 'fix/x';
+  for (let i = 0; i < 3; i++) { h.advance(1); s = await tick(s, h.ctx); }
+  assert.deepEqual([s.halted, Object.keys(s.lanes), s.next.why], [false, ['1'], 'branch'], h.logs.join('\n'));
+  assert.equal(h.notes.filter((x) => x.key === 'startWaits').length, 1, 'told once');
+  on = 'main';
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.halted, Object.keys(s.lanes)], [false, ['1', '2']]);
+  // with nothing left that could start the run halts as before
+  s.lanes['2'].halted = { why: 'failed', at: h.at() };
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.equal(s.halted, true);
+});

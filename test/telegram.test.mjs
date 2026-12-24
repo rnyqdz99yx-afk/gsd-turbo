@@ -7,10 +7,10 @@ import { tmpDir } from './helpers/tmp.mjs';
 import { DEFAULTS } from '../lib/config.mjs';
 import { VERIFY_PLAN, writePhase } from './helpers/plans.mjs';
 import { PhaseLocked, laneQuestion, readAnswers, refreshQuestions, writeQuestions } from '../lib/questions.mjs';
-import { answerQuestion } from '../lib/answers.mjs';
+import { CHANNELS, answerQuestion } from '../lib/answers.mjs';
 import { ownerTick } from '../lib/owner-tick.mjs';
 import {
-  MAX_BUTTONS, callbackData, createBot, parseCallback, readTelegramState, shortId, telegramOff, telegramSettings, telegramTick, writeTelegramState,
+  MAX_BUTTONS, TEXTS, callbackData, createBot, parseCallback, readTelegramState, shortId, telegramOff, telegramSettings, telegramTick, writeTelegramState,
 } from '../lib/telegram.mjs';
 
 // a bot token's shape, built at run time; the chat id is made up
@@ -322,6 +322,57 @@ test('the owner\'s press records the option by telegram, answers the press and t
   assert.equal(polls(bot)[1].body.offset, 0);
   await telegramTick(ctx, NOW, { laneRunning: true });
   assert.equal(polls(bot).length, 2, 'no question open: no poll');
+});
+
+// review of 2026-12-24: the machine slept, the owner pressed «Disk» on the phone meanwhile; the first tick past the limit
+// took «Memory» before it read the press, and the message then read like the owner's own answer
+test('an answer the owner gave in Telegram is read before turbo takes its own; while Telegram cannot be read a question whose message is out waits, half an hour at most', async () => {
+  const min = (n) => new Date(NOW.getTime() + n * 60000);
+  const safe = (id, over = {}) => Q(id, { askedAt: NOW.toISOString(), question: 'Which cache to use?', context: '', options: [OPT('Memory', { recommended: true }), OPT('Disk')], source: 'lane', autoOk: true, classified: true, plan: null, task: null, header: '', ...over });
+  const start = async (over) => {
+    const p = project();
+    p.ctx.config.owner = { auto_answer_minutes: 60 };
+    p.ctx.deps.commitAnswers = () => ({ committed: true });
+    writeQuestions(p.root, '3', [safe('ask-1', over)]);
+    await ownerTick(p.ctx, NOW, {});
+    return p;
+  };
+  const disk = `t3:${shortId('3', 'ask-1')}:2:00000002`;
+  const won = await start();
+  won.bot.updates.push(press(disk, 7));
+  await ownerTick(won.ctx, min(600), {});
+  assert.deepEqual(readAnswers(won.root, '3').map((a) => [a.by, a.label]), [['telegram', 'Disk']]);
+
+  // the network is still down at the first tick: nothing is taken over the owner's head, and their press counts after it
+  const { root, ctx, bot } = await start();
+  bot.failPoll = Object.assign(new Error('telegram getUpdates failed: fetch failed'), { transient: true });
+  await ownerTick(ctx, min(600), {});
+  await ownerTick(ctx, min(629), {});
+  assert.deepEqual(readAnswers(root, '3'), []);
+  bot.failPoll = null;
+  bot.updates.push(press(disk, 7));
+  await ownerTick(ctx, min(629.5), {});
+  assert.deepEqual(readAnswers(root, '3').map((a) => a.by), ['telegram']);
+
+  // Telegram away for longer: turbo goes on by itself, and says whose answer it is
+  const long = await start();
+  long.bot.failPoll = Object.assign(new Error('telegram getUpdates failed: fetch failed'), { transient: true });
+  await ownerTick(long.ctx, min(600), {});
+  await ownerTick(long.ctx, min(630), {});
+  assert.deepEqual(readAnswers(long.root, '3').map((a) => [a.by, a.label]), [['auto', 'Memory']]);
+  await ownerTick(long.ctx, min(631), {});
+  assert.match(long.bot.calls.filter((c) => c.method === 'editMessageText').at(-1).body.text, /✓ Answer recorded \(by turbo itself, \d\d:\d\d\): “Memory”$/);
+
+  // the phase's file is locked while the press is read: it comes again at the next tick, and so does turbo's turn
+  const busy = await start();
+  busy.bot.updates.push(press(disk, 7));
+  busy.ctx.deps.answer = () => { throw new PhaseLocked('locked'); };
+  await ownerTick(busy.ctx, min(600), {});
+  assert.deepEqual(readAnswers(busy.root, '3'), []);
+});
+
+test('every channel of an answer has its words in both languages: none reads as if the owner had given it', () => {
+  for (const L of Object.values(TEXTS)) for (const by of CHANNELS) assert.ok(L.channel[by], by);
 });
 
 test('a stranger\'s press, an unknown nonce, a button of an older revision and a used button record nothing (Review Focus 1, 2)', async () => {

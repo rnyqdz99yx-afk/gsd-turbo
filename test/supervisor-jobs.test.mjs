@@ -11,6 +11,7 @@ import { acquireGate, heldGates } from '../lib/gate-locks.mjs';
 import { inboxWakePrompt, stallWakePrompt } from '../lib/wake.mjs';
 import { msg } from '../lib/messages.mjs';
 import { requestResume } from '../lib/attend.mjs';
+import { parkPhase } from '../lib/park.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
 import { LIMIT_NOTE_RESUME_TEXT, LIMIT_RESUME_TEXT } from '../lib/headless.mjs';
 
@@ -873,7 +874,7 @@ test('a lane\'s gate locks are released when it ends; the phase that waited for 
 });
 
 test('while a merge hold exists no new phase lane starts; jobs may (reconcile R5)', async () => {
-  const h = lanesHarness({ phases: [P('1'), P('2')], lanes: annotated({ 1: A('a/**'), 2: A('b/**') }), merge: mergeFrom([]), jobs: () => [{ kind: 'prep', phase: '3' }] });
+  const h = lanesHarness({ phases: [P('1'), P('2'), P('7', ['1'])], lanes: annotated({ 1: A('a/**'), 2: A('b/**') }), merge: mergeFrom([]), jobs: () => [{ kind: 'prep', phase: '3' }] });
   h.holds = ['7'];
   let s = await tick(freshLanes(), h.ctx);
   assert.deepEqual(Object.keys(s.lanes), ['prep-3']);
@@ -884,6 +885,30 @@ test('while a merge hold exists no new phase lane starts; jobs may (reconcile R5
   h.advance(1);
   s = await tick(s, h.ctx);
   assert.deepEqual(Object.keys(s.lanes), ['1', '2', 'prep-3']);
+});
+
+// A reader of the live runs, 2026-12-24: the owner answered Wait on the merge card, then the phase ended another way, or they
+// parked it to let the others go on. Only a release after turbo's own merge takes the hold away, so no phase started again.
+test('a merge hold ends with its phase: closed by hand, gone from the roadmap or parked, it holds nobody back', async () => {
+  const LANES = annotated({ 1: A('a/**'), 2: A('b/**') });
+  for (const how of ['complete', 'gone', 'parked']) {
+    const h = lanesHarness({ phases: [...(how === 'gone' ? [] : [P('1', [], how === 'complete')]), P('2')], lanes: LANES, merge: mergeFrom([]) });
+    h.holds = ['1'];
+    if (how === 'parked') parkPhase(h.root, '1');
+    const s = await tick(freshLanes(), h.ctx);
+    assert.deepEqual(Object.keys(s.lanes), ['2'], `${how}: ${h.logs.join('\n')}`);
+  }
+  // its lane closed by hand: the hold's file goes with it
+  const c = lanesHarness({ phases: [P('1')], merge: mergeFrom([]) });
+  let s = await tick(freshLanes(), c.ctx);
+  const file = path.join(c.root, '.planning', 'turbo', 'run', 'p1-merge-hold.json');
+  fs.writeFileSync(file, '{"at":"2026-01-01T00:00:00.000Z"}');
+  c.phases[0].complete = true;
+  c.agentOf('1').state = 'done';
+  c.advance(1);
+  writeLaneStatus(c.root, '1', 'done', { at: c.at() });
+  s = await tick(s, c.ctx);
+  assert.deepEqual([s.lanes, fs.existsSync(file)], [{}, false]);
 });
 
 test('start --plan-only: no phase lane, only prep and annotate jobs; the run ends with milestonePrepared once nothing is due and no job runs (reconcile R10)', async () => {

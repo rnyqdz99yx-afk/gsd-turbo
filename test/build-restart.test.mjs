@@ -2,7 +2,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { buildRig, claudeHome, sliceFiles, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
@@ -12,6 +12,7 @@ import { answerQuestion } from '../lib/answers.mjs';
 import { loadBuildState, setSlice } from '../lib/build-queue.mjs';
 import { runDir, slotRecordFile } from '../lib/paths.mjs';
 import { lintSlices } from '../lib/slice-lint.mjs';
+import { pidAlive } from '../lib/merge-lock.mjs';
 
 // What a build that was ended at a bad moment leaves behind (0.13.2, a reader of the live runs, 2026-12-24): the next run of
 // it loses no finished work and no answer of the owner, and asks nothing about its own leftovers.
@@ -213,4 +214,44 @@ test('plans of a slicer session that had ended are taken by the next run as they
   await goesOn(r, { lint: lintSlices });
   assert.equal(slicers(r).length, 1, r.lines.join('\n'));
   assert.deepEqual(planned(r), Object.keys(WHOLE));
+});
+
+test('after a restart of the computer a resumed build ends no process that has the pid of a session of the run before', { timeout: 180000 }, async (t) => {
+  // a process of the user's that got the pid, and one that really is the session (its settings file on its command line)
+  const run = (...args) => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', ...args], { stdio: 'ignore', windowsHide: true });
+    t.after(() => child.kill());
+    return child;
+  };
+  const left = async (child, { ago, settings = path.join(tmpDir('settings'), 'p5-fix-red.settings.json'), uptime = null, table }) => {
+    const r = await rig();
+    r.ctx.dead = false;
+    const at = new Date(Date.now() - ago * 60000).toISOString();
+    setStep(r.ctx.state, 'build', { session: { id: 'b4000000-0000-4000-8000-000000000077', role: 'fixer', key: '5-fix-red', pid: child.pid, at, settings, transcript: null, cwd: r.root } });
+    built(r, '05-01', sliceFiles('a'), { fields: { pid: child.pid } });
+    Object.assign(r.ctx.state.slices['05-01'].sessions, [{ id: 'b4000000-0000-4000-8000-000000000078', role: 'builder', at, settings }]);
+    r.ctx.save();
+    const saved = process.env.TURBO_UPTIME_SECONDS;
+    if (uptime) process.env.TURBO_UPTIME_SECONDS = String(uptime);
+    try {
+      assert.equal((await resume(t, { ...r, deps: { ...r.deps, ...(table !== undefined ? { processTable: () => table } : {}) } })).outcome, 'done', r.lines.join('\n'));
+    } finally {
+      if (saved === undefined) delete process.env.TURBO_UPTIME_SECONDS;
+      else process.env.TURBO_UPTIME_SECONDS = saved;
+    }
+    return r;
+  };
+  // the machine started five minutes ago, the record is ten minutes old: the boot alone tells (no process table)
+  const stranger = run();
+  let r = await left(stranger, { ago: 10, uptime: 300, table: null });
+  assert.equal(pidAlive(stranger.pid), true, r.lines.join('\n'));
+  if (process.platform === 'win32') {
+    // a shutdown with fast startup: the uptime goes on, the command line tells
+    r = await left(stranger, { ago: 10 });
+    assert.equal(pidAlive(stranger.pid), true, r.lines.join('\n'));
+  }
+  const settings = path.join(tmpDir('settings'), 'p5-fix-red.settings.json');
+  const own = run('--settings', settings);
+  r = await left(own, { ago: 1, settings });
+  assert.equal(pidAlive(own.pid), false, r.lines.join('\n'));
 });

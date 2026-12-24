@@ -214,6 +214,26 @@ test('#53 --merge: only a plain package script is skipped with no package.json; 
   }
 });
 
+// H6-3 of the hunt of 2026-12-24: the marker was written from a record the skipped directory did not have: the green merge
+// ended as a crash, and no later one could get past it
+test('#53 --merge with a list in test.full: one directory green, another with no package.json yet: green, and the marker holds the first alone', async () => {
+  const repo = tmpGitRepo();
+  const git = gitIn(repo);
+  const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), s); };
+  w('.planning/turbo/config.json', JSON.stringify({ test: { full: [{ dir: 'backend', command: 'npm test' }, { dir: 'web', command: 'npm test' }] } }));
+  w('backend/package.json', JSON.stringify({ name: 'b', scripts: { test: 'node -e 0' } }));
+  w('web/readme.md', 'later\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'c1');
+  const logs = [];
+  const run = (merge) => runTestChanged({ root: repo, env: {}, stdio: 'ignore', log: (l) => logs.push(l), merge });
+  const sha = mergeIn(repo, () => w('backend/a.js', 'module.exports = 1;\n'));
+  assert.equal(await run(sha), 0, logs.join('\n'));
+  assert.match(logs.join('\n'), /web: skip: no web\/package\.json yet: `npm test` has nothing to run/);
+  assert.deepEqual(readMarker(repo), { entries: { backend: { fullSha: git('rev-parse', 'HEAD'), targetedSince: 0, command: 'npm test' } } });
+  // the next one, with that marker
+  assert.equal(await run(mergeIn(repo, () => w('web/index.html', '<p>\n'))), 0, logs.join('\n'));
+});
+
 test('--merge refuses what is no merge on this branch', async () => {
   const { repo, git, w } = greenRepo();
   const r = runner(repo);

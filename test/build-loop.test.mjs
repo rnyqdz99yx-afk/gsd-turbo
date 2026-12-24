@@ -1002,6 +1002,53 @@ test('#54: a file listed only by slices built on the blocked one, directly or th
   assert.ok(at('05-01') < at('05-03'), JSON.stringify(r.a.acts()));
 });
 
+// The independent read of 0.13.1: the card of such a slice recommended Stop here, which ends the phase, and nothing looked
+// at it again once the other part was merged
+test('a builder blocked for a file another part still ahead lists: the slice waits for that part with no card, then takes the file and is built', async (t) => {
+  const go = path.join(tmpDir('part'), 'blocked');
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') },
+    slices: {
+      '05-01': { files: { ...files('a'), 'src/b.js': 'module.exports = () => 1; // for a too\n' }, blocked: 'src/b.js' },
+      // still building when 05-01 is blocked
+      '05-02': { files: files('b'), waitFor: go },
+    },
+  });
+  let waits = null;
+  every(t, () => {
+    const s = r.ctx.state.slices['05-01'];
+    if (!s.waitsFor) return false;
+    waits = [s.state, s.waitsFor, r.ctx.state.slices['05-02'].state];
+    fs.writeFileSync(go, '');
+    return true;
+  });
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([asked, readQuestions(r.root, '5')], [[], []]);
+  assert.deepEqual(waits, ['waiting', ['05-02'], 'running']);
+  const s = r.ctx.state.slices['05-01'];
+  assert.deepEqual([s.state, s.widened, s.waitsFor, s.notTaken], ['merged', ['src/b.js'], undefined, undefined]);
+  assert.equal(r.a.acts().filter((x) => x.role === 'builder' && x.plan === '05-01').length, 2, 'blocked once, built once');
+  assert.match(logOf(r), /slice 05-01 waits: its builder needs src\/b\.js, which 05-02 changes too; it takes the file and is built again once that is merged/);
+  assert.equal(read(r, 'src/b.js'), 'module.exports = () => 1; // for a too\n');
+});
+
+test('two parts that need each other\'s file: the first waits for the second, which takes the first one\'s file and goes on', async (t) => {
+  const go = path.join(tmpDir('part'), 'blocked');
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') },
+    slices: { '05-01': { files: files('a'), blocked: 'src/b.js' }, '05-02': { files: files('b'), blocked: 'src/a.js', waitFor: go } },
+  });
+  every(t, () => {
+    if (!r.ctx.state.slices['05-01'].waitsFor) return false;
+    fs.writeFileSync(go, '');
+    return true;
+  });
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([asked, ...['05-01', '05-02'].map((id) => r.ctx.state.slices[id].widened)], [[], ['src/b.js'], ['src/a.js']]);
+});
+
 test('wideningOf: what a blocked slice takes, and why not the rest', () => {
   const phaseDir = '.planning/phases/05-demo';
   const w = (needs, others = {}) => wideningOf({ needs, own: ['src/a.js'], others, phaseDir });

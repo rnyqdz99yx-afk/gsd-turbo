@@ -219,6 +219,16 @@ test('nextReady stops', () => {
   setSlice(o, '33-01', 'owner', { question: 'ask-1' }, now);
   assert.deepEqual(nextReady(o), ['33-03'], 'an owner slice holds its dependents only');
 
+  // v0.13.1: a slice that waits for another one's file; not for one that starts after it itself
+  const w = stateOf(['33-01', '33-02'], []);
+  w.slices['33-01'].waitsFor = ['33-02'];
+  assert.deepEqual(nextReady(w), ['33-02']);
+  setSlice(w, '33-02', 'done-before', {}, now);
+  assert.deepEqual(nextReady(w), ['33-01']);
+  const both = stateOf(['33-01', '33-02'], [['33-01', '33-02']]);
+  both.slices['33-01'].waitsFor = ['33-02'];
+  assert.deepEqual(nextReady(both), ['33-01']);
+
   const d = stateOf(['33-01', '33-02'], [['33-01', '33-02']]);
   setSlice(d, '33-01', 'done-before', {}, now);
   assert.deepEqual(nextReady(d), ['33-02'], 'done-before counts as merged');

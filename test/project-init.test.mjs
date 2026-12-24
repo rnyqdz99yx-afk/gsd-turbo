@@ -72,6 +72,35 @@ test('a project where no full test command is known gets no test-command change 
   assert.deepEqual(kinds(initChanges(root, { core })), ['turbo-config', 'context-window']);
 });
 
+// Hunt of 2026-12-24: turbo taken out as the reference says (GSD's test command set back) and put in again: the one
+// command replaced the project's list, and the tests of its other packages ran in no full run any more
+test('a test.full of the project\'s own stays when GSD names a plain test command again; the change list and init say so', () => {
+  const list = ['npm test', { dir: 'server', command: 'npm run check' }];
+  for (const full of [list, 'make check']) {
+    const { root, core } = project({ gsdConfig: { workflow: { test_command: 'npm run old' }, context_window: 400000 } });
+    fs.mkdirSync(path.join(root, 'server'));
+    fs.mkdirSync(path.join(root, '.planning', 'turbo'), { recursive: true });
+    const file = path.join(root, '.planning', 'turbo', 'config.json');
+    const before = JSON.stringify({ test: { full } });
+    fs.writeFileSync(file, before);
+    const change = initChanges(root, { core }).find((c) => c.kind === 'test-command');
+    assert.deepEqual(change.value, full);
+    assert.match(change.text, /the full command stays: .*; GSD's own `npm run old` is not taken over: test\.full is set already$/);
+    const lines = [];
+    initProject(root, { core, out: (l) => lines.push(l), inherit: false });
+    assert.equal(fs.readFileSync(file, 'utf8'), before, 'the config byte for byte');
+    assert.equal(gsdConfigOf(root).workflow.test_command, TURBO_TEST_CMD);
+    assert.ok(lines.includes('test.full stays as the project set it; GSD\'s previous workflow.test_command is not taken over: npm run old'), lines.join('\n'));
+    assert.ok(!lines.some((l) => l.startsWith('kept previous')));
+  }
+  // turbo's default is nobody's choice: GSD's command takes its place, as before
+  const { root, core } = project({ gsdConfig: { workflow: { test_command: 'npm run old' } } });
+  fs.mkdirSync(path.join(root, '.planning', 'turbo'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.planning', 'turbo', 'config.json'), '{"test":{"full":"npm test"}}');
+  initProject(root, { core, inherit: false });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, '.planning', 'turbo', 'config.json'), 'utf8')).test.full, 'npm run old');
+});
+
 test('initProject prints the lines of turbo-run init: the previous test command kept verbatim as test.full', () => {
   const prev = 'pytest -k "not slow"';
   const { root, core } = project({ gsdConfig: { workflow: { test_command: prev } } });

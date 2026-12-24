@@ -249,3 +249,23 @@ test('F1: a static code property is class A with its own rule, never left to the
   assert.deepEqual(uatPlan([{ number: 1, name: 'Prohibition 2: no source changes outside lib/a.mjs', expected: 'accept or reject', result: 'pending' }])
     .map((i) => [i.test, i.class, i.rule]), [[1, 'A', 'static code property']]);
 });
+
+// v0.13.2 (live run, twice in one phase): the name of a test file with the word in it, and the commonest checks of an API,
+// went to the owner as rows to sign
+test('classifyItem: a signature is a person\'s act; a name that holds the word and what a machine signs are not (v0.13.2)', () => {
+  const rule = (s) => classifyItem(s).rule;
+  for (const s of [
+    'Afterwards update-signature, update-idle-gate and update-restart pass',
+    'The tests of lib/signature.js pass', 'The page shows the value of `signature`', 'verify_signature() is called once per request',
+    'A webhook request with an invalid signature is answered 401', 'The JWT signature is checked: a changed token is answered 401',
+    'The session cookie is signed', 'A signed URL opens the file and an expired one answers 403', 'The request with a wrong signature is refused',
+    'Вебхук с неверной подписью получает ответ 401', 'Подпись запроса проверяется',
+  ]) assert.notEqual(rule(s), 'signature', s);
+  for (const s of [
+    'The owner signs the release', 'sign-off by legal', 'The contract is signed by the director', 'Check the signature on the contract',
+    'The token page works. Signature of the owner under the report', 'The release notes are signed', 'The owner signs the webhook contract', 'A notarized copy is there',
+    'подпись владельца', 'Владелец подписывает релиз', 'Акт подписан',
+  ]) assert.equal(rule(s), 'signature', s);
+  // signing in and a subscription, as before
+  for (const s of ['Sign in with the seeded user', 'The user signed in', 'Подписка оформлена', 'She is signed out']) assert.notEqual(rule(s), 'signature', s);
+});

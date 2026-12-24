@@ -14,7 +14,7 @@ import { msg } from '../lib/messages.mjs';
 import { readQuestions, askOwner, laneQuestion } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
-import { applyUatResults, parseUat } from '../lib/uat.mjs';
+import { applyUatResults, humanChecks, parseUat } from '../lib/uat.mjs';
 import { readLaneStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { mergeFile } from '../lib/merge.mjs';
@@ -221,11 +221,36 @@ test('uat: a stop past the gap rounds names the open UAT rows and, for an issue,
   });
   u.ctx.state.gapRounds = 1;
   u.ctx.save();
-  answerNext(t, u.root, '5', 2);
+  // (v0.13.2: the assistant's Go on; the owner's own accepts the rows as they are, the next test)
+  every(t, () => Boolean(readQuestions(u.root, '5').find((x) => x.state === 'open')) && Boolean(answerQuestion({ root: u.root, phase: '5', id: 'ask-1', option: 2, by: 'agent', laneRunning: true })));
   await assert.rejects(runStep(u.ctx, 'uat'), (e) => {
     assert.equal(e.message, 'verification human_needed after UAT: UAT rows still open: 1 (issue), 2 (issue). Row 1 reports an issue in a shared planning file (.planning/STATE.md, .planning/ROADMAP.md or .planning/REQUIREMENTS.md), which no lane can edit: the controller does that work on the main branch, then turbo-run uat attest 5 <row> --commit <sha> --file <file> --grep <added text> --grep-absent <removed text> from the main checkout, then turbo-run resume 5 --start');
     return true;
   });
+});
+
+// v0.13.2: the card's Go on («accept it as it is and go to the next step») could only fail the lane, and every resume asked
+// the same card again
+test('uat past the gap rounds: the owner\'s own Go on takes the failed checks on record as open follow-ups, and the step ends (v0.13.2)', async (t) => {
+  const u = await closeRig(t, {
+    setup: (x) => {
+      x.write(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
+      x.write(`${REL}/05-UAT.md`, ['---', 'status: testing', 'phase: 05-demo', '---', '', '## Tests', '', '### 1. the greeting shows', 'expected: it works', 'result: issue', 'reported: "it reads Hi"', 'source: turbo-uat', 'class: A', '', '### 2. the farewell shows', 'expected: it works', 'result: pass', '', '## Summary', '', 'issues: 1', ''].join('\n'));
+      x.commit('docs: v and uat');
+    },
+    turbo: { 'uat plan': json({ items: [] }), 'uat owner-request': json({ needsOwner: false, sign: [] }) },
+  });
+  u.ctx.state.gapRounds = 1;
+  u.ctx.save();
+  const seen = answerNext(t, u.root, '5', 2);
+  assert.equal(await runStep(u.ctx, 'uat'), 'done', u.lines.join('\n'));
+  assert.match(seen[0].context, /Your own Go on leaves the problem as it is/);
+  const text = fs.readFileSync(path.join(u.root, ...`${REL}/05-UAT.md`.split('/')), 'utf8');
+  const [row] = parseUat(text).tests;
+  assert.deepEqual([row.result, row.fields.reported], ['skipped', '"it reads Hi"']);
+  assert.match(row.fields.reason, /^"Deferred follow-up: accepted as it is by the owner's Go on at ask-1: the check failed and nothing was fixed since; it stays open"$/);
+  assert.match(text, /## Deferred Follow-Ups\n\n- test: 1\n/);
+  assert.match(fs.readFileSync(reportIn(u.root), 'utf8'), /^status: passed$/m);
 });
 
 // #5 (a milestone adopted while a phase was verifying): plain GSD planned and executed gap plans for UAT issues but never
@@ -294,6 +319,66 @@ test('v0.9.2: a full-run fixer that changes nothing is not followed by the same 
   assert.equal(red.turbo.calls.filter((c) => c.args[0] === 'test-changed').length, 1, 'no second run after a fixer that changed nothing');
   assert.equal(red.f.calls().filter((c) => c.stdin.startsWith('You are the fixer')).length, 1);
   assert.match(seen[0].context, /The fixer changed nothing, so the run was not repeated\./);
+});
+
+// v0.13.2: a build that stopped while the full run's card waited ran the whole suite and a fixer before it read the answer,
+// also when that was Stop here; the answer was then nobody's.
+test('tests: a red card that waited across a restart is answered before any run; code that changed since is run at once and leaves no card open (v0.13.2)', async (t) => {
+  const FIX = [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }];
+  const rig = async (runs) => {
+    const r = await closeRig(t, { turbo: { 'test-changed': runs.map((code) => ({ code, out: code ? 'red\n' : '' })) }, script: { fixes: FIX }, deps: { checkpoint: (n) => { if (n === 'owner:ask-1') throw new Error('crash'); } } });
+    await assert.rejects(runStep(r.ctx, 'tests'), /crash/);
+    r.runs = () => r.turbo.calls.filter((c) => c.args[0] === 'test-changed').length;
+    assert.equal(r.runs(), 2);
+    r.again = async () => {
+      r.ctx.release();
+      const ctx = await openBuild(r.root, '5', { resume: true, deps: { ...r.ctx.deps, checkpoint: () => {} } });
+      t.after(() => ctx.release());
+      return ctx;
+    };
+    r.answer = (option) => answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option, by: 'pane', laneRunning: true });
+    return r;
+  };
+  const stop = await rig([1, 1, 1]);
+  stop.answer(2);
+  assert.equal(await runStep(await stop.again(), 'tests'), 'stopped');
+  assert.equal(stop.runs(), 2, 'no run and no fixer before Stop here');
+  assert.equal(fullFixers(stop).length, 1);
+
+  const retry = await rig([1, 1, 0]);
+  retry.answer(1);
+  assert.equal(await runStep(await retry.again(), 'tests'), 'done');
+  assert.equal(retry.runs(), 3);
+  assert.equal(fullFixers(retry).length, 1, 'Try again tests first');
+
+  // mended by hand while nobody answered: turbo goes on by itself
+  const mended = await rig([1, 1, 0]);
+  mended.write('src/fix.js', 'export const fixed = 2;\n');
+  mended.commit('fix: by hand');
+  assert.equal(await runStep(await mended.again(), 'tests'), 'done');
+  assert.deepEqual(readQuestions(mended.root, '5'), []);
+});
+
+test('uat: a sign-off card that waited across a restart is answered before turbo-uat runs again (v0.13.2)', async (t) => {
+  const r = await closeRig(t, {
+    setup: (x) => {
+      x.write(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
+      x.write(`${REL}/05-UAT.md`, uatFile([[1, 'The owner signs the release', '[pending]']]));
+      x.commit('docs: v and uat');
+    },
+    turbo: { 'uat plan': json({ items: [{ test: 1 }] }), 'uat owner-request': json({ needsOwner: true, sign: [1] }) },
+  });
+  const from = (o) => { throw new Error(o); };
+  r.ctx.deps.sleep = async () => from('the run ended here');
+  await assert.rejects(runStep(r.ctx, 'uat'), /the run ended here/);
+  assert.equal(r.ctx.state.steps.uat.sign, 'ask-1');
+  r.ctx.release();
+  answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+  const { sleep, ...deps } = r.ctx.deps;
+  const ctx = await openBuild(r.root, '5', { resume: true, deps });
+  t.after(() => ctx.release());
+  assert.equal(await runStep(ctx, 'uat'), 'stopped');
+  assert.equal(r.f.calls().filter((c) => c.argv.includes('turbo-uat')).length, 1);
 });
 
 // v0.11.7 (live run 2026-12-04: at close five timing tests of one file went red on a tree a full run had passed seven
@@ -428,6 +513,21 @@ const MAIN_Q = {
 // refuses an uncommitted change); the card's details say so, only there
 // (third review: a line of its own, so a long config path never cuts it at the card's cap on a details line)
 const SLOT_CLAUSE = 'in this lane slot a change of that turbo config must be committed here: the close step does not take in the main branch over an uncommitted change';
+
+// v0.13.2: the verify card said that Go on fits a goal that waits for a live step, and recommended one more round
+test('the verify card recommends Go on when every goal left waits for a live step or the owner, one more round when one is code (v0.13.2)', () => {
+  const card = (truths, more = {}, lang = 'en') => haltQuestion('verify', { phase: '5', lang, facts: { gaps: truths.map((truth) => ({ status: 'failed', truth })), rounds: 1, ...more } });
+  const live = ['EXECUTION-ONLY: the release answers its users', 'The owner checks the live page on production', 'OWNER ONLY: the new key is in place'];
+  for (const lang of ['en', 'ru']) {
+    const q = card(live, {}, lang);
+    assert.equal(q.options[q.recommended - 1].label, lang === 'ru' ? 'Дальше' : 'Go on');
+    assert.match(q.context, lang === 'ru' ? /ещё один круг доработки её не закроет/ : /one more round of work cannot close it/);
+    laneQuestion({ ...q, phase: '5', id: 'ask-1', lang });
+  }
+  assert.equal(card([...live, 'the greeting is trimmed']).recommended, 1);
+  assert.equal(card(live, { variant: 'unsigned', by: 'agent' }).recommended, 1, 'there only the owner\'s own answer counts');
+  assert.equal(card(live, { issues: ['1. the page shows'] }).recommended, 1);
+});
 
 test('#42: the card of a full run red only in tests red before the phase: plain words in both languages, the ways out, no machine line; the base and the config in the details', () => {
   for (const [lang, n, slot] of [['en', 1, false], ['en', 105, false], ['en', 105, true], ['ru', 1, false], ['ru', 105, false], ['ru', 1, true]]) {
@@ -724,6 +824,73 @@ test('push: off by default; on, push-request --wait until it ends; CI red → on
   assert.equal(c.f.calls().filter((x) => x.stdin.startsWith('You are the fixer')).length, 2);
 });
 
+// v0.13.2: in a slot the phase is merged before its CI runs, so every ci-red comes to a relaunched build. The relaunch
+// threw the tests record away and with it the count of the rounds: a CI no fixer cured went round for ever.
+test('push in a slot: the CI fix rounds are counted across relaunches, and the fixer runs before any full run; past them the owner is asked (v0.13.2)', async (t) => {
+  const a = await slotRig(t, { files: { '.planning/turbo/config.json': `${JSON.stringify({ lang: 'en', push: { mode: 'after-phase', ci_fix_rounds: 2 }, build: { enabled: true }, test: { full: 'node --test' } })}\n` }, script: { fixes: [1, 2, 3].map((n) => ({ files: { 'src/fix.js': `export const n = ${n};\n` }, message: `fix(05): CI ${n}`, result: 'CI — fixed' })) } });
+  assert.equal(a.ctx.config.push?.ci_fix_rounds, 2, 'the slot reads the config of the test');
+  for (const s of BUILD_STEPS) setStep(a.ctx.state, s, { state: 'done', ...(s === 'tests' ? { phase: 'push', ciRounds: 0 } : {}) });
+  a.ctx.state.step = 'close';
+  a.ctx.save();
+  a.ctx.release();
+  const fixersRun = () => a.r.f.calls().filter((c) => c.stdin.startsWith('You are the fixer')).length;
+  const red = async () => {
+    appendInbox(a.p.slot, '5', { kind: 'ci-red', sha: 'e'.repeat(40), run: 9, tail: [] });
+    const from = a.turbo.calls.length;
+    const before = fixersRun();
+    const out = await runBuild({ root: a.p.slot, phase: '5', resume: true, deps: { ...a.ctx.deps, turbo: async (args, o) => { if (args[0] === 'test-changed' && fixersRun() === before) early.push(a.turbo.calls.length); return a.turbo.fn(args, o); } } });
+    return { out, calls: a.turbo.args().slice(from) };
+  };
+  const early = [];
+  for (const n of [1, 2]) {
+    const { out } = await red();
+    assert.equal(out.outcome, 'closed', out.why);
+    assert.equal(fixersRun(), n);
+  }
+  assert.deepEqual(early, [], 'no full run of the code the close had passed');
+  const seen = answerNext(t, a.p.slot, '5', 2);
+  const { out } = await red();
+  assert.equal(out.outcome, 'failed');
+  assert.match(seen[0].question, /CI stays red after the allowed fix rounds/);
+  assert.equal(fixersRun(), 2);
+});
+
+test('push: a stop during the full run after a CI fix owes that run before any push; a relaunch while the ci card waits keeps that card (v0.13.2)', async (t) => {
+  const on = (rounds) => ({ push: { mode: 'after-phase', ci_fix_rounds: rounds } });
+  const red = (root) => appendInbox(root, '5', { kind: 'ci-red', sha: 'b'.repeat(40), run: 8, tail: [] });
+  const FIX = [{ files: { 'src/fix.js': 'export const n = 1;\n' }, message: 'fix(05): CI', result: 'CI — fixed' }];
+  // the full run after the CI fixer is cut short
+  let runs = 0;
+  const a = await closeRig(t, { config: on(2), script: { fixes: FIX }, turbo: { 'test-changed': () => { runs += 1; if (runs === 1) throw new Error('the run ended here'); return { code: 0, out: '' }; } } });
+  setStep(a.ctx.state, 'tests', { phase: 'push', ciRounds: 0 });
+  red(a.root);
+  await assert.rejects(runStep(a.ctx, 'tests'), /the run ended here/);
+  a.ctx.release();
+  const again = await openBuild(a.root, '5', { resume: true, deps: a.ctx.deps });
+  t.after(() => again.release());
+  assert.equal(await runStep(again, 'tests'), 'done');
+  const names = a.turbo.args().map((x) => x[0]);
+  assert.deepEqual(names, ['test-changed', 'test-changed', 'push-request']);
+  assert.equal(again.state.steps.tests.ciRounds, 1);
+
+  // ci_fix_rounds 0: the card waits, the build is stopped and goes on
+  const b = await closeRig(t, { config: on(0) });
+  for (const s of BUILD_STEPS.slice(0, BUILD_STEPS.indexOf('tests'))) setStep(b.ctx.state, s, { state: 'done' });
+  setStep(b.ctx.state, 'tests', { state: 'running', phase: 'push', ciRounds: 0 });
+  red(b.root);
+  b.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) throw new Error('crash');
+  };
+  await assert.rejects(runStep(b.ctx, 'tests'), /crash/);
+  b.ctx.release();
+  answerQuestion({ root: b.root, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+  const out = await runBuild({ root: b.root, phase: '5', resume: true, deps: { ...b.ctx.deps, checkpoint: () => {} } });
+  assert.deepEqual([out.outcome, out.step], ['failed', 'tests']);
+  assert.match(out.why, /CI stays red after the allowed fix rounds/);
+  assert.equal(b.turbo.args().length, 0, 'no full run and no push');
+  assert.deepEqual(readQuestions(b.root, '5').filter((q) => q.id !== 'ask-1'), []);
+});
+
 test('close in a checkout: phase.complete, one commit, the done record', async (t) => {
   for (const lane of ['', '1']) {
     const saved = process.env.TURBO_BUILD_LANE;
@@ -773,6 +940,24 @@ test('close in a checkout: a requirement row with a note in its Status stays as 
   // the same line is in the supervisor log, where the controller reads
   assert.match(fs.readFileSync(path.join(logsDir(r.root), 'supervisor.log'), 'utf8'), /phase 5 build: step close done: 1 requirement row\(s\) kept as written/);
   assert.equal(r.git('status', '--porcelain', '--untracked-files=no', '--', '.planning/REQUIREMENTS.md'), '', 'what was put back is what the close committed');
+});
+
+test('close in a checkout: requirements GSD marks Complete while a live check of the phase is deferred are named (v0.13.2)', async (t) => {
+  const h = {};
+  const gsd = (args, { json = true } = {}) => {
+    const core = gsdCoreDir(h.root);
+    const out = json ? runGsdJson(core, args, { cwd: h.root }) : gsdText(core, h.root, args);
+    const req = path.join(h.root, '.planning', 'REQUIREMENTS.md');
+    if (args[1] === 'phase.complete') fs.writeFileSync(req, fs.readFileSync(req, 'utf8').replaceAll('| Phase 5 | Pending |', '| Phase 5 | Complete |'));
+    return out;
+  };
+  const r = await closeRig(t, { deps: { gsd }, setup: (x) => {
+    h.root = x.root;
+    x.write(`${REL}/05-UAT.md`, ['## Tests', '', '### 1. the phone shows it', 'result: skipped', 'reason: "Deferred follow-up: the owner\'s live check"', ''].join('\n'));
+    x.commit('docs: uat');
+  } });
+  assert.equal(await runStep(r.ctx, 'close'), 'done');
+  assert.equal(r.ctx.state.steps.close.why, 'GSD marked 2 requirement(s) Complete although 1 check(s) or goal(s) of the phase are still open (deferred, or accepted as they are): DEMO-01, DEMO-02');
 });
 
 // A slot of phase 5 (Stage 4 L0's helpers) with the build state's B4 fields, gsd-tools answered by a stub.
@@ -1111,15 +1296,16 @@ test('taking the main branch in at the tests step: a conflict gets its resolver,
   assert.match(q.question, /the main branch changed the same places/);
   a.ctx.release();
   const order = [];
-  // the relaunch meets the conflict again, as the close step does: one more resolver, then the card that waits
+  // the relaunch meets the conflict again, as the close step does: the card that waits, no resolver before it (v0.13.2)
   every(t, () => {
-    if (resolvers().length < 2) return false;
+    if (!order.length) return false;
     answerQuestion({ root: a.p.slot, phase: '5', id: q.id, option: 1, by: 'pane', laneRunning: true });
     return (answered = true);
   });
   const deps = { ...a.ctx.deps, checkpoint: () => {}, integrate: (...x) => { order.push('integrate'); return stuck(...x); }, turbo: async (args, o) => { if (args[0] === 'test-changed') order.push('tests'); return a.turbo.fn(args, o); } };
   const out = await runBuild({ root: a.p.slot, phase: '5', resume: true, deps });
   assert.equal(out.outcome, 'closed', a.log());
+  assert.equal(resolvers().length, 1);
   assert.ok(answered && order.indexOf('tests') === order.filter((x, i) => x === 'integrate' && i < order.indexOf('tests')).length && order[0] === 'integrate', order.join(' '));
   assert.equal(readQuestions(a.p.slot, '5').filter((x) => x.state === 'open').length, 0, 'one card, answered');
   assert.deepEqual([readLaneStatus(a.p.root, '5').status, readLaneStatus(a.p.root, '5').base], ['ready', tip]);
@@ -1476,6 +1662,68 @@ test('close in a slot: a report the verifier run again leaves with no status sti
   assert.deepEqual([a.ctx.state.gapRounds, slicersOf(a.r.f).length, readQuestions(a.p.slot, '5').length], [0, 0, 0]);
 });
 
+// v0.13.2: the first verification passed, so there was no UAT; another phase was merged, and the verifier run again at the
+// close asked for a check by hand. The close failed the lane, and so did every resume: no step could make that check.
+test('close in a slot: a conflict card that waited across a restart is answered before another resolver runs (v0.13.2)', async (t) => {
+  const h = { more: 2 };
+  const a = await slotRig(t, { integrate: (root, phase) => (h.more-- > 0 ? { state: 'conflicts', conflicts: ['src/a.js'] } : integrateMain(root, phase, { git: h.git })), deps: { checkpoint: (n) => { if (n === 'owner:ask-1') throw new Error('crash'); } } });
+  h.git = a.git;
+  await assert.rejects(runStep(a.ctx, 'close'), /crash/);
+  assert.equal(a.r.f.calls().length, 1);
+  a.ctx.release();
+  h.more = 1;
+  answerQuestion({ root: a.p.slot, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+  const ctx = await openBuild(a.p.slot, '5', { resume: true, deps: { ...a.ctx.deps, checkpoint: () => {} } });
+  t.after(() => ctx.release());
+  assert.equal(await runStep(ctx, 'close'), 'stopped');
+  assert.equal(a.r.f.calls().length, 1, 'no resolver before Stop here');
+});
+
+test('close in a slot: a verification run again that asks for a check by hand goes back to the uat step, which makes it; the lane never fails (v0.13.2)', async (t) => {
+  const h = { stale: 1 };
+  const uatRel = `${REL}/05-UAT.md`;
+  const inSlot = (rel) => path.join(h.p.slot, ...rel.split('/'));
+  const gsd = (args) => {
+    if (args[0] === 'init') return { phase_name: 'Demo Feature', padded_phase: '05' };
+    if (args[0] === 'verification') return { status: h.stale-- > 0 ? 'stale' : statusIn(h.p.slot) };
+    if (args[0] === 'phase' && args[1] === 'uat-passed') return JSON.stringify({ passed: fs.existsSync(inSlot(uatRel)) && parseUat(fs.readFileSync(inSlot(uatRel), 'utf8')).tests.every((x) => x.result === 'pass'), blockers: [] });
+    if (args[1] === 'frontmatter.set') fs.writeFileSync(reportIn(h.p.slot), fs.readFileSync(reportIn(h.p.slot), 'utf8').replace(/^status: .*$/m, 'status: passed'));
+    if (args[0] === 'commit' && h.p.inSlot('status', '--porcelain')) {
+      h.p.commitSlot(String(args[1]));
+      return '{"committed":true}';
+    }
+    return '{"committed":false,"reason":"nothing_to_commit"}';
+  };
+  const report = ['---', 'phase: 05-demo', 'status: human_needed', 'human_verification:', '  - test: "the greeting shows"', '    expected: "it reads hello"', '---', '', '# Verification', ''].join('\n');
+  const a = await slotRig(t, {
+    gsd, script: { verifications: [{ path: `${REL}/05-VERIFICATION.md`, text: report }], uatResult: { path: uatRel, text: uatFile([[1, 'the greeting shows', 'pass']]) } },
+    turbo: { 'uat plan': () => json({ items: [{ test: 1 }] }), 'uat owner-request': json({ needsOwner: false, sign: [] }) },
+  });
+  h.p = a.p;
+  for (const s of BUILD_STEPS.slice(0, -1)) setStep(a.ctx.state, s, { state: s === 'uat' ? 'skipped' : 'done' });
+  a.ctx.state.step = 'close';
+  a.ctx.save();
+  a.ctx.release();
+  const out = await runBuild({ root: a.p.slot, phase: '5', resume: true, deps: { ...a.ctx.deps } });
+  assert.deepEqual([out.outcome, out.step], ['closed', 'close'], out.why);
+  assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
+  assert.deepEqual([sessionsOf(a.r.f, 'gsd-verifier'), sessionsOf(a.r.f, 'turbo-uat')], [1, 1]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(runDir(a.p.slot), 'build-p5.json'), 'utf8')).uatAgain, undefined, 'a later round of the merge counts its own');
+  const at = a.p.inSlot('log', '-1', '--format=%H', '--grep=persist human verification items as UAT');
+  assert.match(a.p.inSlot('show', `${at}:${uatRel}`), /### 1\. the greeting shows\nexpected: it reads hello\nresult: \[pending\]/);
+});
+
+// v0.13.2: the run before left a report GSD cannot read: every resume took in main, passed the tests and failed on it
+test('close in a slot: a report GSD cannot read is verified again, never a lane that fails on it at every resume (v0.13.2)', async (t) => {
+  const a = await staleClose(t, { reports: [verification('passed')] });
+  a.holder.stale = 0;
+  a.p.writeSlot(`${REL}/05-VERIFICATION.md`, verification('unparseable'));
+  a.p.commitSlot('docs(phase-5): verification');
+  assert.equal(await runStep(a.ctx, 'close'), 'done');
+  assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
+  assert.equal(sessionsOf(a.r.f, 'gsd-verifier'), 1);
+});
+
 // #33, at the end of the UAT step: the report the UAT left stale, run again, finds a goal not met. Its body quotes a test
 // list in a UAT file's shape: the gap round from the report re-tests UAT rows only, never in the report.
 const UAT_GAP = `${gapReport(['the keys are rotated'], 'after UAT')}\n## Tests\n\n### 1. the keys are rotated\nresult: issue\n`;
@@ -1611,10 +1859,12 @@ test('uat: gaps accepted at the verify card never skip the report\'s human items
 const UAT_REL = `${REL}/05-UAT.md`;
 const NO_UAT = { code: 1, out: 'no UAT file in 05-demo (GSD writes it when verification is human_needed)' };
 const humanReport = (words) => ['---', 'phase: 05-demo', `verified: ${words}`, 'status: human_needed', 'human_verification:', '  - test: "the greeting shows"', '    expected: "it reads hello"', '---', '', '# Verification', ''].join('\n');
+// statuses: what gsd-tools answers in turn (null: what the report on disk says)
 async function uatStart(t, { statuses = ['stale'], report = humanReport('first run'), reports = [], rounds = 0, uat = null } = {}) {
   const h = { statuses: [...statuses] };
   const gsd = (args, { json = true } = {}) => {
-    if (args[0] === 'verification' && h.statuses.length) return { status: h.statuses.shift() };
+    const told = args[0] === 'verification' ? h.statuses.shift() : null;
+    if (told) return { status: told };
     const core = gsdCoreDir(h.root);
     return json ? runGsdJson(core, args, { cwd: h.root }) : gsdText(core, h.root, args);
   };
@@ -1709,12 +1959,16 @@ test('uat: a report still stale after the verifier ran again fails the step befo
 });
 
 test('uat: with no UAT file, a status the step cannot run UAT on fails before UAT in plain words; a goal not met opens the door (#37)', async (t) => {
-  // statuses gsd-tools answers besides the verifier's own three, read at once or after the verifier ran again
-  for (const status of ['missing', 'unparseable', 'phase_dir_not_found']) {
-    const r = await uatStart(t, { statuses: [status] });
+  // statuses gsd-tools answers besides the verifier's own three, still there after the verifier ran again (v0.13.2: it
+  // runs for any of them, twice for a report it wrote that GSD cannot read; before, every resume failed on the same report)
+  for (const [status, runs] of [['missing', 1], ['unparseable', 2], ['phase_dir_not_found', 0]]) {
+    const r = await uatStart(t, { statuses: Array(runs + 1).fill(status), reports: Array(runs).fill(humanReport('again')) });
     await assert.rejects(runStep(r.ctx, 'uat'), failsBeforeUat(status));
-    assert.deepEqual([r.turbo.calls, agentsOf(r.f)], [[], []], status);
+    assert.deepEqual([r.turbo.calls, agentsOf(r.f)], [[], Array(runs).fill('gsd-verifier')], status);
   }
+  const back = await uatStart(t, { statuses: ['unparseable'], reports: [humanReport('again')] });
+  assert.equal(await runStep(back.ctx, 'uat'), 'done');
+  assert.deepEqual(agentsOf(back.f), ['gsd-verifier', 'turbo-uat']);
   const m = await uatStart(t, { reports: ['---\nphase: 05-demo\n---\n\n# Verification\n'] });
   await assert.rejects(runStep(m.ctx, 'uat'), failsBeforeUat('missing'));
   // human_needed whose report lists no item to check by hand
@@ -1725,6 +1979,62 @@ test('uat: with no UAT file, a status the step cannot run UAT on fails before UA
   const g = await uatStart(t, { statuses: [], report: gapsAndHuman });
   assert.equal(await runStep(g.ctx, 'uat'), 'gap');
   assert.deepEqual(g.turbo.calls, []);
+});
+
+// v0.13.2: only a missing UAT file was written from the report. With one there (the first round's rows, all closed), a
+// check by hand a later verification added was in no row and on no card, GSD's predicate passed the old rows, and turbo
+// set the report to passed: the phase closed on a check nobody made.
+const humanWith = (...tests) => ['---', 'phase: 05-demo', 'status: human_needed', 'human_verification:', ...tests.flatMap((x) => [`  - test: "${x}"`, '    expected: "it works"']), '---', '', '# Verification', ''].join('\n');
+const pendingRows = (file) => parseUat(fs.readFileSync(file, 'utf8')).tests.filter((x) => x.result === 'pending');
+const uatByRows = (h) => ({
+  'uat plan': () => json({ items: pendingRows(path.join(h.root, ...UAT_REL.split('/'))).map((x) => ({ test: x.number })) }),
+  'uat owner-request': json({ needsOwner: false, sign: [] }),
+});
+test('uat: a check by hand a later verification adds becomes a pending row and is made; the report never passes without it (v0.13.2)', async (t) => {
+  // the report at the start of the step has an item the UAT file lacks
+  const h = {};
+  const made = uatFile([[1, 'the greeting shows', 'pass'], [2, 'the farewell shows', 'pass']]);
+  const a = await closeRig(t, {
+    script: { uatResult: { path: UAT_REL, text: made } }, turbo: uatByRows(h),
+    setup: (x) => {
+      h.root = x.root;
+      x.write(`${REL}/05-VERIFICATION.md`, humanWith('The greeting  shows.', 'the farewell shows'));
+      x.write(UAT_REL, uatFile([[1, 'the greeting shows', 'pass']]));
+      x.commit('docs: v and uat');
+    },
+  });
+  assert.equal(await runStep(a.ctx, 'uat'), 'done');
+  assert.deepEqual(agentsOf(a.f), ['turbo-uat']);
+  const added = a.git('log', '-1', '--format=%H', '--grep=new human verification items as pending UAT rows');
+  assert.deepEqual(parseUat(a.git('show', `${added}:${UAT_REL}`)).tests.map((x) => [x.number, x.name, x.result]), [[1, 'the greeting shows', 'pass'], [2, 'the farewell shows', 'pending']]);
+  assert.match(fs.readFileSync(reportIn(a.root), 'utf8'), /^status: passed$/m);
+
+  // the verifier that runs again after UAT adds one: the step goes round once more before it ends
+  const b = await uatStart(t, { statuses: ['stale', 'stale'], report: humanWith('the greeting shows'), reports: [humanWith('the greeting shows', 'the farewell shows')], uat: uatFile([[1, 'the greeting shows', '[pending]']]) });
+  const rows = b.a;
+  rows.set({ uatResult: { path: UAT_REL, text: uatFile([[1, 'the greeting shows', 'pass']]) } });
+  b.ctx.deps.log = (l) => {
+    b.lines.push(l);
+    if (l.includes('added, to be checked')) rows.set({ uatResult: { path: UAT_REL, text: made } });
+  };
+  assert.equal(await runStep(b.ctx, 'uat'), 'done', b.lines.join('\n'));
+  assert.deepEqual(agentsOf(b.f), ['turbo-uat', 'gsd-verifier', 'turbo-uat']);
+  // the verifier is told to keep the words of the rows it means
+  assert.ok(b.f.calls()[1].stdin.includes(`${UAT_REL} holds the checks by hand of this phase so far`));
+
+  // one that words its checks anew each time ends in a stop, never in an endless round
+  const c = await uatStart(t, { statuses: ['stale', 'stale', null, 'stale', null, 'stale', null], report: humanWith('the greeting shows'), reports: ['one', 'two', 'three', 'four'].map((x) => humanWith(`check ${x}`)), uat: uatFile([[1, 'the greeting shows', 'pass']]) });
+  await assert.rejects(runStep(c.ctx, 'uat'), /the verifier asks for new checks by hand each time/);
+  assert.equal(agentsOf(c.f).filter((x) => x === 'gsd-verifier').length, 3);
+});
+
+test('humanChecks: every entry of human_verification is a check, whatever its form (v0.13.2)', () => {
+  const fm = (...l) => ['---', 'status: human_needed', 'human_verification:', ...l, 'score: 3/3', '---', '', '- test: not in the frontmatter', ''].join('\n');
+  assert.deepEqual(humanChecks(fm('  - test: "say \\"hi\\""', '    expected: \'it greets\'', '    why_human: "taste"', '  - test: plain: with a colon')), [{ test: 'say "hi"', expected: 'it greets' }, { test: 'plain: with a colon', expected: '' }]);
+  assert.deepEqual(humanChecks(fm('- test: at the first column', '  expected: read')), [{ test: 'at the first column', expected: 'read' }]);
+  assert.deepEqual(humanChecks(fm('  - test: >-', '      the page', '      shows it', '    expected: |', '      yes')), [{ test: 'the page shows it', expected: 'yes' }]);
+  assert.deepEqual(humanChecks(fm('  - "look at the page"', '  - name: the sound', '    expected: plays')), [{ test: 'look at the page', expected: '' }, { test: 'the sound', expected: 'plays' }]);
+  assert.deepEqual(humanChecks('---\nstatus: human_needed\n---\n'), []);
 });
 
 test('uat: a stale report with a UAT file already written goes to UAT first, as before; the verifier runs again after it (#37)', async (t) => {

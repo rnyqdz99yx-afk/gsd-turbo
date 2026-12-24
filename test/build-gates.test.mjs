@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildRig, claudeHome, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { adoptRound, openBuild, resultWith, runStep, setStep, whoAnswered, withOverrides } from '../lib/build.mjs';
+import { BuildFailed, adoptRound, openBuild, ownerAsk, resultWith, runStep, securityReport, securityVerdict, setStep, whoAnswered, withOverrides } from '../lib/build.mjs';
 import { needsSecurity, readPhaseInfo } from '../lib/phase-signals.mjs';
 import { liveAnswer, readAnswers, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
@@ -12,6 +12,7 @@ import { gsdCoreDir, runDir } from '../lib/paths.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
 import { gsdText } from '../lib/gates.mjs';
+import { appendInbox } from '../lib/inbox.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { setStrictComplete } from './helpers/fake-gsd.mjs';
 
@@ -200,7 +201,7 @@ test('a part of the red tests of a retest after the review fixes passes when run
   assert.ok(seen[0].details.includes('red now (1): test/b.test.js > b'), seen[0].details.join('\n'));
   assert.deepEqual(r.ctx.state.steps.review.red.tests, ['test/b.test.js > b'], 'what the fixer after Try again gets');
   assert.deepEqual(r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['retest', 'review', ['test/a.test.js > a']]]);
-  assert.match(r.lines.join('\n'), /: of the 2 red tests after the review fixes, 1 stays red when run again alone: test\/b\.test\.js > b; the owner is asked$/m);
+  assert.match(r.lines.join('\n'), /: of the 2 red tests after the review fixes, 1 stays red when run again alone: test\/b\.test\.js > b; the red stands$/m);
 });
 
 // review of 0.11.7 (seen twice in live runs): a card the review fixer asked was answered by the owner's assistant
@@ -247,6 +248,95 @@ test('review: a second round only for a new critical', async (t) => {
   assert.equal(r.ctx.state.steps.review.rounds, 2);
 });
 
+// v0.13.2: the warnings of the look after the fixes reached nobody: no fixer, and «step review done» with no word of them
+test('review: a round for a new critical takes that look\'s warnings along, and the step names the warnings its last look leaves (v0.13.2)', async (t) => {
+  const fix = (n, code) => ({ files: { 'src/a.js': `module.exports = (n) => n ?? ${n};\n` }, message: `fix(05): ${code} fix`, result: `${code} — fixed abc1234` });
+  const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), reviewOf(finding('CR-02', 'race on save'), finding('WR-03', 'the name is not trimmed')), reviewOf(finding('WR-04', 'a room stays on air with no feed'))], fixes: [fix(1, 'CR-01'), fix(2, 'CR-02')] } });
+  assert.equal(await runStep(r.ctx, 'review'), 'done');
+  assert.match(fixers(r)[1].stdin, /Fix exactly these: CR-02, WR-03;/);
+  assert.equal(fixers(r).length, 2, 'a warning starts no round by itself');
+  assert.equal(r.ctx.state.steps.review.why, '1 warning stays open: WR-04 a room stays on air with no feed');
+  assert.ok(r.lines.some((l) => l.endsWith('step review done: 1 warning stays open: WR-04 a room stays on air with no feed')));
+  assert.deepEqual(readQuestions(r.root, '5'), []);
+});
+
+// v0.13.2: a session asked the owner, got the answer and then ended without a result; the fresh one knew nothing of it and
+// asked the same again
+test('a fresh session in place of one that failed after the owner\'s answer gets the question and the answer, and asks nothing twice (v0.13.2)', async (t) => {
+  const ASK = 'Need you.\n## OWNER QUESTION\nQuestion: Which greeting should the bot use?\nContext: Two styles fit.\nOptions:\n1. Formal — Hello, Ann (recommended)\n2. Casual — Hi, Ann';
+  const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hi, ${n}`;\n' }, message: 'fix(05): CR-01 null', result: 'CR-01 — fixed abc1234' };
+  let stalls = 0;
+  const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [{ ...fix, ask: ASK }] } });
+  const resume = r.ctx.deps.resumeSession;
+  r.ctx.deps.resumeSession = async (id, text, o) => {
+    if (stalls++) return resume(id, text, o);
+    r.a.set({ fixes: [fix] }); // the fresh session goes on with the fix
+    return { sessionId: id, result: '', messages: [], usage: {}, wallMs: 1, stalled: true, exitCode: null, stderrTail: '' };
+  };
+  const seen = answerCard(t, r.root, 'Casual');
+  assert.equal(await runStep(r.ctx, 'review'), 'done', r.lines.join('\n'));
+  const [first, second, ...more] = fixers(r);
+  assert.equal(more.length, 0);
+  assert.equal(first.stdin.includes('## Owner answers so far'), false);
+  assert.match(second.stdin, /## Owner answers so far\n[^\n]*\n- Earlier in this step the session before you asked the owner: "Which greeting should the bot use\?"\. .*Casual/);
+  assert.equal(seen.length, 1);
+});
+
+// v0.13.2: turbo-run note promised every later step the note; the reviewer, the verifier and the auditor never had it
+test('a note to the phase is in the prompt of every step\'s session, once, and goes with an answer to a session that began before it (v0.13.2)', async (t) => {
+  const NOTE = 'the size warning goes to the admin only; it is no gap';
+  const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hi, ${n}`;\n' }, message: 'fix(05): CR-01 null', result: 'CR-01 — fixed abc1234' };
+  const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [fix], verifications: [verification('passed')] } });
+  const plain = await gatesRig(t, { script: { reviews: [clean] } });
+  assert.equal(await runStep(plain.ctx, 'review'), 'done');
+  assert.equal(byAgent(plain, 'gsd-code-reviewer')[0].stdin.includes('Notes for this phase'), false);
+  appendInbox(r.root, '5', { kind: 'note', by: 'owner', text: NOTE });
+  for (const s of ['review', 'verify', 'security']) assert.equal(await runStep(r.ctx, s), 'done', s);
+  const calls = r.f.calls();
+  assert.deepEqual(new Set(r.a.acts().map((x) => x.role)), new Set(['gsd-code-reviewer', 'fixer', 'gsd-verifier', 'gsd-security-auditor']));
+  for (const c of calls) assert.equal(c.stdin.split(NOTE).length, 2, c.stdin.slice(0, 80));
+
+  // a fixer that waits on its card when the note is written
+  const ASK = 'Need you.\n## OWNER QUESTION\nQuestion: Which greeting should the bot use?\nContext: Two styles fit.\nOptions:\n1. Formal — Hello, Ann (recommended)\n2. Casual — Hi, Ann';
+  const q = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [{ ...fix, ask: ASK }] } });
+  every(t, () => {
+    if (!readQuestions(q.root, '5').some((x) => x.state === 'open')) return false;
+    appendInbox(q.root, '5', { kind: 'note', by: 'owner', text: NOTE }, { now: new Date(Date.now() + 1000) });
+    answerQuestion({ root: q.root, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+    return true;
+  });
+  assert.equal(await runStep(q.ctx, 'review'), 'done');
+  const taken = q.f.calls().find((c) => c.argv.includes('--resume'));
+  assert.ok(taken.stdin.includes(NOTE), taken.stdin);
+});
+
+// v0.13.2: a fixer ended in the middle of its edits; nobody told the next one, and its leftovers became the owner's card
+test('a fixer that takes the place of an ended one is told what that one left uncommitted, never what was changed before it (v0.13.2)', async (t) => {
+  const fix = { files: { 'src/b.js': 'module.exports = 3;\n' }, message: 'fix(05): CR-01 null', result: 'CR-01 — fixed abc1234' };
+  const r = await gatesRig(t, {
+    script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [fix] },
+    setup: (x) => {
+      x.write('src/mine.js', 'module.exports = 0;\n');
+      x.write('src/b.js', 'module.exports = 1;\n');
+      x.commit('feat: b');
+    },
+  });
+  r.write('src/mine.js', 'module.exports = "a change that was there";\n');
+  const run = r.ctx.deps.runSession;
+  let ended = 0;
+  r.ctx.deps.runSession = async (o) => {
+    if (o.role !== 'fixer' || ended++) return run(o);
+    r.write('src/b.js', 'module.exports = 2; // half\n');
+    o.onStart({ sessionId: 'b4000000-0000-4000-8000-00000000ffff', pid: null, transcript: null });
+    return { sessionId: 'b4000000-0000-4000-8000-00000000ffff', result: '', messages: [], usage: {}, wallMs: 1, timedOut: true, exitCode: null, stderrTail: '' };
+  };
+  assert.equal(await runStep(r.ctx, 'review'), 'done', r.lines.join('\n'));
+  const [second] = fixers(r);
+  assert.match(second.stdin, /## Left by the pass before you\n.*did not commit them: src\/b\.js\./);
+  assert.equal(second.stdin.includes('src/mine.js'), false);
+  assert.equal(r.ctx.state.steps.review.dirty, undefined);
+});
+
 test('review: an old critical still open goes to the owner, never a second round', async (t) => {
   const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hi, ${n}`;\n' }, message: 'fix(05): CR-01 try', result: 'CR-01 — fixed abc1234' };
   const r = await gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), reviewOf(finding('CR-01', 'greet crashes on null'))], fixes: [fix] } });
@@ -266,14 +356,19 @@ const greenBase = { baseTests: async () => ({ green: true, code: 0, tests: [], w
 const breaks = (code) => ({ files: { 'src/a.js': 'module.exports = () => 2;\n', 'test/a.test.js': specOf(1) }, message: `fix(05): ${code} null check`, result: `${code} — not fixed: the check covers one path only` });
 const mends = { files: { 'test/a.test.js': specOf(2) }, message: 'fix(05): the test expects the new value', result: 'a — fixed def5678' };
 
-test('review: Try again after a red retest gives the fixer that red run, not the review findings again (#28)', async (t) => {
-  const r = await gatesRig(t, { deps: greenBase, script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [breaks('CR-01'), mends] } });
+// (v0.13.2: the first fixer on that red runs by itself, as after a merge; the card comes when it stays red)
+const gaveUp = { result: 'a — not fixed: the cause was not found' };
+test('review: a red retest gets one fixer on that red run by itself, then the card; Try again is that fixer again, not the review findings (#28)', async (t) => {
+  const r = await gatesRig(t, { deps: greenBase, script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [breaks('CR-01'), gaveUp, mends] } });
   const seen = answerCard(t, r.root, 'Try again');
   assert.equal(await runStep(r.ctx, 'review'), 'done', r.lines.join('\n'));
   assert.equal(seen.length, 1);
   assert.match(seen[0].question, /the tests stay red after one fix/);
-  const [first, second, ...more] = fixers(r);
+  const [first, second, third, ...more] = fixers(r);
   assert.equal(more.length, 0);
+  assert.match(third.stdin, /The retest after the review fixes is red in this test: test[\\/]a\.test\.js > a\./);
+  const own = r.lines.findIndex((l) => l.includes('one fixer works on that red before the owner is asked'));
+  assert.ok(own >= 0 && own < r.lines.findIndex((l) => l.includes('asked ask-1')), r.lines.join('\n'));
   assert.ok(first.stdin.includes('05-REVIEW.md is a GSD code review.'), first.stdin);
   assert.match(second.stdin, /tests-retest-\d+\.log is the output of tests that failed/);
   assert.equal(second.stdin.includes('is a GSD code review'), false, second.stdin);
@@ -284,11 +379,11 @@ test('review: Try again after a red retest gives the fixer that red run, not the
   assert.equal(r.ctx.state.steps.review.red, undefined);
 });
 
-test('security: Try again after a red retest gives the fixer that red run, not the audit again (#28)', async (t) => {
+test('security: the fixer after a red retest gets that red run, not the audit again, and no card when it mends it (#28, v0.13.2)', async (t) => {
   const OPEN = '## OPEN_THREATS\n\n**threats_open:** 1\n\n### Open (blocking)\n\n| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| T-5-01 | Spoofing | high | session check |\n';
   const r = await gatesRig(t, { deps: greenBase, script: { audits: [OPEN, '## SECURED\n\n**threats_open:** 0\n'], fixes: [breaks('T-5-01'), mends] } });
-  answerCard(t, r.root, 'Try again');
   assert.equal(await runStep(r.ctx, 'security'), 'done', r.lines.join('\n'));
+  assert.deepEqual(readQuestions(r.root, '5'), []);
   const [first, second] = fixers(r);
   assert.match(first.stdin, /05-SECURITY\.md is a GSD security audit\. Fix exactly these: T-5-01;/);
   assert.match(second.stdin, /tests-retest-\d+\.log is the output of tests that failed/);
@@ -305,7 +400,7 @@ test('review: a resume while the red card is open waits for it; its answer is fo
     x.write(`${REL}/05-01-SUMMARY.md`, summaryText({ phaseSlug: '05-demo', plan: '05-01' }));
     x.commit('docs: summary');
   };
-  const r = await gatesRig(t, { setup: built, deps: { ...greenBase, checkpoint: (n) => { if (n === 'owner:ask-1') throw new Error('crash'); } }, script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [breaks('CR-01'), mends] } });
+  const r = await gatesRig(t, { setup: built, deps: { ...greenBase, checkpoint: (n) => { if (n === 'owner:ask-1') throw new Error('crash'); } }, script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [breaks('CR-01'), gaveUp, mends] } });
   await assert.rejects(runStep(r.ctx, 'review'), /crash/);
   r.ctx.release();
   assert.deepEqual([r.ctx.state.steps.review.halt, r.ctx.state.steps.review.question], ['red', 'ask-1']);
@@ -323,11 +418,144 @@ test('review: a resume while the red card is open waits for it; its answer is fo
   const retested = after.findIndex((l) => /tests red after the review fixes/.test(l));
   assert.ok(answered >= 0 && retested > answered, `no retest before the answer was taken:\n${after.join('\n')}`);
   // the answer went to the red it was given for: the fixer after it got that red alone
-  const second = fixers(r)[1];
+  const second = fixers(r)[2];
   assert.match(second.stdin, /The retest after the review fixes is red in this test: test[\\/]a\.test\.js > a\./);
   // the red found after it asked a card of its own
   assert.equal(seen[0].id, 'ask-2');
   assert.match(seen[0].details[0], /^red now \(1\): test[\\/]b\.test\.js > b$/);
+});
+
+// v0.13.2: a build that stopped while a halt card waited did the step again first, and the owner's answer, given to the
+// finding the card showed, was taken for the new result: a critical nobody had seen was booked as accepted, or a clean new
+// look left the card open for good. A card carries what it was asked about: its answer comes first while that is still so.
+const crashAt = (id) => ({ checkpoint: (n) => { if (n === `owner:${id}`) throw new Error('crash'); } });
+async function reopened(t, r) {
+  r.ctx.release();
+  const ctx = await openBuild(r.root, '5', { resume: true, deps: { ...r.deps, checkpoint: () => {} } });
+  t.after(() => ctx.release());
+  return ctx;
+}
+const NULLS = finding('CR-01', 'greet crashes on null');
+const TOKEN = finding('CR-02', 'the admin token is written to the log');
+const tryFix = { files: { 'src/a.js': 'module.exports = (n) => `Hi, ${n}`;\n' }, message: 'fix(05): CR-01 try', result: 'CR-01 — fixed abc1234' };
+const reviewCardRig = async (t, reviews) => {
+  const r = await gatesRig(t, { deps: crashAt('ask-1'), script: { reviews: [reviewOf(NULLS), reviewOf(NULLS), ...reviews], fixes: [tryFix] } });
+  await assert.rejects(runStep(r.ctx, 'review'), /crash/);
+  assert.deepEqual([r.ctx.state.steps.review.halt, r.ctx.state.steps.review.question], ['review', 'ask-1']);
+  return r;
+};
+test('review: a card that waited across a restart is answered for the findings it showed, with no new look before it (v0.13.2)', async (t) => {
+  const r = await reviewCardRig(t, [reviewOf(TOKEN)]);
+  answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+  const ctx = await reopened(t, r);
+  assert.equal(await runStep(ctx, 'review'), 'done');
+  assert.equal(byAgent(r, 'gsd-code-reviewer').length, 2, 'no look on what the owner has accepted');
+  assert.equal(ctx.state.steps.review.accepted, 'ask-1');
+
+  // Try again: the fixer gets that card's findings
+  const again = await reviewCardRig(t, [clean]);
+  answerQuestion({ root: again.root, phase: '5', id: 'ask-1', option: 1, by: 'pane', laneRunning: true });
+  assert.equal(await runStep(await reopened(t, again), 'review'), 'done');
+  assert.match(fixers(again)[1].stdin, /Fix exactly these: CR-01;/);
+});
+
+test('review: once the code the card was asked on is another, its answer accepts nothing: the look runs and asks anew, or nothing is left to ask (v0.13.2)', async (t) => {
+  const mend = (r) => {
+    r.write('src/a.js', 'module.exports = (n) => `Hi, ${n ?? "you"}`;\n');
+    r.commit('fix: null, by hand');
+  };
+  const r = await reviewCardRig(t, [reviewOf(TOKEN)]);
+  answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+  mend(r);
+  const ctx = await reopened(t, r);
+  const seen = answerCard(t, r.root, 'Stop here');
+  // (a new critical in round 2: the card, never the old Go on)
+  ctx.state.steps.review.rounds = 2;
+  assert.equal(await runStep(ctx, 'review'), 'stopped');
+  assert.equal(seen[0].id, 'ask-2');
+  assert.ok(seen[0].details.some((d) => d.includes('the admin token is written to the log')), seen[0].details.join(' | '));
+  assert.equal(ctx.state.steps.review.accepted, undefined);
+
+  // the look is clean: the step ends, and the old card is not left waiting for nobody
+  const c = await reviewCardRig(t, [clean]);
+  mend(c);
+  assert.equal(await runStep(await reopened(t, c), 'review'), 'done');
+  assert.deepEqual(readQuestions(c.root, '5').filter((q) => q.state === 'open'), []);
+
+  // Stop here stops, whatever changed
+  const s = await reviewCardRig(t, [clean]);
+  mend(s);
+  answerQuestion({ root: s.root, phase: '5', id: 'ask-1', option: 3, by: 'pane', laneRunning: true });
+  assert.equal(await runStep(await reopened(t, s), 'review'), 'stopped');
+  assert.equal(byAgent(s, 'gsd-code-reviewer').length, 2);
+});
+
+test('security: a card that waited across a restart is answered for the verdict it showed, with no new audit before it (v0.13.2)', async (t) => {
+  const open = (id) => `## OPEN_THREATS\n\n**threats_open:** 1\n\n### Open (blocking)\n\n| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| ${id} | Spoofing | high | session check |\n`;
+  const fix = { files: { 'src/a.js': 'module.exports = 1;\n' }, message: 'fix(05): T-5-01', result: 'T-5-01 — fixed abc1234' };
+  const rig = async () => {
+    const r = await gatesRig(t, { deps: crashAt('ask-1'), script: { audits: [open('T-5-01'), open('T-5-01'), open('T-5-02')], fixes: [fix] } });
+    await assert.rejects(runStep(r.ctx, 'security'), /crash/);
+    answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option: 2, by: 'pane', laneRunning: true });
+    return r;
+  };
+  const r = await rig();
+  const ctx = await reopened(t, r);
+  assert.equal(await runStep(ctx, 'security'), 'done');
+  assert.equal(byAgent(r, 'gsd-security-auditor').length, 2);
+  assert.equal(ctx.state.steps.security.accepted, 'ask-1');
+  // the code changed since: the Go on accepts no threat of the new audit
+  const c = await rig();
+  c.write('src/b.js', 'module.exports = 2;\n');
+  c.commit('feat: b, by hand');
+  const other = await reopened(t, c);
+  const seen = answerCard(t, c.root, 'Stop here');
+  assert.equal(await runStep(other, 'security'), 'stopped');
+  assert.deepEqual([seen[0].id, other.state.steps.security.accepted], ['ask-2', undefined]);
+});
+
+test('a session\'s card that waited across a restart is answered before another session starts; a question asked after a halt card reaches its session (v0.13.2)', async (t) => {
+  const r = await gatesRig(t, { deps: crashAt('ask-1'), script: { reviews: [{ answer: { result: 'failed', isError: true, exitCode: 1 } }, { answer: { result: 'failed', isError: true, exitCode: 1 } }, clean] } });
+  await assert.rejects(runStep(r.ctx, 'review'), /crash/);
+  assert.equal(r.ctx.state.steps.review.halt, 'session');
+  const ctx = await reopened(t, r);
+  setTimeout(() => answerQuestion({ root: r.root, phase: '5', id: 'ask-1', option: 1, by: 'pane', laneRunning: true }), 1500);
+  const from = r.lines.length;
+  assert.equal(await runStep(ctx, 'review'), 'done');
+  assert.equal(byAgent(r, 'gsd-code-reviewer').length, 3);
+  const after = r.lines.slice(from).join('\n');
+  assert.ok(after.indexOf('ask-1 (halt: session) answered') >= 0, after);
+  assert.equal(readQuestions(r.root, '5').length <= 1, true);
+
+  // ownerAsk on a record that still names a halt: the question has its waiter
+  const q = await gatesRig(t);
+  setStep(q.ctx.state, 'tests', { state: 'owner', halt: 'red', question: 'ask-9', session: { id: 'b4000000-0000-4000-8000-000000000001', key: '5-fix-full' } });
+  await ownerAsk(q.ctx, { ownerQuestion: { question: 'Which greeting should the bot use?', context: 'Two styles fit.', options: [{ label: 'Formal', description: 'Hello, Ann', recommended: true }, { label: 'Casual', description: 'Hi, Ann' }] } }, { step: 'tests' });
+  assert.deepEqual([q.ctx.state.steps.tests.state, q.ctx.state.steps.tests.halt], ['owner', undefined]);
+});
+
+// v0.13.2: a reviewer (or a verifier) that ended in good order and wrote nothing: the report of the round before was taken
+// for its own, so a gap round's code was passed with no look at it
+test('review, verify: a session that leaves the report of the round before as it was gets one fresh try, then its card (v0.13.2)', async (t) => {
+  const earlier = (x) => {
+    x.write(REVIEW, clean.text);
+    x.write(`${REL}/05-VERIFICATION.md`, verification('gaps_found').text);
+    x.commit('docs: the reports of the round before');
+  };
+  const nothing = { answer: { result: 'No problems found.' } };
+  const fix = { files: { 'src/a.js': 'module.exports = (n) => `Hi, ${n}`;\n' }, message: 'fix(05): CR-01 null', result: 'CR-01 — fixed abc1234' };
+  const r = await gatesRig(t, { setup: earlier, script: { reviews: [nothing, reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [fix], verifications: [nothing, verification('passed')] } });
+  assert.equal(await runStep(r.ctx, 'review'), 'done');
+  assert.equal(fixers(r).length, 1, 'the critical of the second session reaches the fixer');
+  assert.ok(r.lines.some((l) => l.includes("reviewer session ended and wrote no report (the one there is the run before's)")), r.lines.join('\n'));
+  assert.equal(await runStep(r.ctx, 'verify'), 'done');
+  assert.equal(byAgent(r, 'gsd-verifier').length, 2);
+  // twice, with no report at all as well: the card, never a failed build
+  const n = await gatesRig(t, { script: { reviews: [nothing, nothing] } });
+  const seen = answerCard(t, n.root, 'Stop here');
+  assert.equal(await runStep(n.ctx, 'review'), 'stopped');
+  assert.match(seen[0].question, /a step of the build failed twice/);
+  assert.match(seen[0].context, /it ended but wrote no report/);
 });
 
 test('verify: passed ends; gaps start a gap round through the slicer, at most gap_rounds', async (t) => {
@@ -366,6 +594,57 @@ test('verify: passed ends; gaps start a gap round through the slicer, at most ga
   assert.equal(await runStep(ctx, 'verify'), 'done');
   assert.match(seen[0].question, /the check against the phase goals still finds gaps/);
   assert.equal(ctx.state.gapRounds, 1);
+});
+
+// v0.13.2: the record said verified, so no verifier ran: a report gone stale while the step stood stopped (a gap mended by
+// hand), one whose frontmatter is no YAML, or one with a status GSD does not know failed every resume again, until
+// somebody edited the build's state.
+async function readsRig(t, { reads, reports = [], state = null }) {
+  const h = { reads: [...reads] };
+  const gsd = (args, { json = true } = {}) => {
+    if (args[0] === 'verification' && h.reads.length) {
+      const s = h.reads.shift();
+      if (s instanceof Error) throw s;
+      return { status: s };
+    }
+    const core = gsdCoreDir(h.root);
+    return json ? runGsdJson(core, args, { cwd: h.root }) : gsdText(core, h.root, args);
+  };
+  const r = await gatesRig(t, { script: { verifications: reports.map(verification) }, setup: (x) => {
+    h.root = x.root;
+    x.write(`${REL}/05-VERIFICATION.md`, verification('gaps_found').text);
+    x.commit('docs(phase-5): verification');
+  }, deps: { gsd } });
+  if (state) setStep(r.ctx.state, 'verify', state);
+  r.ctx.save();
+  return { ...r, h, verifiers: () => byAgent(r, 'gsd-verifier') };
+}
+// what GSD 1.25 answers a report with a status outside its set (exit 1), as runGsdJson throws it
+const REFUSED = () => new Error('Command failed: node gsd-tools.cjs verification status .planning/phases/05-demo --raw\nError: Verification report "05-VERIFICATION.md" has status "partial", which is outside the closed set — accepted values: passed | gaps_found | human_needed. Recovery: set the report\'s frontmatter `status:` to one of passed | gaps_found | human_needed, or delete the report and re-run the phase\'s verification.\n');
+test('verify: a report of the run before that reads stale, unparseable or with a status GSD refuses is verified again on a resume (v0.13.2)', async (t) => {
+  const refused = REFUSED();
+  for (const read of ['stale', 'unparseable', refused]) {
+    const r = await readsRig(t, { reads: [read], reports: ['passed'], state: { state: 'stopped', halt: 'verify', phase: 'verified' } });
+    assert.equal(await runStep(r.ctx, 'verify'), 'done', r.lines.join('\n'));
+    assert.equal(r.verifiers().length, 1);
+    assert.deepEqual(readQuestions(r.root, '5'), []);
+  }
+});
+
+test('verify: a report just written that GSD cannot read is written once more, the verifier told why; then the step fails and a resume verifies again (v0.13.2)', async (t) => {
+  const r = await readsRig(t, { reads: ['unparseable', 'unparseable'], reports: ['passed', 'passed', 'passed'] });
+  await assert.rejects(runStep(r.ctx, 'verify'), /^Error: verification status unparseable$/);
+  assert.equal(r.verifiers().length, 2);
+  assert.match(r.verifiers()[1].stdin, /its status reads as unparseable\. Write it again: its frontmatter must be valid YAML/);
+  assert.equal(await runStep(r.ctx, 'verify'), 'done');
+  assert.equal(r.verifiers().length, 3);
+  // a status GSD exits on is a failed build in turbo's words, never an unexpected error
+  const p = await readsRig(t, { reads: [REFUSED(), REFUSED()], reports: ['passed', 'passed'] });
+  await assert.rejects(runStep(p.ctx, 'verify'), (err) => err instanceof BuildFailed && err.message === 'verification status invalid (status "partial")');
+  assert.match(p.verifiers()[1].stdin, /its status reads as invalid \(status "partial"\)\. Write it again/);
+  // any other error of gsd-tools says nothing about the report
+  const other = await readsRig(t, { reads: [new Error('gsd-tools verification status timed out after 60 s')], reports: ['passed'] });
+  await assert.rejects(runStep(other.ctx, 'verify'), /^Error: gsd-tools verification status timed out after 60 s$/);
 });
 
 test('verify at the gap-round limit: Try again is one more gap round, never the same check again (B5 A/B: it looped)', async (t) => {
@@ -523,6 +802,69 @@ test('security: OPEN_THREATS with threats_open 0 (only threats below block_on) p
   assert.match(report, /^threats_open: 0$/m);
   assert.match(report, /^status: secured$/m);
   assert.ok(report.includes('T-5-05'));
+});
+
+// v0.13.2: an OPEN_THREATS verdict whose count was written in another form (bold, backticks, a table under another
+// title) was read as 0 open threats, and an open verdict with 0 is secured: SECURITY.md said so, no fixer, no card, and the
+// phase closed on a blocking threat its own report named.
+const ROWS = '| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| T-5-01 | Spoofing | high | session check |\n';
+const OPEN1 = '## OPEN_THREATS\n\n**threats_open:** 1\n\n### Open (blocking)\n\n| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| T-5-01 | Spoofing | high | session check |\n';
+// v0.13.2: Try again ran the audit alone on the same code, and a kinder answer closed a threat two audits had confirmed
+test('security: Try again on a threat still open runs the fixer before the next audit (v0.13.2)', async (t) => {
+  const fix = (n) => ({ files: { 'src/a.js': `module.exports = ${n};\n` }, message: `fix(05): T-5-01 ${n}`, result: 'T-5-01 — fixed abc1234' });
+  const r = await gatesRig(t, { script: { audits: [OPEN1, OPEN1, '## SECURED\n\n**threats_open:** 0\n'], fixes: [fix(1), fix(2)] } });
+  const seen = answerCard(t, r.root, 'Try again');
+  assert.equal(await runStep(r.ctx, 'security'), 'done');
+  assert.equal(seen.length, 1);
+  assert.deepEqual(r.a.acts().map((x) => x.role), ['gsd-security-auditor', 'fixer', 'gsd-security-auditor', 'fixer', 'gsd-security-auditor']);
+  assert.match(fixers(r)[1].stdin, /Fix exactly these: T-5-01;/);
+});
+
+// v0.13.2: the only blocking threat was a key rotation on the server: a fixer that changed nothing, a retest, a second
+// audit, and a card that recommended the same once more
+test('security: a fixer that changes nothing goes to the card at once; it recommends Go on only for threats the fixer says wait for a live step (v0.13.2)', async (t) => {
+  for (const [why, recommended] of [['the key must be rotated on the production server', 'Go on'], ['the cause was not found', 'Try again']]) {
+    const r = await gatesRig(t, { script: { audits: [OPEN1, '## SECURED\n\n**threats_open:** 0\n'], fixes: [{ result: `T-5-01 — not fixed: ${why}` }] } });
+    const seen = answerCard(t, r.root, 'Stop here');
+    assert.equal(await runStep(r.ctx, 'security'), 'stopped');
+    assert.equal(byAgent(r, 'gsd-security-auditor').length, 1, 'no second audit of the same code');
+    assert.equal(r.lines.some((l) => /tests red|the retest/.test(l)), false);
+    assert.match(seen[0].context, /The fixer changed nothing/);
+    assert.equal(seen[0].options.find((o) => o.recommended).label, recommended, why);
+  }
+});
+
+test('security: OPEN_THREATS is never read as secured for the form its count or its table has (v0.13.2)', () => {
+  const read = (body) => {
+    const v = securityVerdict(`## OPEN_THREATS\n\n${body}`);
+    return v && [v.status, v.threatsOpen, v.blocking.join()];
+  };
+  assert.deepEqual(read('**threats_open:** 1\n'), ['open', 1, '']);
+  assert.deepEqual(read('threats_open: **1**\n'), ['open', 1, '']);
+  assert.deepEqual(read('`threats_open`: 1\n'), ['open', 1, '']);
+  assert.deepEqual(read('One blocking threat (`threats_open` = 1).\n'), ['open', 1, '']);
+  assert.deepEqual(read('| Field | Value |\n|---|---|\n| threats_open | 2 |\n'), ['open', 2, '']);
+  assert.deepEqual(read(`### Open threats (blocking)\n\n${ROWS}`), ['open', 1, 'T-5-01']);
+  assert.deepEqual(read(`**Open (blocking)**\n\n${ROWS}`), ['open', 1, 'T-5-01']);
+  // a written 0 beside a blocking row: the row counts
+  assert.deepEqual(read(`threats_open: 0\n\n### Open (blocking)\n\n${ROWS}`), ['open', 1, 'T-5-01']);
+  // neither a count nor a row: no verdict, and no report is made of it
+  assert.equal(read('One threat is open: the session is never checked.\n'), null);
+  assert.equal(securityReport({ phase: '5', slug: 'demo', verdict: '## OPEN_THREATS\n\nOne threat is open.\n', asvs: '1' }), null);
+  // below the threshold alone, as GSD's gate has it
+  assert.deepEqual(read(`threats_open: **0**\n\n### Open (non-blocking, below block_on)\n\n${ROWS}`), ['secured', 0, '']);
+});
+
+test('security: OPEN_THREATS with no count and no table runs the audit once more; twice, the owner is asked, never a secured report (v0.13.2)', async (t) => {
+  const PROSE = '## OPEN_THREATS\n\nOne threat is open: the session is never checked.\n';
+  const a = await gatesRig(t, { script: { audits: [PROSE, '## SECURED\n\n**threats_open:** 0\n'] } });
+  assert.equal(await runStep(a.ctx, 'security'), 'done');
+  assert.equal(byAgent(a, 'gsd-security-auditor').length, 2);
+  const b = await gatesRig(t, { script: { audits: [PROSE, PROSE] } });
+  const seen = answerCard(t, b.root, 'Stop here');
+  assert.equal(await runStep(b.ctx, 'security'), 'stopped');
+  assert.match(seen[0].question, /the security check gave no result twice/);
+  assert.equal(fs.existsSync(path.join(b.phaseDir, '05-SECURITY.md')), false);
 });
 
 // v0.8.1 (live run 2026-11-12, phase 36: «a gate's verdict was replaced by a remark and a halt card with a false

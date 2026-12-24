@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { sandboxTmp, tmpDir } from './helpers/tmp.mjs';
-import { adoptRound, haltQuestion, openBuild, runStep } from '../lib/build.mjs';
+import { adoptRound, haltQuestion, openBuild, runStep, setStep } from '../lib/build.mjs';
 import * as queue from '../lib/build-queue.mjs';
 import { laneQuestion, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
@@ -120,6 +120,23 @@ async function slowSlice(t, { hangs = 0, mark = TREE_MARK, config = {}, shape = 
   adoptRound(ctx, { round: 0 });
   return { r, ctx, runs: () => Number(fs.readFileSync(counter, 'utf8')) };
 }
+
+// v0.13.2: the retest after the review's (or the security audit's) fixes knew nothing of it: a card at once, whose Try
+// again sent a fixer to code nothing was known against
+test('the retest after the review fixes ended by the time limit: one run more, then the time limit\'s card; Try again tests again, never a fixer (v0.13.2)', LIMIT, async (t) => {
+  // lean off: inside a lean phase's window a full retest is a skip (lib/test-changed.mjs applyLean)
+  const { r, ctx, runs } = await slowSlice(t, { hangs: 2, shape: '............................', config: { lean: { enabled: false } } });
+  r.a.set({ reviews: [{ path: `${REL}/05-REVIEW.md`, text: '---\nstatus: clean\n---\n\n# Code Review\n\nNo findings.\n' }] });
+  setStep(ctx.state, 'review', { phase: 'retest', since: r.git('rev-parse', 'HEAD'), findings: [], fixerResult: '' });
+  r.write('src/z.js', 'module.exports = 1;\n');
+  r.commit('fix(05): z');
+  const seen = answerAll(t, r.root, 1);
+  assert.equal(await runStep(ctx, 'review'), 'done', r.lines.join('\n'));
+  assert.equal(runs(), 3, 'the retest, one run more, the one Try again asked for');
+  assert.equal(fixers(r).length, 0);
+  assert.deepEqual(seen.map((q) => q.question), [TIMEOUT_Q.en]);
+  assert.match(r.lines.join('\n'), /: the retest after the review fixes ran out of time: .*; it runs again$/m);
+});
 
 test('a merge whose test run the time limit ended: logged as a timeout, no fixer, the tests run again; green then, the merge counts green', LIMIT, async (t) => {
   const { r, ctx, runs } = await slowSlice(t, { hangs: 1, shape: '............................' });

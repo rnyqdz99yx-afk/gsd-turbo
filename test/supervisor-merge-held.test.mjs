@@ -214,6 +214,22 @@ test('a merge that failed before it reached main while main moved on: the resume
   assert.equal(st.lanes['3'].forceRelaunch ?? false, false);
 });
 
+test('a merge that failed before it reached main while the lane\'s own branch moved on: the resume relaunches the lane, once', async () => {
+  const p = laneProject();
+  const { h, b, s } = supervised(p, mergeCtx(p));
+  let { st } = await toFailedMerge(p, h, s);
+  putAway(p);
+  p.writeSlot('src/more.js', 'export const more = 1;\n');
+  p.commitSlot('feat(03): one more thing, by hand');
+  requestResume(p.root, '3');
+  h.advance(1);
+  st = await tick(st, h.ctx);
+  assert.equal(launches(b), 1, 'its close runs again and reports the new tip');
+  assert.equal(merge.needsNewReady(mergeState(p.root, '3')), true);
+  assert.equal(p.inMain('rev-list', '--merges', '--count', 'HEAD'), '0');
+  assert.equal(st.lanes['3'].forceRelaunch ?? false, false);
+});
+
 test('a resume of a merge a stop cut short before it reached main redoes it from its record', async () => {
   const p = laneProject();
   const { h, b, s } = supervised(p, mergeCtx(p));

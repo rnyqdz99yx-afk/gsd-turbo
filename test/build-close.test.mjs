@@ -976,7 +976,7 @@ test('close in a slot: integrate, full tests, verification, then ready', async (
 // record with it: a build whose close is done ended at once without a new one, three times, and the run halted
 test('close in a slot: a resumed build whose merge failed before it reached main closes again and reports ready', async (t) => {
   const failed = 'merging phase 5 into main failed: git merge failed; nothing was merged';
-  for (const [record, ready] of [[{ state: 'needs-owner', afterMerge: false, reason: failed }, true], [{ state: 'needs-owner', afterMerge: true, reason: 'phase.complete failed after the merge of phase 5: x; the merge stays' }, false], [{ state: 'merged' }, false]]) {
+  for (const [record, ready] of [[{ state: 'needs-owner', afterMerge: false, reason: failed }, true], [{ state: 'relaunch', afterMerge: false, reason: 'the lane moved on' }, true], [{ state: 'needs-owner', afterMerge: true, reason: 'phase.complete failed after the merge of phase 5: x; the merge stays' }, false], [{ state: 'merged' }, false]]) {
     const m = await slotRig(t);
     for (const s of BUILD_STEPS) setStep(m.ctx.state, s, { state: 'done' });
     m.ctx.state.step = 'close';

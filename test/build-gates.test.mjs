@@ -619,8 +619,10 @@ async function readsRig(t, { reads, reports = [], state = null }) {
   r.ctx.save();
   return { ...r, h, verifiers: () => byAgent(r, 'gsd-verifier') };
 }
+// what GSD 1.25 answers a report with a status outside its set (exit 1), as runGsdJson throws it
+const REFUSED = () => new Error('Command failed: node gsd-tools.cjs verification status .planning/phases/05-demo --raw\nError: Verification report "05-VERIFICATION.md" has status "partial", which is outside the closed set — accepted values: passed | gaps_found | human_needed. Recovery: set the report\'s frontmatter `status:` to one of passed | gaps_found | human_needed, or delete the report and re-run the phase\'s verification.\n');
 test('verify: a report of the run before that reads stale, unparseable or with a status GSD refuses is verified again on a resume (v0.13.2)', async (t) => {
-  const refused = new Error('VerificationStatusError: status "partial" is not one of passed, gaps_found, human_needed');
+  const refused = REFUSED();
   for (const read of ['stale', 'unparseable', refused]) {
     const r = await readsRig(t, { reads: [read], reports: ['passed'], state: { state: 'stopped', halt: 'verify', phase: 'verified' } });
     assert.equal(await runStep(r.ctx, 'verify'), 'done', r.lines.join('\n'));
@@ -637,9 +639,12 @@ test('verify: a report just written that GSD cannot read is written once more, t
   assert.equal(await runStep(r.ctx, 'verify'), 'done');
   assert.equal(r.verifiers().length, 3);
   // a status GSD exits on is a failed build in turbo's words, never an unexpected error
-  const bad = new Error('VerificationStatusError: status "partial" is not one of passed');
-  const p = await readsRig(t, { reads: [bad, bad], reports: ['passed', 'passed'] });
-  await assert.rejects(runStep(p.ctx, 'verify'), (err) => err instanceof BuildFailed && /^verification status invalid \(VerificationStatusError: status "partial"/.test(err.message));
+  const p = await readsRig(t, { reads: [REFUSED(), REFUSED()], reports: ['passed', 'passed'] });
+  await assert.rejects(runStep(p.ctx, 'verify'), (err) => err instanceof BuildFailed && err.message === 'verification status invalid (status "partial")');
+  assert.match(p.verifiers()[1].stdin, /its status reads as invalid \(status "partial"\)\. Write it again/);
+  // any other error of gsd-tools says nothing about the report
+  const other = await readsRig(t, { reads: [new Error('gsd-tools verification status timed out after 60 s')], reports: ['passed'] });
+  await assert.rejects(runStep(other.ctx, 'verify'), /^Error: gsd-tools verification status timed out after 60 s$/);
 });
 
 test('verify at the gap-round limit: Try again is one more gap round, never the same check again (B5 A/B: it looped)', async (t) => {

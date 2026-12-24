@@ -1,0 +1,289 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import * as pane from '../mod/hooks/view-model.mjs';
+import { P, freshLanes, lanesHarness } from './helpers/lanes.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
+import { AGENT, AGENT2, entry, projectDirFor, writeAgent, writeJob, writeSession } from './helpers/transcripts.mjs';
+import { parseAgents } from '../lib/claude.mjs';
+import { msg } from '../lib/messages.mjs';
+import * as runStatus from '../lib/run-status.mjs';
+import { statusWords } from '../lib/status-words.mjs';
+import { tick } from '../lib/supervisor.mjs';
+import { buildView, formatView } from '../lib/view.mjs';
+import { recordFacts } from '../lib/wait.mjs';
+import * as wake from '../lib/wake.mjs';
+
+// #55 (a live run of 2026-12-24, Claude Code 2.1.358): two prep sessions stood still although they ran in bypass mode. A
+// background helper of each had sent a long command that ends in an rm with a glob under a variable; Claude Code asks
+// before such a delete there too, a helper in the background has no time limit for the answer, and nobody sees the prompt
+// of a background session. claude agents --json said it, and nothing read it.
+const WAITS = { state: 'blocked', status: 'waiting', waitingFor: 'permission prompt' };
+const WORKS = { state: 'working', status: 'busy', waitingFor: '' };
+const ASKED = 'rm -rf "$OUT"/{a,b}*';
+
+// One lane (a phase, or the prep beside it) whose helper asks: h.asks() starts the prompt, h.tick(min) goes on.
+async function lane(kind = 'phase') {
+  const prep = kind === 'prep';
+  const h = lanesHarness({ phases: prep ? [P('1'), P('2', ['1'])] : [P('1')], ...(prep ? { jobs: () => [{ kind: 'prep', phase: '2' }] } : {}) });
+  const key = prep ? 'prep-2' : '1';
+  const calm = () => ({ lastMs: Date.parse(h.at()), active: 0, calls: [] });
+  let s = null;
+  h.live = null;
+  h.asked = null;
+  h.ctx.deps.lanes.activity = (id) => (h.live && id === s?.lanes[key]?.sessionId ? h.live : calm());
+  h.ctx.deps.lanes.asked = () => h.asked;
+  h.tick = async (min = 0) => {
+    h.advance(min);
+    s = await tick(s ?? freshLanes(), h.ctx);
+    return s.lanes[key];
+  };
+  h.id = (await h.tick()).sessionId;
+  h.set = (state) => Object.assign(h.agentOf(key), state);
+  h.asks = (what = ASKED, id = 'toolu_rm') => {
+    h.set(WAITS);
+    const startMs = Date.parse(h.at());
+    h.live = { lastMs: startMs, active: 1, calls: [{ id, tool: 'Bash', startMs, timeoutMs: 600000, file: 'x' }] };
+    h.asked = what === null ? null : { ids: [id], what };
+  };
+  h.state = () => s;
+  return h;
+}
+const told = (h) => h.notes.filter((n) => n.key === 'lanePermission').map((n) => n.vars);
+
+test('claude agents --json: what a session waits for is read; only an open permission prompt of a live process counts', () => {
+  const { asksPermission } = runStatus;
+  const at = { kind: 'background', id: 'b1a2c3d4', cwd: '/w', startedAt: 1 };
+  const [asks, ended] = parseAgents(JSON.stringify([{ ...at, pid: 7, ...WAITS }, { ...at, id: 'b2', state: 'blocked' }]));
+  assert.equal(asks.waitingFor, 'permission prompt');
+  assert.equal(asksPermission(asks), true);
+  assert.equal(asksPermission(ended), false, 'a turn that ended waits for nobody\'s permission');
+  assert.equal(asksPermission({ ...WAITS, waitingFor: 'input needed' }), false);
+  assert.equal(asksPermission({ ...WAITS, status: 'busy' }), false);
+  assert.equal(asksPermission(undefined), false);
+});
+
+test('a phase session at a permission prompt is named at once with the command that asks, then woken once with the advice; the same command asked again is told, never woken for', async () => {
+  const h = await lane();
+  h.advance(1);
+  h.asks();
+  let l = await h.tick();
+  assert.ok(h.logs.includes(`phase 1: session ${h.id} waits on a permission prompt nobody can see: ${ASKED}`), h.logs.join('\n'));
+  assert.deepEqual([l.prompt.since, l.prompt.what, l.prompt.told], [h.at(), ASKED, false]);
+  l = await h.tick(2);
+  assert.deepEqual([h.resumed.length, h.notes.length], [0, 0], 'Claude Code refuses a prompt of the session\'s own by itself after two minutes');
+  l = await h.tick(1);
+  assert.deepEqual(h.resumed.map((r) => r.prompt), [`${wake.permissionWakeText({ minutes: 3, what: ASKED })} ${wake.stallWakePrompt({ phase: '1', turboRun: 'node x', mode: 'full' })}`]);
+  assert.deepEqual([l.prompt.since, l.prompt.woke], [null, [ASKED]]);
+  assert.deepEqual(h.notes, [], 'turbo dealt with it: nobody is told');
+  // the session goes on; later a helper asks the very same again
+  h.set(WORKS);
+  l = await h.tick(1);
+  assert.equal(l.prompt.since, null);
+  h.asks(ASKED, 'toolu_again');
+  await h.tick(1);
+  for (let i = 0; i < 6; i++) l = await h.tick(5);
+  assert.equal(h.resumed.length, 1, 'never a second time for one command');
+  assert.deepEqual(told(h).map((v) => [v.phase, v.command, v.id, v.next]), [['1', ASKED, h.id, 'again']], 'told once');
+  assert.equal(l.prompt.told, 'stands');
+  assert.deepEqual(h.notes.map((n) => n.key), ['lanePermission'], 'no other notice hides the cause');
+  // somebody answered it: nothing of it is left but the command; another command is woken for
+  h.set(WORKS);
+  l = await h.tick(1);
+  assert.deepEqual([l.prompt.since, l.prompt.told, l.prompt.woke], [null, false, [ASKED]]);
+  h.asks('rm -rf "$TMP"/*', 'toolu_other');
+  await h.tick(1);
+  await h.tick(4);
+  assert.equal(h.resumed.length, 2);
+  assert.match(h.resumed[1].prompt, /rm -rf \$TMP\/\*/);
+});
+
+test('a prep session is woken the same way and resumes its job; when the transcripts do not show the command it is woken once without it', async () => {
+  const h = await lane('prep');
+  h.advance(1);
+  h.asks(null);
+  await h.tick();
+  assert.ok(h.logs.includes(`lane prep-2: session ${h.id} waits on a permission prompt nobody can see (its transcripts do not show which command asks)`), h.logs.join('\n'));
+  h.live.calls = [];
+  await h.tick(3);
+  assert.deepEqual(h.resumed.map((r) => [r.id, r.prompt]), [[h.id, `${wake.permissionWakeText({ minutes: 3 })} Wake permission prep 2`]]);
+  h.asks(null);
+  h.live.calls = [];
+  await h.tick(1);
+  await h.tick(30);
+  assert.equal(h.resumed.length, 1);
+  assert.deepEqual(told(h).map((v) => [v.phase, v.command]), [['2 (prep)', '']]);
+});
+
+test('while other work of the lane goes on nothing is stopped: the prompt is told once, and the wake waits until the rest is silent', async () => {
+  const h = await lane();
+  h.advance(1);
+  h.asks();
+  const rm = h.live.calls[0];
+  h.live.calls = [rm, { id: 'toolu_build', tool: 'Bash', startMs: Date.parse(h.at()), timeoutMs: 1800000, file: 'y' }];
+  await h.tick();
+  const l = await h.tick(4);
+  assert.equal(h.resumed.length, 0, 'a wake would end the command of the other helper');
+  assert.deepEqual(told(h).map((v) => v.next), ['later']);
+  assert.equal(l.prompt.told, 'later');
+  await h.tick(10);
+  assert.equal(told(h).length, 1);
+  // the other helper's command came back and it wrote its last words
+  h.live = { lastMs: Date.parse(h.at()), active: 1, calls: [rm] };
+  await h.tick(2);
+  assert.equal(h.resumed.length, 0);
+  await h.tick(1);
+  assert.equal(h.resumed.length, 1);
+});
+
+test('a lane under a supervisor in safe mode is never woken for a prompt: the owner is told once', async () => {
+  const h = await lane();
+  h.ctx.mode = 'safe';
+  h.advance(1);
+  h.asks();
+  await h.tick();
+  await h.tick(3);
+  const l = await h.tick(20);
+  assert.equal(h.resumed.length, 0);
+  assert.deepEqual(h.notes.map((n) => [n.key, n.vars.next]), [['lanePermission', '']]);
+  assert.equal(l.prompt.told, 'stands');
+});
+
+// a stricter lane_permission_mode is the user's own wish to be asked: turbo never tells a session to do without a command
+test('with a lane_permission_mode that asks on purpose the prompt is the owner\'s: told at once, never woken for', async () => {
+  const h = await lane();
+  h.ctx.config.lane_permission_mode = 'acceptEdits';
+  h.advance(1);
+  h.asks('npm publish');
+  const l = await h.tick();
+  assert.deepEqual(told(h).map((v) => [v.command, v.next]), [['npm publish', '']]);
+  assert.equal(l.prompt.told, 'stands');
+  await h.tick(30);
+  assert.deepEqual([h.resumed.length, h.notes.length], [0, 1]);
+});
+
+test('the bounds of a wake:the background service down counts nothing; a new session keeps what the lane was woken for; a prompt left when the lane recorded its stop is no wait', async () => {
+  const h = await lane();
+  h.advance(1);
+  h.asks();
+  await h.tick();
+  const { stop } = h.ctx.deps.claude;
+  h.ctx.deps.claude.stop = () => { throw Object.assign(new Error('the background service may be restarting'), { daemonDown: true }); };
+  let l = await h.tick(3);
+  assert.deepEqual([h.resumed.length, l.prompt.woke, l.prompt.what], [0, [], ASKED]);
+  h.ctx.deps.claude.stop = stop;
+  h.ctx.deps.claude.resume = () => 'Resumed.\n';
+  l = await h.tick(1);
+  assert.equal(h.launched.length, 2, 'the session did not wake: a new one');
+  assert.deepEqual([l.sessionId, l.prompt.id, l.prompt.woke, l.prompt.since], ['s2', 's2', [ASKED], null]);
+  h.asks();
+  l = await h.tick(1);
+  assert.equal(l.prompt.since, h.at());
+  runStatus.writeLaneStatus(h.root, '1', 'needs-owner', { reason: 'a login only you can do', at: h.at() });
+  l = await h.tick(10);
+  assert.equal(l.prompt.since, null);
+  assert.deepEqual(h.notes.map((n) => n.key), ['laneNeedsOwner']);
+});
+
+// Claude Code writes the call before it asks, and nothing after it: the entry looks like a command at work.
+test('the probe names the command that asks from the calls in flight: the delete among them, wherever in a long command; one of an earlier run, a helper\'s wait and a tie name nobody', () => {
+  const base = tmpDir('asks');
+  const root = path.join(base, 'app');
+  fs.mkdirSync(root);
+  const home = path.join(base, 'home');
+  const dir = projectDirFor(home, root);
+  const JOB = '1a2b3c4d';
+  const SID = `${JOB}-2222-4333-8444-555555555555`;
+  const at = (hhmm) => `2026-01-01T${hhmm}:00.000Z`;
+  writeJob(home, JOB, { sessionId: SID, cwd: root });
+  writeSession(dir, SID, [entry.user('go', at('10:00')), entry.launched('toolu_a', AGENT, at('10:01')), entry.launched('toolu_b', AGENT2, at('10:01'))]);
+  const bash = (command, ts, id) => entry.assistant({ ts, sidechain: true, tool: { name: 'Bash', id, input: { command, timeout: 600000 } } });
+  const secret = `ghp_${'a1B2'.repeat(9)}`;
+  const long = `cd build && node scripts/check.mjs --all --report out.json > out.txt 2>&1; tail -5 out.txt; rm -rf "$OUT"/{a,b}*.json`;
+  const agent = (id, ...calls) => writeAgent(dir, SID, id, [entry.agentUser(id, 'task', at('10:01')), ...calls]);
+  const probe = wake.createLaneProbe(root, { CLAUDE_CONFIG_DIR: home });
+  const asked = (since = '10:00') => probe.asked(probe.activity(JOB, new Date(at('10:12')), 15 * 60000).calls, Date.parse(at(since)));
+  agent(AGENT, bash(long, at('10:05'), 'toolu_rm'));
+  agent(AGENT2, bash('npm test', at('10:03'), 'toolu_test'));
+  assert.deepEqual(asked(), { ids: ['toolu_rm'], what: 'rm -rf "$OUT"/{a,b}*.json' });
+  assert.equal(asked('10:06'), null, 'both calls are from before the last wake: their session was stopped');
+  // no delete: two commands name nobody, one alone is the one that asks
+  agent(AGENT, bash('git rm -q old.txt && docker run --rm app', at('10:05'), 'toolu_c'));
+  assert.equal(asked(), null);
+  assert.deepEqual(asked('10:04'), { ids: ['toolu_c'], what: 'git rm -q old.txt && docker run --rm app' });
+  // a secret never leaves the transcript
+  agent(AGENT, bash(`rm -rf "$D"/* ${secret}`, at('10:05'), 'toolu_s'));
+  assert.ok(!asked().what.includes(secret), asked().what);
+  // the session waits for its helper: that call asks nothing
+  writeSession(dir, SID, [entry.dispatch('toolu_x', 'gsd-planner', 'plan', 'p', at('10:06'))]);
+  agent(AGENT, entry.assistant({ ts: at('10:05'), text: 'done', sidechain: true }));
+  agent(AGENT2, entry.assistant({ ts: at('10:05'), text: 'done', sidechain: true }));
+  assert.equal(asked(), null);
+});
+
+test('the wake text: the command as a plain argv value, never run again, the step without it, nothing deleted', () => {
+  const p = wake.permissionWakeText({ minutes: 55, what: 'rm -rf "$OUT%"/{a,b}*' });
+  assert.ok(!/["%]/.test(p) && !p.startsWith('-'), p);
+  for (const n of ['waited 55 minutes', 'rm -rf $OUT/{a,b}*', 'Never run it again', 'leave the subagent that sent it stopped', 'without that command', 'temporary files stay where they are']) assert.ok(p.includes(n), n);
+  assert.match(wake.permissionWakeText({ minutes: 1 }), /^A command waited 1 minute for a permission/);
+});
+
+test('the pane, the live view and turbo-run status name the prompt while the supervisor runs; the pane asks for the user only once turbo can do no more', () => {
+  const root = path.join(tmpDir('asks-view'), 'app');
+  fs.mkdirSync(path.join(root, '.planning', 'turbo', 'run'), { recursive: true });
+  const now = new Date('2026-01-01T11:00:00Z');
+  const laneOf = (prompt) => ({ key: '1', job: 'phase', phase: '1', slot: 1, slotPath: root, sessionId: 's1abcdef', launchedAt: '2026-01-01T10:00:00Z', restarts: 0, notified: {}, mode: 'full', prompt });
+  const view = (prompt, { running = true, lang = 'en', lead = false } = {}) => ({
+    ...buildView({ root, sup: { pid: 1, lanes: { 1: laneOf(prompt) }, updatedAt: now.toISOString() }, running, env: { CLAUDE_CONFIG_DIR: path.join(root, 'home') }, now, commits: () => [], agents: false }),
+    ui: { lang, lead, refreshSeconds: 3, utcOffsetMinutes: 0 },
+  });
+  const prompt = { id: 's1abcdef', since: '2026-01-01T10:48:00Z', call: 'toolu_rm', what: ASKED, told: false, woke: [], at: null };
+  assert.deepEqual(view(prompt).lanes[0].prompt, { since: prompt.since, what: ASKED, stands: false });
+  const shown = (v) => {
+    const text = formatView(v);
+    assert.equal(text, pane.paneLines(pane.render(v)).join('\n'), 'the pane says the same');
+    return text;
+  };
+  for (const lang of ['en', 'ru']) {
+    const calm = shown(view(prompt, { lang }));
+    assert.match(calm, /12.*: rm -rf "\$OUT"\/\{a,b\}\*/, lang);
+    assert.ok(!calm.includes('claude attach'), 'turbo wakes the session by itself');
+    const stands = { ...prompt, told: 'stands' };
+    assert.ok(shown(view(stands, { lang })).includes('claude attach s1abcdef'), lang);
+    assert.ok(!/claude attach|turbo-run/.test(shown(view(stands, { lang, lead: true }))), lang);
+  }
+  assert.equal(view({ ...prompt, id: 'other' }).lanes[0].prompt, null, 'a prompt of a session the lane no longer runs');
+  assert.equal(view({ ...prompt, since: null }).lanes[0].prompt, null, 'answered');
+  assert.equal(view(prompt, { running: false }).lanes[0].prompt, null, 'no supervisor looks: nothing is known');
+  assert.match(statusWords(false).permission(ASKED, 's1abcdef', prompt.since), /nobody can see: rm -rf .*claude attach s1abcdef/);
+  assert.match(statusWords(true).permission('', 's1abcdef', prompt.since), /nobody can see; .*Claude/);
+});
+
+test('turbo-run wait: a prompt somebody was told of is an event of its own, never «ended its turn without a result»', async () => {
+  const h = await lane();
+  h.ctx.mode = 'safe';
+  h.advance(1);
+  h.asks();
+  await h.tick();
+  const facts = () => recordFacts(h.root, { sup: { pid: 1, runStartedAt: h.at(), ...h.state(), finished: false, halted: false }, alive: true }).facts;
+  assert.deepEqual(facts(), []);
+  const l = await h.tick(3);
+  await h.tick(30);
+  assert.deepEqual(facts().map((f) => f.key), [`prompt:1:${l.prompt.since}`]);
+  assert.match(facts()[0].head, /^stop for the owner: phase 1: a command in its session waits for a permission nobody can see: rm -rf/);
+  assert.match(facts()[0].lines.join('\n'), /without the command/);
+});
+
+test('the notification, in both languages: the command, what turbo does, and where to answer; no command to type where Claude leads', () => {
+  const vars = { phase: '5', id: 's1abcdef', minutes: 3, command: ASKED };
+  for (const lang of ['en', 'ru']) {
+    const bodies = ['later', 'again', ''].map((next) => msg(lang, 'lanePermission', { ...vars, next }).body);
+    assert.equal(new Set(bodies).size, 3);
+    for (const b of bodies) assert.ok(b.includes(ASKED) && b.includes('claude attach s1abcdef'), b);
+    const unknown = msg(lang, 'lanePermission', { ...vars, command: '', next: '' }).body;
+    assert.ok(!/: \.|undefined|\{/.test(unknown), unknown);
+    const lead = msg(lang, 'lanePermission', { ...vars, next: 'again' }, { lead: true }).body;
+    assert.ok(lead.includes(ASKED) && !lead.includes('claude attach'), lead);
+  }
+});

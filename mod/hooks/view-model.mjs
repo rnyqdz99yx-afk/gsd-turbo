@@ -85,6 +85,8 @@ const VIEW_WORDS = {
       // a silent lane says what turbo did about it (lane.wake): it wakes the session, woke, restarted or could not wake it
   // before, or gave up
       quiet: (d) => `silent${d ? ` for ${d}` : ''} — turbo is waking the session`, quietAgain: (d, how) => `silent${d ? ` for ${d}` : ''} — ${how === 'restarted' ? 'restarted the session' : how === 'tried' ? 'could not wake the session' : 'woke the session'}, waking it again`,
+      // #55: a command at a permission prompt (lane.prompt): turbo wakes the session itself, or can do no more
+      permission: 'a command waits for a permission nobody can see — turbo wakes the session itself', permissionStands: 'a command waits for a permission nobody can see — the session stands still',
       quietTold: (d) => `silent${d ? ` for ${d}` : ''} — waking the session did not help: needs you`, quietHelper: (who, d, more) => `running, but ⚠️ ${who} silent${d ? ` for ${d}` : ''}${more ? ` (and ${more} more)` : ''}`,
       paused: 'paused: needs a fresh context', done: 'done', halted: 'supervisor stopped', failing: (at) => `supervisor failing${at ? ` since ${at}` : ''}`,
       attended: (p) => `phase ${p} is running in your session`, supStopped: 'supervisor not running', finished: 'all phases done', never: 'supervisor never started',
@@ -119,6 +121,8 @@ const VIEW_WORDS = {
     slicesRedOff: (n) => `${n} test${n === 1 ? '' : 's'} red on purpose until a later part updates ${n === 1 ? 'it' : 'them'}`,
     // #35: and the owner's command for a limit renewed before that time
     slicesLimit: (at) => `waits for the account's usage limit to reset (about ${at}; renewed sooner: turbo-run limit-reset)`,
+    // #55: with the command that asks, when the transcripts show it
+    permission: (what, d) => `a command ${d ? `has waited ${d}` : 'waits'} for a permission nobody can see${what ? `: ${what}` : ''}`,
     // prep.slice_ahead: the plans of the next phase written while this one is checked (view.ahead)
     planAhead: (p, asked) => `Phase ${p}: its work plan is already being made${asked ? ' — it waits for your answer' : ''}`,
     gapRound: (k) => `gap round ${k}`,
@@ -175,6 +179,7 @@ const VIEW_WORDS = {
       decide: 'Needed from you: the phase waits for your decision — the reason is above', failed: 'Needed from you: the phase stopped by a failure and will not go on by itself', fullMode: 'Needed from you: its final checks need full mode',
       ciLast: 'If the last CI attempt fails, the phase will ask you',
       halted: 'Needed from you: a stopped lane waits for you to resume it',
+      permission: (id) => `Needed from you: a command waits for your permission — to answer: claude attach ${id}`,
       stalled: (id) => `Needed from you: the phase stays silent after turbo woke it — to look inside: claude attach ${id}`,
       // an attended phase: its session asks the owner now, or its questions wait there
       inSession: (asking, n) => (asking ? 'Your session waits for your answer' : `The phase's questions (${n}) wait for you in your session`),
@@ -222,6 +227,7 @@ const VIEW_WORDS = {
       needsOwner: (asked) => (asked ? 'остановилась — ждёт вашего ответа' : 'остановилась — ждёт вашего решения'), failed: 'остановилась из-за сбоя',
       ownerOthersRun: (asked, phases) => ((p) => `идёт — ${p.length > 1 ? `фазы ${p.join(', ')} ждут` : `фаза ${p[0] ?? ''} ждёт`} вашего ${asked ? 'ответа' : 'решения'}`)([].concat(phases ?? [])),
       quiet: (d) => `тишина${d ? ` ${d}` : ''} — turbo будит сессию`, quietAgain: (d, how) => `тишина${d ? ` ${d}` : ''} — ${how === 'restarted' ? 'перезапустил сессию' : how === 'tried' ? 'не смог разбудить сессию' : 'разбудил сессию'}, будит ещё раз`,
+      permission: 'команда ждёт разрешения, которого никто не видит — turbo сам разбудит сессию', permissionStands: 'команда ждёт разрешения, которого никто не видит — сессия стоит',
       quietTold: (d) => `тишина${d ? ` ${d}` : ''} — разбудить сессию не вышло: нужны вы`, quietHelper: (who, d, more) => `идёт, но ⚠️ ${who} молчит${d ? ` ${d}` : ''}${more ? ` (и ещё ${more})` : ''}`,
       paused: 'на паузе: нужен новый контекст', done: 'готова', halted: 'супервизор остановился', failing: (at) => `супервизор сбоит${at ? ` с ${at}` : ''}`,
       attended: (p) => `фаза ${p} идёт у вас в этой сессии`, supStopped: 'супервизор не работает', finished: 'все фазы готовы', never: 'супервизор не запускался',
@@ -247,6 +253,7 @@ const VIEW_WORDS = {
     slicesRed: 'тесты красные, чиню',
     slicesRedOff: (n) => `красных по плану тестов: ${n} (их обновит одна из следующих частей)`,
     slicesLimit: (at) => `ждёт сброса лимита подписки (около ${at}; если его обновили раньше: turbo-run limit-reset)`,
+    permission: (what, d) => `команда ждёт разрешения, которого никто не видит${d ? `, уже ${d}` : ''}${what ? `: ${what}` : ''}`,
     planAhead: (p, asked) => `Фаза ${p}: план работ уже составляется заранее${asked ? ' — ждёт вашего ответа' : ''}`,
     gapRound: (k) => `круг доработки ${k}`,
     fixRound: (k) => `круг исправлений ${k}`,
@@ -293,6 +300,7 @@ const VIEW_WORDS = {
       decide: 'Нужны вы: фаза ждёт вашего решения — причина выше', failed: 'Нужны вы: фаза остановилась из-за сбоя и сама не продолжит', fullMode: 'Нужны вы: финальным проверкам нужен полный режим',
       ciLast: 'Если последняя попытка починить CI не выйдет, фаза спросит вас',
       halted: 'Нужны вы: остановленная полоса ждёт, что вы её возобновите',
+      permission: (id) => `Нужны вы: команда ждёт вашего разрешения — ответить: claude attach ${id}`,
       stalled: (id) => `Нужны вы: фаза молчит и после пробуждений — посмотреть: claude attach ${id}`,
       inSession: (asking, n) => (asking ? 'Ваша сессия ждёт вашего ответа' : `Вопросы фазы (${n}) ждут вас в вашей сессии`),
     },
@@ -401,6 +409,7 @@ const LEAD_WORDS = {
     sittingAsks: (n) => `${n} ${n === 1 ? 'question' : 'questions'} of the phase in its sitting · it goes on in the project's chat with Claude`,
     need: {
       failed: "The phase stopped by a failure — Claude deals with it in the project's chat", fullMode: "The final checks need full mode — Claude deals with it in the project's chat",
+      permission: () => "A command waits for a permission — Claude deals with it in the project's chat",
       halted: "A lane stopped — Claude starts it again from the project's chat", stalled: () => "The phase stays silent after turbo woke it — Claude looks into it in the project's chat",
     },
   },
@@ -412,6 +421,7 @@ const LEAD_WORDS = {
     sittingAsks: (n) => `${n} ${ruPlural(n, 'вопрос', 'вопроса', 'вопросов')} фазы — в её сеансе · он продолжается в чате проекта с Claude`,
     need: {
       failed: 'Фаза остановилась из-за сбоя — этим займётся Claude в чате проекта', fullMode: 'Финальным проверкам нужен полный режим — этим займётся Claude в чате проекта',
+      permission: () => 'Команда ждёт разрешения — Claude разберётся в чате проекта',
       halted: 'Полоса остановилась — Claude запустит её снова из чата проекта', stalled: () => 'Фаза молчит и после пробуждений — Claude разберётся в чате проекта',
     },
   },
@@ -670,6 +680,9 @@ function verdictOf(t, view) {
   if (asked) return v('answer', 'warn', t.verdict.answer(asked));
   if (fixing) return v('ciFixing', 'warn', ciWords(t, fixing));
   if (live) {
+    // #55: a command at a permission prompt (lane.prompt), before the silence it causes
+    const asks = lanes.filter((l) => l.prompt);
+    if (asks.length) return asks.some((l) => l.prompt.stands) ? v('permissionStands', 'bad') : v('permission', 'warn');
     const quiet = lanes.find((l) => l.quiet && l.status === 'running');
     if (quiet) return v('quiet', 'warn', quietWords(t, quiet, view.at));
     const silent = lanes.filter((l) => l.status === 'running').flatMap((l) => list(l.agents)).filter((a) => a.state === 'quiet').sort((a, b) => String(a.lastAt).localeCompare(String(b.lastAt)));
@@ -771,7 +784,7 @@ function laneAlert(view, lane) {
   if (lane.push?.ci === 'red') return true;
   const own = lane.job === 'annotate' ? 'annotate' : lane.phase;
   if (own != null && shownQuestions(view).some((q) => String(q?.phase ?? '') === String(own))) return true;
-  return !attended && Boolean(view?.supervisor?.running) && lane.status === 'running' && (Boolean(lane.quiet) || list(lane.agents).some((a) => a.state === 'quiet'));
+  return !attended && Boolean(view?.supervisor?.running) && lane.status === 'running' && (Boolean(lane.quiet) || Boolean(lane.prompt) || list(lane.agents).some((a) => a.state === 'quiet'));
 }
 
 // The slot of the phase lane a question's phase runs in, or null (the main checkout, a view from v0.3).
@@ -936,6 +949,8 @@ function runSection(t, view, v, columns) {
     if (!full) rows.push(stepsLine(t, view, lane));
     // #8: a lane session that waits for the account's usage limit to reset, with its time (calm lanes too)
     if (typeof lane.limitAt === 'string' && lane.limitAt) rows.push(box({ paddingLeft: 2 }, [text(toned('warn', { wrap: 'wrap' }), t.slicesLimit(lane.limitAt))]));
+    // #55: and a command that waits for a permission
+    if (lane.prompt) rows.push(box({ paddingLeft: 2 }, [text(toned(lane.prompt.stands ? 'bad' : 'warn', { wrap: 'wrap' }), t.permission(lane.prompt.what, since(t, lane.prompt.since, view.at)))]));
     if (!open) return;
     // an attended lane: the owner's session is the phase (spec §8). What it does now, its sign of life and its helpers
     // at work come from that session (sittingRows), calm; the stopped lane's reason and silence are never shown; a red
@@ -1124,6 +1139,7 @@ function nextOf(t, view, lane) {
   if (own && lane.status === 'failed') need('bad', t.need.failed);
   if (own && lane.held === 'fullMode') need('bad', t.need.fullMode);
   if (own && lane.halted) need('bad', t.need.halted);
+  if (own && lane.prompt?.stands) need('bad', t.need.permission(cut(lane.sessionId ?? '', 64)));
   if (own && gaveUp(view, lane)) need('bad', t.need.stalled(cut(lane.sessionId ?? '', 64)));
   if (questions.length > held) need('warn', t.need.ahead(questions.length - held));
   if (selfFixing(view, lane)?.last) need('warn', t.need.ciLast);
@@ -1161,6 +1177,8 @@ function nextOfRun(t, view) {
   if (lanes.some((l) => l.status === 'failed')) need('bad', t.need.failed);
   if (lanes.some((l) => l.held === 'fullMode')) need('bad', t.need.fullMode);
   if (lanes.some((l) => l.halted)) need('bad', t.need.halted);
+  const asks = lanes.find((l) => l.prompt?.stands);
+  if (asks) need('bad', t.need.permission(cut(asks.sessionId ?? '', 64)));
   const stalled = lanes.find((l) => gaveUp(view, l));
   if (stalled) need('bad', t.need.stalled(cut(stalled.sessionId ?? '', 64)));
   if (questions.length > held) need('warn', t.need.ahead(questions.length - held));

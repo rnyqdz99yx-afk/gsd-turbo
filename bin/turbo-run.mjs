@@ -14,7 +14,7 @@ import { ADOPT_USAGE, closedLineFor, runAdoptCommand } from '../lib/cli-adopt.mj
 import { readJson, writeJsonAtomic, ensureDir } from '../lib/fsx.mjs';
 import { createGit, refusalLine, standingRefusals } from '../lib/push.mjs';
 import { createGh } from '../lib/ci.mjs';
-import { readLaneStatus, writeLaneStatus, isAgentAlive, LANE_STATUSES, ownerNeededPreps } from '../lib/run-status.mjs';
+import { readLaneStatus, writeLaneStatus, isAgentAlive, LANE_STATUSES, ownerNeededPreps, standingPrompt } from '../lib/run-status.mjs';
 import { createClaude, daemonAware, resolveBin, laneSessionName, sessionFreeEnv } from '../lib/claude.mjs';
 import { loadPhases, normalizePhaseId, readVersion, versionClass } from '../lib/gsd.mjs';
 import { NOT_READ_AT_START, PAGE_BREAK, SESSION_START_HEAD, briefText, capPage, leadPages, phasesKey, slotsFolderLine, readPhasesCache, writePhasesCache } from '../lib/brief.mjs';
@@ -448,6 +448,8 @@ function printStatus(sup, running, { root = null, rangeLine = true, attended = [
     out(`lane: phase ${sup.lane.phase} · session ${sup.lane.sessionId} · restarts ${sup.lane.restarts} · mode ${sup.lane.mode || 'safe'} · since ${sup.lane.launchedAt}${next ? `\n  ${next}` : ''}`);
     const limit = limitLine(sup.lane, running, w);
     if (limit) out(limit);
+    const prompt = promptLine(sup.lane, running, w);
+    if (prompt) out(prompt);
   }
 }
 
@@ -458,6 +460,13 @@ function limitLine(lane, running, w) {
   const lim = lane?.limit;
   if (!running || !lim || typeof lim !== 'object' || !lane.sessionId || lim.id !== lane.sessionId || !(Date.parse(lim.until) > Date.now())) return null;
   return `  ${w.limit(lim.resets || 'at a time it did not name', lane.sessionId, lim.until)}`;
+}
+
+// #55: a lane whose session stands at a permission prompt, with the command that asks; null without one, and while no
+// supervisor looks.
+function promptLine(lane, running, w) {
+  const p = running ? standingPrompt(lane) : null;
+  return p && `  ${w.permission(p.what ?? '', lane.sessionId, p.since)}`;
 }
 
 // v0.11.5: what a phase lane whose merge waits for its close says (lib/status-words.mjs closeHeld, closeResumed); null for
@@ -492,6 +501,8 @@ function printLanes(sup, { root = null, attended, questions, lang, lead = false,
     out(`lane ${l.key}: ${laneLabel(l)} · slot ${l.slot} ${l.slotPath} · session ${l.sessionId || 'none yet'} · restarts ${l.restarts ?? 0} · since ${l.launchedAt || '-'}`);
     const limit = limitLine(l, running, w);
     if (limit) out(limit);
+    const prompt = promptLine(l, running, w);
+    if (prompt) out(prompt);
     if (closeWaits) out(closeWaits);
     // F5: a resume handed to the running supervisor that it has not taken yet
     else if (l.job === 'phase' && asked.has(l.phase)) out(`  resume asked: ${running ? 'the running supervisor relaunches it at its next check' : w.whenStarted}`);

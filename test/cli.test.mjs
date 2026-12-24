@@ -1645,6 +1645,20 @@ test('#8: status names a lane that waits for the account\'s usage limit to reset
   assert.doesNotMatch(run(['status'], p.root, env), /waits for the account's usage limit/);
 });
 
+// #55: status showed a prep lane whose helper stood at a permission prompt as any running lane
+test('#55: status names a lane whose session stands at a permission prompt, with the command that asks', (t) => {
+  const { p, env } = slotsProject(t);
+  const sup = readSup(p.root);
+  const since = ago(12);
+  sup.lanes['prep-6'].prompt = { id: 'abc333', since, call: 'toolu_1', what: 'rm -rf "$OUT"/*', told: false, woke: [], at: null };
+  writeSup(p.root, sup);
+  const text = run(['status'], p.root, env);
+  assert.ok(text.includes(`  waits since ${since} on a permission prompt nobody can see: rm -rf "$OUT"/*; to answer it: claude attach abc333\n`), text);
+  sup.lanes['prep-6'].prompt.since = null;
+  writeSup(p.root, sup);
+  assert.doesNotMatch(run(['status'], p.root, env), /permission prompt/);
+});
+
 // #35 (turbo 0.11.10): a usage-limit wait could not be ended before the time Claude Code named, though the owner had
 // renewed the limit. limit-reset is the owner's word: it names what it wakes and records the word for the waiting build
 // and the supervisor; with nothing waiting it records nothing. It takes no argument, and a lane never runs it.

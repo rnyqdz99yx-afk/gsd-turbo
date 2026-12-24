@@ -5,7 +5,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { BuildFailed, haltQuestion, openBuild, runStep } from '../lib/build.mjs';
+import { BuildFailed, HALT_KINDS, haltQuestion, openBuild, runStep } from '../lib/build.mjs';
+import { autoChoice, autoTick } from '../lib/auto-answer.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
 import { gsdText } from '../lib/gates.mjs';
 import { gsdCoreDir } from '../lib/paths.mjs';
@@ -14,7 +15,8 @@ import { rolePrompt } from '../lib/roles.mjs';
 import { formatProblems } from '../lib/slice-lint.mjs';
 import { LEAN_RESEARCH_RULE, ownerAnswersRule } from '../lib/lane-prompt.mjs';
 import { ownerAnswersFile, takeOwnerAnswers, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
-import { readQuestions } from '../lib/questions.mjs';
+import { askOwner, readQuestions } from '../lib/questions.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 
 const H = claudeHome();
@@ -417,4 +419,42 @@ test('a step\'s session the account stopped is not tried twice, and its card nam
   }
   const limit = haltQuestion('session', { phase: '5', facts: { variant: 'account', ended: 'exit 1', why: 'the usage limit of the account did not reset in the waits allowed' } });
   assert.match(limit.context, /usage limit/);
+});
+
+// v0.13.2: the owner's word of 2026-11-20: turbo may take «Try again» itself on the card of a step whose session crashed, ran
+// out of time or stopped answering, never on any other card of a build.
+test('only the card of a session that ended without an answer may be answered by turbo itself, in every wording', () => {
+  for (const lang of ['en', 'ru']) {
+    for (const lead of [false, true]) {
+      for (const ended of ['timed out', 'stalled', 'exit 1']) {
+        const facts = { role: 'verifier', step: 'verify', ended, waiting: 'its Bash call in flight: npm run deploy', stderr: 'Error: delete the database password' };
+        const q = askOwner(tmpDir('halt'), '5', haltQuestion('session', { phase: '5', lang, lead, facts, autoOk: true }), { lang, keepRunning: true }).question;
+        assert.deepEqual([q.autoOk, autoChoice(q, [], lang)], [true, { option: 1, condition: null }], `${lang} ${ended}`);
+        assert.match(q.options[0].label, /^(?:Try again|Ещё раз)$/);
+      }
+    }
+  }
+  for (const kind of HALT_KINDS) assert.equal(haltQuestion(kind, { phase: '5', facts: {} }).autoOk, undefined, `${kind}: never by itself`);
+  for (const kind of HALT_KINDS.filter((k) => k !== 'session')) assert.equal(haltQuestion(kind, { phase: '5', facts: {}, autoOk: true }).autoOk, undefined, kind);
+});
+
+test('turbo takes «Try again» itself once in a step: failed again, the card waits for the owner; a session that worked, or the owner\'s own answer, gives it back', { timeout: 90000 }, async (t) => {
+  const a = await rig(t, { script: { plans: PLANS }, deps: { lint: OK } });
+  const FAIL = { exitCode: 1 };
+  const n = failing(a.ctx, Array(6).fill(FAIL));
+  const cards = [];
+  const timer = setInterval(() => {
+    const q = cardsOf(a.root).find((x) => x.state === 'open' && !cards.some((c) => c.id === x.id));
+    if (!q) return;
+    cards.push({ id: q.id, autoOk: q.autoOk, started: n.n });
+    const config = { owner: { auto_answer_minutes: 10 }, lang: 'en' };
+    autoTick({ root: a.root, config, deps: { log: () => {}, notify: async () => {} } }, new Date(Date.now() + 11 * 60000), { laneRunning: true }).then((taken) => {
+      cards.at(-1).auto = taken.length;
+      if (!taken.length) answerQuestion({ root: a.root, phase: '5', id: q.id, option: 1, by: 'pane', laneRunning: true });
+    });
+  }, 20);
+  t.after(() => clearInterval(timer));
+  assert.equal(await runStep(a.ctx, 'slice'), 'done');
+  assert.deepEqual(cards.map(({ autoOk, started, auto }) => [autoOk, started, auto]), [[true, 2, 1], [false, 4, 0], [true, 6, 1]]);
+  assert.equal(a.ctx.state.steps.slice.autoRetried, undefined, 'a session that worked clears the mark');
 });

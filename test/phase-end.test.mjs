@@ -33,6 +33,12 @@ test('phaseEndState: the supervisor lane phase with every plan summarized', () =
   assert.equal(phaseEndState(root), null, 'a plan without summary');
   fs.writeFileSync(path.join(dir, '03-01-SUMMARY.md'), '');
   assert.deepEqual(phaseEndState(root), { phase: '3' });
+  // v0.13.2: the build path records no execute step; every retest after its last merge was a full run
+  const build = path.join(root, '.planning', 'turbo', 'run', 'build-p3.json');
+  writeJsonAtomic(build, {});
+  assert.equal(phaseEndState(root), null, 'a build has a full run of its own');
+  fs.renameSync(build, `${build}.old`);
+  assert.deepEqual(phaseEndState(root), { phase: '3' });
   writeJsonAtomic(path.join(root, '.planning', 'turbo', 'run', 'phase-p3.json'), { phase: '3', done: ['freshness', 'discuss', 'prologue', 'plan', 'gates-off', 'execute'] });
   assert.equal(phaseEndState(root), null, 'after execute the fan-out and fixes run targeted tests');
 });

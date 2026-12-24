@@ -828,6 +828,8 @@ test('a time at the end of a test\'s own name stays: two tests are two, and vite
   const root = path.resolve('time-root');
   const vitest = ' ❯ test/a.test.ts (2 tests | 1 failed) 20ms\n   × retry > waits 5s 12ms\n\n⎯⎯ Failed Tests 1 ⎯⎯\n\n FAIL  test/a.test.ts > retry > waits 5s\nAssertionError: x\n';
   assert.deepEqual(failingTests(vitest, { roots: [root] }), ['test/a.test.ts > retry > waits 5s']);
+  // (in a named project and in an entry with a directory: the same readers)
+  assert.deepEqual(failingTests(`${vitest.replace(/ test\/a/g, ' |web| test/a')}[turbo-test] web: failed (exit code 1)\n`, { roots: [root] }), ['web/test/a.test.ts > retry > waits 5s |web|']);
   assert.deepEqual(failingFiles(vitest, failingTests(vitest, { roots: [root] }), { root }), ['test/a.test.ts']);
   // what the runners do print goes: node, jest's file and its tree
   assert.deepEqual(failingTests('✖ gives up after 5s (5003.214ms)\nFAIL test/a.test.js (5.123 s)\n'), ['gives up after 5s', 'test/a.test.js']);
@@ -903,7 +905,7 @@ test('vitest: the tree line and the FAIL line of one red test are one id with it
   }
   // a suite that failed to load is named by its FAIL line; the tests of a run, without it, still find their file
   const run = vitestRun();
-  assert.deepEqual(failingTests(run, { roots: [root] }), ['src/broken.test.ts [ src/broken.test.ts ]', ...VITEST_RED]);
+  assert.deepEqual(failingTests(run, { roots: [root] }), ['src/broken.test.ts > (the file did not load)', ...VITEST_RED]);
   assert.deepEqual(failingFiles(run, VITEST_RED, { root }), ['src/card.test.tsx']);
 });
 
@@ -911,7 +913,7 @@ test('vitest: a red test\'s failure line is read from its own block under its FA
   const signs = failureSigns(vitestRun());
   assert.equal(signs['src/card.test.tsx > Card > opens the card']?.line, 'Error: Test timed out in 30000ms.');
   assert.equal(signs['src/card.test.tsx > Card > closes the card']?.line, "AssertionError: expected 'open' to be 'closed' // Object.is equality");
-  assert.equal(signs['src/broken.test.ts [ src/broken.test.ts ]']?.line, 'Error: Failed to load url ./missing (resolved id: ./missing) in src/broken.test.ts. Does the file exist?');
+  assert.equal(signs['src/broken.test.ts > (the file did not load)']?.line, 'Error: Failed to load url ./missing (resolved id: ./missing) in src/broken.test.ts. Does the file exist?');
   // the headers of tests with one error share it
   const merged = failureSigns(VITEST_MERGED);
   assert.equal(merged['src/list.test.ts > List > sorts']?.line, 'AssertionError: expected [ 2, 1 ] to deeply equal [ 1, 2 ]');

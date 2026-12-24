@@ -63,6 +63,14 @@ test('#27 bash: doctor names the bash turbo runs commands through; on Windows on
   assert.deepEqual(r.warnings, []);
 });
 
+// GitHub #58: 50 full runs of one phase, and doctor said nothing
+test('a warning where targeted tests are off for good, with the reason', () => {
+  const e = env();
+  fs.writeFileSync(path.join(e.root, 'package.json'), JSON.stringify({ scripts: { test: 'jest' }, jest: { collectCoverage: true, coverageThreshold: {} } }));
+  const exec = (cmd, args, opts) => (cmd === 'git' && args[0] === 'ls-files' ? 'package.json\0' : execOk('2.1.291')(cmd, args, opts));
+  assert.deepEqual(doctor({ root: e.root, env: { CLAUDE_CONFIG_DIR: e.home }, exec, claudeBin: BIN }).warnings, ['targeted tests are off in (root): jest config sets coverageThreshold; every merge of a build runs all of its tests']);
+});
+
 test('a warning per nested package with its own test script that test.full does not run; an invalid test.full is reported', () => {
   const e = env();
   const w = (f, s) => { fs.mkdirSync(path.dirname(path.join(e.root, f)), { recursive: true }); fs.writeFileSync(path.join(e.root, f), s); };

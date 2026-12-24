@@ -1,0 +1,215 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { isTestFile, planRun, relatedTests } from '../lib/test-changed.mjs';
+import { reachOf, stringsOf } from '../lib/test-reach.mjs';
+
+// v0.13.2, H6-12 of the hunt of 2026-12-24: which files lead to a changed file. Every case is asked of planRun, as a merge asks.
+const T = "import { test } from 'node:test'; ";
+const plan = (files, changed, { script = 'node --test', ...extra } = {}) => planRun({
+  changed: [changed].flat(), testFiles: Object.keys(files).filter(isTestFile), sourceFiles: Object.keys(files).filter((f) => /\.([cm]?[jt]sx?|vue|html)$/.test(f)), allFiles: Object.keys(files),
+  packages: [{ dir: '', testScript: script, hooks: [], main: '', name: 'my-pkg' }], readFile: (f) => files[f] ?? '', marker: { fullSha: 'X', targetedSince: 0 }, head: 'H', forceFull: false, fullCommand: 'npm test', ...extra,
+});
+const filesOf = (r) => (r.mode === 'targeted' ? r.groups.flatMap((g) => g.args.slice(g.args.indexOf('--test') + 1)) : `${r.mode}: ${r.reason}`);
+const chosen = (files, changed, extra) => filesOf(plan(files, changed, extra));
+
+test('a bare word is no link: a property, a title, a route, an installed package or a path in a comment ties nothing', () => {
+  const files = {
+    'src/a.js': 'export const a = 1;',
+    'src/state.js': "import { a } from './a.js'; export const s = a;",
+    'src/menu.js': "export const pick = (o) => o['state']; // as src/state.js does, see './state.js'",
+    'src/nav.js': "export const go = () => fetch('/state'); /* in './state.js' */",
+    'src/hash.js': "import { createHash } from 'crypto'; export const h = createHash;",
+    'src/crypto.js': "import './a.js';",
+    'test/state.test.js': `${T}import '../src/state.js'`, 'test/menu.test.js': `${T}import '../src/menu.js'`,
+    'test/nav.test.js': `${T}import '../src/nav.js'`, 'test/hash.test.js': `${T}import '../src/hash.js'`,
+    'test/title.test.js': `${T}test('keeps the state', () => {})`,
+  };
+  assert.deepEqual(chosen(files, 'src/a.js'), ['test/state.test.js'], 'all five until v0.13.2');
+});
+
+test('a title or a word never covers a changed file: the run is full, for the test that loads it by a name nobody can read', () => {
+  const files = {
+    'src/config.js': 'export const x = 1;', 'src/boot.js': "const dir = './'; const m = await import(dir + 'conf' + 'ig.js');",
+    'test/boot.test.js': `${T}import '../src/boot.js'`, 'test/math.test.js': `${T}test('reads no config', () => {})`,
+  };
+  assert.equal(chosen(files, 'src/config.js'), 'full: no related test for src/config.js', 'test/math.test.js alone until v0.13.2, green');
+});
+
+test('H6-9: an import with a query or a hash names its file', () => {
+  const files = {
+    'src/config.js': '', 'test/plain.test.js': `${T}import '../src/config.js'`, 'test/quoted.test.js': `${T}await import('../src/config.js?fresh=1')`,
+    'test/template.test.js': `${T}await import(\`../src/config.js?t=\${Date.now()}\`)`, 'test/raw.test.js': `${T}import text from '../src/config.js?raw'`, 'test/other.test.js': T,
+  };
+  const want = ['test/plain.test.js', 'test/quoted.test.js', 'test/raw.test.js', 'test/template.test.js'];
+  assert.deepEqual(chosen(files, 'src/config.js'), want);
+  assert.deepEqual(relatedTests(['src/config.js'], Object.keys(files), (f) => files[f]), ['src/config.js', ...want]);
+});
+
+test('a path put together from the file\'s own directory names one file, also through constants; from an unknown start, every file it ends in', () => {
+  const files = {
+    'src/state.js': '', 'lib/state.js': '',
+    'test/const.test.js': `${T}const ROOT = path.join(__dirname, '..');\nconst SRC = path.join(ROOT, 'src');\nrequire(path.join(SRC, 'state.js'));`,
+    'test/url.test.js': `${T}const SRC = fileURLToPath(new URL('../src/', import.meta.url));\nspawn(process.execPath, [path.join(SRC, 'state.js')]);`,
+    'test/here.test.js': `${T}const HERE = path.dirname(fileURLToPath(import.meta.url));\nawait import(path.join(HERE, '..', 'lib', 'state.js'));`,
+    'test/unknown.test.js': `${T}spawn('node', [path.join(process.env.APP, 'state.js')]);`,
+    'test/command.test.js': `${T}execSync('node src/state.js --once');`,
+  };
+  assert.deepEqual(chosen(files, 'src/state.js'), ['test/command.test.js', 'test/const.test.js', 'test/unknown.test.js', 'test/url.test.js']);
+  assert.deepEqual(chosen(files, 'lib/state.js'), ['test/here.test.js', 'test/unknown.test.js']);
+});
+
+test('a path with a part only the run knows leads to every file that fits it', () => {
+  const files = {
+    'src/programs/one.js': "import '../util.js'", 'src/programs/two.js': '', 'src/one-tap.js': '', 'src/one-dm.js': '', 'src/util.js': '', 'src/views/home.js': "import '../util.js'",
+    'src/runner.js': 'export const run = (name) => import(`./programs/${name}.js`);',
+    'src/taps.js': 'const p = `./${platform}-tap`; export const tap = () => require(p);',
+    'src/views.js': "export const views = import.meta.glob('./views/*.js');",
+    'test/runner.test.js': `${T}import '../src/runner.js'`, 'test/taps.test.js': `${T}import '../src/taps.js'`, 'test/views.test.js': `${T}import '../src/views.js'`,
+    // data is read by a name: only a file whose name the test holds
+    'src/data/a.json': '', 'src/data/b.json': '', 'test/data.test.js': `${T}const read = (n) => fs.readFileSync(path.join(__dirname, '..', 'src', 'data', n + '.json')); read('a');`,
+  };
+  assert.deepEqual(chosen(files, 'src/programs/two.js'), ['test/runner.test.js']);
+  assert.deepEqual(chosen(files, 'src/one-tap.js'), ['test/taps.test.js']);
+  assert.match(chosen(files, 'src/one-dm.js'), /^full: no related test/);
+  assert.deepEqual(chosen(files, 'src/util.js'), ['test/runner.test.js', 'test/views.test.js'], 'through a file loaded by its name');
+  assert.deepEqual(chosen(files, 'src/data/a.json'), ['test/data.test.js']);
+  assert.match(chosen(files, 'src/data/b.json'), /^full: no related test/);
+});
+
+test('a helper that reads by a name leads to the files whose names its users hold', () => {
+  const files = {
+    'test/fixtures/rules.json': '', 'test/fixtures/users.json': '', 'test/helpers/fixture.js': "export const fixture = (name) => JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'fixtures', `${name}.json`)));",
+    'test/helpers/index.js': "export * from './fixture.js'", 'test/a.test.js': `${T}import { fixture } from './helpers/index.js'; fixture('rules');`, 'test/b.test.js': `${T}import { fixture } from './helpers/index.js'; fixture('users');`,
+    'test/c.test.js': `${T}fs.readFileSync('test/fixtures/rules.json')`, 'test/d.test.js': `${T}const read = (n) => fs.readFileSync(path.join(root, 'fixtures', n)); read('rules.json');`,
+  };
+  assert.deepEqual(chosen(files, 'test/fixtures/rules.json'), ['test/a.test.js', 'test/c.test.js', 'test/d.test.js']);
+  assert.deepEqual(chosen(files, 'test/fixtures/users.json'), ['test/b.test.js']);
+});
+
+test('a file that loads by a name nobody can read, and names the directory, leads to the files it holds the names of', () => {
+  const files = {
+    'src/handlers/state.js': "import '../util.js'", 'src/handlers/users.js': '', 'src/util.js': '', 'src/load.js': 'export const load = (dir, name) => require(path.join(dir, name));',
+    'src/registry.js': "import { load } from './load.js';\nconst DIR = path.join(import.meta.dirname, 'handlers');\nfor (const n of ['state', 'users']) load(DIR, n);",
+    'test/registry.test.js': `${T}import '../src/registry.js'`, 'test/users.test.js': `${T}import '../src/handlers/users.js'`,
+  };
+  assert.deepEqual(chosen(files, 'src/handlers/users.js'), ['test/registry.test.js', 'test/users.test.js']);
+  assert.deepEqual(chosen(files, 'src/util.js'), ['test/registry.test.js'], 'also what a handler imports');
+});
+
+test('a test that lists a directory runs for every file under it, and never covers one', () => {
+  const files = {
+    'src/a.js': '', 'src/deep/b.js': '', 'lib/c.js': '', 'test/a.test.js': `${T}import '../src/a.js'`, 'test/c.test.js': `${T}import '../lib/c.js'`,
+    'test/list.test.js': `${T}const SRC = path.join(__dirname, '..', 'src');\nfor (const f of fs.readdirSync(SRC, { recursive: true })) check(f);`,
+    'test/helpers/walk.js': 'export const walk = (dir) => fs.readdirSync(dir).flatMap((f) => f);',
+    'test/walk.test.js': `${T}import { walk } from './helpers/walk.js'; walk('src');`,
+    'test/git.test.js': `${T}execFileSync('git', ['ls-files', '-z', '--', 'src']);`,
+    'test/tree.test.js': `${T}execFileSync('git', ['ls-files', '-z'], { cwd: ROOT });`,
+    'test/word.test.js': `${T}fs.readdirSync(tmp); assert.equal(process.env.KIND === 'src', false);`,
+  };
+  assert.deepEqual(chosen(files, 'src/a.js'), ['test/a.test.js', 'test/git.test.js', 'test/list.test.js', 'test/tree.test.js', 'test/walk.test.js'], 'test/a.test.js alone until v0.13.2');
+  assert.deepEqual(chosen(files, 'lib/c.js'), ['test/c.test.js', 'test/tree.test.js']);
+  assert.equal(chosen(files, 'src/deep/b.js'), 'full: no related test for src/deep/b.js', 'nothing leads to it by a path: an alias may');
+});
+
+test('a page leads to its scripts, a snapshot to its test, a build\'s output and an alias to a source of that name', () => {
+  const files = {
+    'web/index.html': '<script src="js/app.js"></script>', 'web/js/app.js': '', 'test/app.test.js': `${T}import '../web/js/app.js'`, 'test/page.test.js': `${T}run(fs.readFileSync(new URL('../web/index.html', import.meta.url)))`,
+    'src/__snapshots__/view.test.ts.snap': '', 'src/view.test.ts': T, 'src/cli.ts': '', 'test/cli.test.js': `${T}spawn('node', ['dist/cli.js'])`,
+    'src/lib/date.ts': '', 'server/date.ts': '', 'src/date.test.ts': `${T}import { d } from '@/lib/date'`, 'src/alias.test.ts': `${T}import { d } from '@lib/date'`,
+  };
+  assert.deepEqual(chosen(files, 'web/js/app.js'), ['test/app.test.js', 'test/page.test.js']);
+  assert.deepEqual(chosen(files, 'src/__snapshots__/view.test.ts.snap'), ['src/view.test.ts']);
+  assert.deepEqual(chosen(files, 'src/cli.ts'), ['test/cli.test.js']);
+  assert.deepEqual(chosen(files, 'src/lib/date.ts'), ['src/alias.test.ts', 'src/date.test.ts']);
+  assert.deepEqual(chosen(files, 'server/date.ts'), ['src/alias.test.ts'], "'@lib' may stand for any directory, '@/lib' for one only");
+});
+
+test('a file that was removed or moved still leads to those who import it; a removed test nothing names needs no run', () => {
+  const files = { 'src/b.js': '', 'test/a.test.js': `${T}import '../src/a.js'`, 'test/b.test.js': `${T}import '../src/b.js'`, 'test/uses.test.js': `${T}import './shared.test.js'` };
+  const gone = (f) => !(f in files);
+  assert.deepEqual(chosen(files, ['src/a.js', 'src/b.js'], { gone }), ['test/a.test.js', 'test/b.test.js']);
+  assert.deepEqual(chosen(files, ['test/old.test.js', 'src/b.js'], { gone }), ['test/b.test.js'], 'full until v0.13.2');
+  assert.deepEqual(chosen(files, ['test/shared.test.js'], { gone }), ['test/uses.test.js']);
+  assert.equal(chosen(files, 'src/gone.js', { gone }), 'full: no related test for src/gone.js');
+});
+
+test('H6-8: the path arguments of the script say which files are its tests', () => {
+  // another runner's test that holds '/login' was run under node at every merge: red there, and in no full run
+  const e2e = {
+    'src/login.js': '', 'src/page.js': "import './login.js'", 'test/unit/login.test.js': `${T}import '../../src/login.js'`,
+    'e2e/login.spec.js': "import { test } from '@playwright/test'; import '../src/page.js'; test('login', ({ page }) => page.goto('/login'))",
+  };
+  for (const script of ['node --test test/unit', 'node --test "test/**/*.test.js"', 'node --test test/unit/login.test.js']) assert.deepEqual(chosen(e2e, 'src/login.js', { script }), ['test/unit/login.test.js'], script);
+  const at = 'C:/work/app';
+  for (const script of ['vitest run test', 'jest test/unit']) assert.match(plan(e2e, 'src/login.js', { script, at }).groups[0].args[1], /^npx --no-install (?:vitest run|jest --findRelatedTests) 'test\/unit\/login\.test\.js'$/, script);
+  // jest reads the argument over the whole path: a folder above the project may fit it
+  assert.match(plan(e2e, 'src/login.js', { script: 'jest test', at: 'C:/test/app' }).groups[0].args[1], /e2e\/login\.spec\.js/);
+  // the script never runs that file, so a change of it alone runs nothing, not everything
+  assert.deepEqual(chosen(e2e, 'e2e/login.spec.js', { script: 'node --test test/unit' }), []);
+  // but a helper that only has a test's name may stand behind an alias
+  assert.equal(chosen({ 'src/test-utils.js': '', 'test/a.test.js': `${T}import '#utils'` }, 'src/test-utils.js', { script: 'node --test test/*.test.js' }), 'full: no related test for src/test-utils.js');
+  // a program the tests start by its path is no test
+  const probe = { 'src/a.js': '', 'test/a.test.js': `${T}spawn('node', [path.join(__dirname, 'fixtures', 'probe-main.js')]); import '../src/a.js'`, 'test/fixtures/probe-main.js': "import '../../src/a.js'" };
+  for (const script of ['node --test test/*.test.js', 'node --test']) assert.deepEqual(chosen(probe, 'src/a.js', { script }), ['test/a.test.js'], script);
+  // what the script does not cover never passes for the test of a changed file
+  assert.equal(chosen({ 'src/x.js': '', 'e2e/x.spec.js': "import '../src/x.js'" }, 'src/x.js', { script: 'node --test test/unit' }), 'full: no related test for src/x.js');
+});
+
+test('H6-2: more tests than one command line holds run in parts, each short enough, every file once', () => {
+  const files = { 'src/lib/utils.ts': '' };
+  for (let i = 0; i < 300; i++) files[`src/components/section-${i}/component-number-${i}.test.ts`] = "import '../../lib/utils'";
+  const many = Object.keys(files).filter(isTestFile);
+  for (const script of ['vitest run', 'jest']) {
+    const r = plan(files, 'src/lib/utils.ts', { script });
+    assert.equal(r.mode, 'targeted');
+    if (process.platform === 'win32') assert.ok(r.groups.length > 1, 'one line of 17000 characters until v0.13.2: a bash syntax error');
+    assert.ok(r.groups.every((g) => g.cmd === 'bash' && g.args[1].length <= (process.platform === 'win32' ? 7000 : 120000)));
+    assert.deepEqual(r.groups.flatMap((g) => [...g.args[1].matchAll(/'([^']+)'/g)].map((m) => m[1])).sort(), [...many].sort());
+  }
+  const deep = { 'src/a.js': '' };
+  for (let i = 0; i < 1200; i++) deep[`test/some/deep/folder/of/tests/number-${i}.test.js`] = "import '../../../../../../src/a.js'";
+  const r = plan(deep, 'src/a.js');
+  assert.ok(r.groups.every((g) => [g.cmd, ...g.args].join(' ').length < 32000 || process.platform !== 'win32'));
+  assert.equal(new Set(filesOf(r)).size, 1200);
+});
+
+test('the scanner: comments, regular expressions, nested templates and text it cannot follow', () => {
+  const texts = (src) => stringsOf(src).strings.map((s) => s.text.replace(/\0/g, '*'));
+  assert.deepEqual(texts("// don't\nconst a = 'x'; /* 'y' */ const b = \"z\";"), ['x', 'z']);
+  assert.deepEqual(texts("const re = /['\"`]/g; const a = s.split(/\\/'/)[0] / 2; const b = 'x';"), ['x']);
+  assert.deepEqual(texts('const a = `one ${two ? `in ${three}` : \'four\'} five`; const b = \'x\';').sort(), ['four', 'in *', 'one * five', 'x']);
+  assert.equal(stringsOf("a('x') // b('y')\n").code.trim(), "a('x')");
+  // a template that never ends: read as all that stands between two quote characters, so nothing is lost
+  assert.ok(texts("const a = `never; import x from './x.js';").includes('./x.js'));
+});
+
+test('reachOf: the root package by its own name, a nested one by its folder or its name', () => {
+  const files = { 'src/a.js': '', 'pkg/src/b.js': '', 'test/self.test.js': "import { a } from 'my-pkg'", 'test/dir.test.js': "require('../pkg')", 'test/named.test.js': "import '@me/pkg/deep'", 'test/npm.test.js': "import 'left-pad'", 'src/left-pad.js': '' };
+  const g = reachOf({ files: Object.keys(files), packages: [{ dir: '', name: 'my-pkg', deps: ['left-pad', '@me/pkg'] }, { dir: 'pkg', name: '@me/pkg' }], readFile: (f) => files[f], isTest: isTestFile });
+  assert.deepEqual([...g.closure('src/a.js')], ['src/a.js', 'test/self.test.js']);
+  assert.deepEqual([...g.closure('pkg/src/b.js')].sort(), ['pkg/src/b.js', 'test/dir.test.js', 'test/named.test.js']);
+  assert.deepEqual([...g.closure('src/left-pad.js')], ['src/left-pad.js', 'test/self.test.js']);
+});
+
+// the net under the rules above, over this repository itself: no test that imports a file, directly or through others, is ever
+// left out for it
+test('every test of this repository that imports a file, through any number of files, is in the choice for that file', () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  const files = ['bin', 'lib', 'mod', 'scripts', 'test'].flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true }).map((f) => `${d}/${String(f).split(path.sep).join('/')}`)).filter((f) => /\.m?jsx?$/.test(f) && !f.includes('node_modules'));
+  const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+  const importers = new Map(files.map((f) => [f, new Set()]));
+  for (const f of files) for (const [, p] of read(f).matchAll(/^(?:import|export)\b[^'"`]*['"](\.[^'"]+)['"]/gm)) importers.get(path.posix.join(path.posix.dirname(f), p))?.add(f);
+  const g = reachOf({ files, readFile: read, isTest: isTestFile });
+  let pairs = 0;
+  for (const c of files) {
+    const seen = new Set([c]);
+    for (const y of seen) for (const f of importers.get(y)) seen.add(f);
+    const got = g.closure(c);
+    const missed = [...seen].filter((f) => !got.has(f));
+    assert.deepEqual(missed, [], c);
+    pairs += seen.size;
+  }
+  assert.ok(pairs > 5000, String(pairs));
+});

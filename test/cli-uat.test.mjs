@@ -426,7 +426,7 @@ test('F1: ask --sign asks for the rows that wait for a signature; uat sign signs
   assert.equal(parseUat(before).tests[1].result, 'pending', 'nothing signed so far');
   // the owner's Accept signs test 2, and only test 2
   assert.equal((await cmd('ask', '3', '--sign', '2', ...Q)).code, 0);
-  assert.equal((await cmd('answer', '3', 'ask-5', '--option', '1', '--by', 'telegram')).code, 0);
+  assert.equal((await cmd('answer', '3', 'ask-5', '--option', '1', '--by', 'pane')).code, 0);
   // the row changed after the owner was asked: nothing is signed until it is as they saw it
   fs.writeFileSync(uatFile, before.replace('expected: the release is signed', 'expected: the contract is signed'));
   [code, line] = await sign('ask-5');
@@ -440,7 +440,7 @@ test('F1: ask --sign asks for the rows that wait for a signature; uat sign signs
   assert.equal(line, 'signed 1 row(s) in .planning/phases/03-demo/03-UAT.md: 2 (owner answer ask-5)');
   const tests = parseUat(fs.readFileSync(uatFile, 'utf8')).tests;
   assert.deepEqual([tests[1].result, tests[1].fields.source, tests[1].fields.class], ['pass', 'owner', 'D']);
-  assert.match(tests[1].fields.signed, /^owner answer ask-5 \(telegram, \d{4}-\d\d-\d\dT[\d:.]+Z\)$/);
+  assert.match(tests[1].fields.signed, /^owner answer ask-5 \(pane, \d{4}-\d\d-\d\dT[\d:.]+Z\)$/);
   assert.deepEqual([tests[0].fields.source, tests[0].fields.harness], ['turbo-uat', 'static']);
   assert.equal(await p.run('owner-request', '3', '--json'), 0);
   assert.equal(JSON.parse(p.lines.at(-1)).needsOwner, false);

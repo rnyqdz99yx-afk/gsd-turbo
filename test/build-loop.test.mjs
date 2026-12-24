@@ -2500,9 +2500,9 @@ test('v0.11.7: the rerun alone off (build.flake_rerun: false), or a red that sta
 // one day, and 50 full runs in one phase: neither the build's log nor the card said why
 test('a red that cannot run again alone, and tests that always run whole: the log and the card say why, once', async (t) => {
   const r = await loopRig(t, {
-    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b') },
+    plans: { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { deps: ['05-01'], wave: 2 }) },
     config: { test: { full: 'node --test && node -e 0' } },
-    slices: { '05-01': { files: files('a') }, '05-02': { files: files('b', { value: 1, expect: 2 }), after: '05-01' } },
+    slices: { '05-01': { files: files('a') }, '05-02': { files: files('b', { value: 1, expect: 2 }) } },
     script: { fixes: [{ files: {}, result: 'nothing to change' }] },
   });
   const cards = [];

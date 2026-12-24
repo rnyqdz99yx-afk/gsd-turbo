@@ -79,6 +79,32 @@ test('runPreflight: a ready machine runs only the check; else the command once, 
   assert.deepEqual(alone.calls.map((c) => c[1]), ['up', 'up', 'up']);
 });
 
+test('runPreflight: a check that waits by itself for services that are down leaves the start command its time', async () => {
+  let t = 0;
+  let up = false;
+  const calls = [];
+  const step = async (name, command, ms) => {
+    calls.push([name, ms]);
+    if (name === 'command') {
+      if (ms < 8000) return { code: 124 };
+      t += 8000;
+      up = true;
+      return { code: 0 };
+    }
+    if (!up) t += ms;
+    return { code: up ? 0 : 124 };
+  };
+  const clock = { step, now: () => t, sleep: async (ms) => { t += ms; } };
+  assert.deepEqual(await runPreflight({ command: 'docker compose up -d', check: 'npx wait-on tcp:5432', timeoutSeconds: 120 }, clock), { ok: true });
+  assert.deepEqual(calls, [['check', 15000], ['command', 105000], ['check', 97000]]);
+  // after a red run there is only the check, with all the time
+  t = 0;
+  up = true;
+  calls.length = 0;
+  await runPreflight({ command: 'up', check: 'ready', timeoutSeconds: 120 }, { ...clock, once: true });
+  assert.deepEqual(calls, [['check', 120000]]);
+});
+
 test('runPreflight: the time limit, a step that cannot start, and once', async () => {
   const never = rig({ check: [2], command: [0] });
   const r = await runPreflight({ ...PF, timeoutSeconds: 5 }, { ...never, pollMs: 1000 });

@@ -256,6 +256,16 @@ test('an index behind a path no file of the project ends in: an alias turbo cann
   assert.match(main.groups[0].args[1], /'test\/x\.test\.ts'/, 'the package itself, by its main file');
 });
 
+test('a build\'s folder that git tracks elsewhere, a fixture\'s, does not stand for the package\'s own', () => {
+  const files = { 'src/index.ts': "import './run'; import './cli';", 'src/run.ts': '', 'src/cli.ts': "import './run';", 'src/run.test.ts': "import './run';", 'test/fixtures/pkg/dist/index.js': '', 'test/fixtures/pkg/dist/cli.js': '', 'test/fixtures/fixture.test.ts': "import './pkg/dist/index.js'; import './pkg/dist/cli.js';" };
+  for (const say of ["import { x } from '../dist/index.js';", "import { x } from '../dist/cli.js';", "spawnSync('node', ['dist/index.js']);", "spawnSync('node', ['dist/cli.js']);"]) {
+    const all = { ...files, 'test/x.test.ts': say };
+    assert.deepEqual(vitestOf(all, 'src/run.ts'), ['src/run.test.ts', 'test/x.test.ts'], say);
+  }
+  // and the fixture's own still leads to a test that names it so, from a folder nobody can read
+  assert.deepEqual(vitestOf({ ...files, 'test/x.test.ts': "read(path.join(FIXTURE, 'dist', 'index.js'));" }, 'test/fixtures/pkg/dist/index.js'), ['test/fixtures/fixture.test.ts', 'test/x.test.ts']);
+});
+
 test('what a build makes, named without its extension, leads to its source', () => {
   const files = { 'src/cli.ts': "import './run';", 'src/run.ts': '', 'src/run.test.ts': "import './run';", 'src/menu.ts': '', 'src/menu.test.ts': "import './menu';" };
   for (const say of ["const cli = require('../dist/cli');", "import { main } from '../build/cli';", "require(path.join(__dirname, '..', 'dist', 'cli'));", "spawnSync('node', ['dist/cli']);"]) {

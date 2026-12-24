@@ -51,6 +51,16 @@ test('adopt scan prints the overview; --json the overview object; refusals exit 
   assert.match(r.stderr, /^refused: uncommitted changes: mine\.txt: /m);
 });
 
+// Hunt of 2026-12-24: a build goes on after the first turbo-run stop until its sessions end, and adopt did not ask
+test('adopt scan refuses while a build of the project runs, whatever supervisor.json says', async () => {
+  const p = adoptProject({ config: QUIET });
+  const now = new Date().toISOString();
+  write(p.root, '.planning/turbo/locks/build-run-p2.json', JSON.stringify({ pid: process.pid, token: 'x', startedAt: now, beat: now }));
+  const r = await run(['adopt', 'scan'], p.root);
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.stderr, /^refused: the build of phase 2 is running: stop the run \(turbo-run stop, once\) and wait until its running sessions have ended$/m);
+});
+
 test('adopt is the owner\'s: refused in a lane; a wrong answer or a missing plan sha is a usage error (exit 2)', async () => {
   const p = adoptProject({ config: QUIET });
   let r = await run(['adopt', 'scan'], p.root, { ...env(p.root), TURBO_LANE: '1' });

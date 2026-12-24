@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpGitRepo } from './helpers/tmp.mjs';
-import { ADOPT_REL, currentPhase, formatOverview, phaseList, phaseStates, scanProject } from '../lib/adopt.mjs';
+import { ADOPT_REL, currentPhase, formatOverview, phaseList, phaseStates, scanProject, supervisorState } from '../lib/adopt.mjs';
 
 // The journal's milestone (spec §4.2): 24 and 31 checked off with a stale or missing verification, 32 built but not
 // checked off, 33 half built, 34 planned (chunked, one plan of two written), 35 discussed, 36 empty, 37 done.
@@ -90,6 +90,23 @@ test('every refusal is listed at once, one line each', () => {
   assert.equal(r.refused.length, expect.length, r.refused.join('\n'));
   expect.forEach((re, i) => assert.match(r.refused[i], re));
   assert.equal(r.overview, null);
+});
+
+// Hunt of 2026-12-24: adopt rewrote the ROADMAP and GSD's config and committed in a checkout where a session of turbo
+// still worked: the one lane of checkout mode, which supervisor.json names in lane, not in lanes; and a build, which goes
+// on after the first stop until its sessions end
+test('supervisorState sees the lane of checkout mode beside the lanes of the slots; one whose session is gone counts in neither', () => {
+  const ask = (sup, ids) => supervisorState({ sup, alive: false, attended: [], listAgents: () => ids.map((id) => ({ id })), isAlive: () => true }).lanes;
+  assert.deepEqual(ask({ lane: { phase: '3', sessionId: 'aaaa1111' } }, ['aaaa1111']), ['3']);
+  assert.deepEqual(ask({ lane: { phase: '3', sessionId: 'aaaa1111' } }, []), []);
+  assert.deepEqual(ask({ lane: null, lanes: { 1: { phase: '4', sessionId: 'bbbb2222' } } }, ['bbbb2222']), ['4']);
+});
+
+test('a build or a slicing ahead that still works refuses adopt, with what to do; the supervisor that runs is named once', () => {
+  const root = project();
+  const busy = 'the build of phase 33 is running';
+  assert.deepEqual(scanProject(root, { deps: deps(root, { sup: { busy } }) }).refused, [`${busy}: stop the run (turbo-run stop, once) and wait until its running sessions have ended`]);
+  assert.equal(scanProject(root, { deps: deps(root, { sup: { alive: true, pid: 42, busy: 'the supervisor of this project is running' } }) }).refused.length, 1);
 });
 
 test('a dirty tree is accepted only inside an adopt that stopped before its commit, or turbo run files', () => {

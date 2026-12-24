@@ -5,7 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { NO_WAY_LINE, briefText, capPage, nextSteps, spans } from '../lib/brief.mjs';
+import { NOT_READ_AT_START, NO_WAY_LINE, briefText, capPage, nextSteps, spans } from '../lib/brief.mjs';
 import { buildProject } from './helpers/build-fake.mjs';
 import { setManager } from './helpers/fake-gsd.mjs';
 import { fakeSlot } from './helpers/slots.mjs';
@@ -156,6 +156,16 @@ test('briefText is one page: the milestone, turbo now, the questions, the newest
   // GSD did not answer: said, and the rest still stands
   const bare = briefText({ project: 'app', at: '2026-11-19T12:34:56.000Z', turbo: '0.9.0', gsd: 'not found', supervisor: { running: false }, phasesError: 'gsd-core not found (run turbo-run doctor)' });
   assert.match(bare, /## Milestone\n\n- GSD did not list the phases: gsd-core not found \(run turbo-run doctor\)\n\n## Turbo now\n\n- no status\n\n## Next\n\n- nothing waits\n$/);
+});
+
+// Hunt of 2026-12-24: the page of a session start said «nothing waits» with phases open, since it had not read them
+test('a session start that did not read the phases says so in Next and for the notes, never that nothing waits', () => {
+  const at = (o = {}) => briefText({ project: 'app', at: '2026-12-24T10:00:00.000Z', turbo: '0.13.1', gsd: 'x', supervisor: { running: false }, phases: [], phasesError: NOT_READ_AT_START, ...o });
+  assert.match(at(), /## Next\n\n- the phase list was not read: run turbo-run brief before you decide what is next\n$/);
+  assert.match(at(), /\n## Standing notes\n\n- not looked at \(the phase list was not read\): turbo-run brief shows /);
+  assert.match(at({ stoppedByUser: true }), /## Next\n\n- the user stopped the run: start it only when they say so; the phase list was not read: /);
+  assert.match(at({ supervisor: { running: true } }), /## Next\n\n- the supervisor runs: nothing to do until it asks/);
+  assert.ok(!at({ questions: [{ id: 'ask-1', phase: '3', question: 'Which?' }] }).includes('before you decide'), 'what waits is said as before');
 });
 
 test('v0.9.2: the brief names no owner request file of a closed phase, in its own list or in the status lines', () => {

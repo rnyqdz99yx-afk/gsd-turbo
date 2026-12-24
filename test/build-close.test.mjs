@@ -489,6 +489,21 @@ const MAIN_Q = {
 // (third review: a line of its own, so a long config path never cuts it at the card's cap on a details line)
 const SLOT_CLAUSE = 'in this lane slot a change of that turbo config must be committed here: the close step does not take in the main branch over an uncommitted change';
 
+// v0.13.2: the verify card said that Go on fits a goal that waits for a live step, and recommended one more round
+test('the verify card recommends Go on when every goal left waits for a live step or the owner, one more round when one is code (v0.13.2)', () => {
+  const card = (truths, more = {}, lang = 'en') => haltQuestion('verify', { phase: '5', lang, facts: { gaps: truths.map((truth) => ({ status: 'failed', truth })), rounds: 1, ...more } });
+  const live = ['EXECUTION-ONLY: the release answers its users', 'The owner checks the live page on production', 'OWNER ONLY: the new key is in place'];
+  for (const lang of ['en', 'ru']) {
+    const q = card(live, {}, lang);
+    assert.equal(q.options[q.recommended - 1].label, lang === 'ru' ? 'Дальше' : 'Go on');
+    assert.match(q.context, lang === 'ru' ? /ещё один круг доработки её не закроет/ : /one more round of work cannot close it/);
+    laneQuestion({ ...q, phase: '5', id: 'ask-1', lang });
+  }
+  assert.equal(card([...live, 'the greeting is trimmed']).recommended, 1);
+  assert.equal(card(live, { variant: 'unsigned', by: 'agent' }).recommended, 1, 'there only the owner\'s own answer counts');
+  assert.equal(card(live, { issues: ['1. the page shows'] }).recommended, 1);
+});
+
 test('#42: the card of a full run red only in tests red before the phase: plain words in both languages, the ways out, no machine line; the base and the config in the details', () => {
   for (const [lang, n, slot] of [['en', 1, false], ['en', 105, false], ['en', 105, true], ['ru', 1, false], ['ru', 105, false], ['ru', 1, true]]) {
     {

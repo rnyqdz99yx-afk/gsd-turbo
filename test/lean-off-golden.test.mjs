@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { WINDOW_RULE, WINDOW_RULE_LINE, laneSystemPrompt } from '../lib/lane-prompt.mjs';
+import { DELETE_RULE, WINDOW_RULE, WINDOW_RULE_LINE, laneSystemPrompt } from '../lib/lane-prompt.mjs';
 import { fanoutJobs, prologueJobs } from '../lib/phase-jobs.mjs';
 import { sha256, stripLean } from './helpers/lean.mjs';
 
@@ -101,6 +101,10 @@ const PROMPT_SINCE_STAGE5 = [[
 ], [
   // v0.11.7: the no-window rule, a line of its own, handed on to every subagent (as the WINDOW_LINE of the skills)
   `\n${WINDOW_RULE_LINE}`,
+  '',
+], [
+  // v0.13.1 (#55): the rule on deletes ends the temporary-files rule
+  ` ${DELETE_RULE}`,
   '',
 ]];
 const promptText = (opts) => PROMPT_SINCE_STAGE5.reduce((s, [now, was]) => s.split(now).join(was), laneSystemPrompt(opts));

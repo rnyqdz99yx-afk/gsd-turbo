@@ -122,6 +122,17 @@ test('autoTick stamps a question without askedAt and counts from then; off at 0;
   assert.equal((await autoTick(ctx, later(500))).length, 2);
 });
 
+test('the time the machine slept is no wait: the owner has the whole time again after the waking (v0.13.2)', async () => {
+  const { root, ctx } = project();
+  assert.deepEqual(await autoTick(ctx, later(1)), []);
+  // asleep from the second minute on, for ten hours
+  ctx.wokeAt = Number(later(600));
+  assert.deepEqual(await autoTick(ctx, later(600.5)), []);
+  assert.deepEqual(await autoTick(ctx, later(659)), []);
+  assert.deepEqual(readAnswers(root, '32'), []);
+  assert.equal((await autoTick(ctx, later(660))).length, 2);
+});
+
 test('a stop restarts the clock; a stopped verification is approved with the evidence condition; a stop-time question is never taken', async () => {
   const { root, ctx } = project();
   stopQuestion(root, '32', '32-10-t3', { agentId: 'a1', now: later(50) });

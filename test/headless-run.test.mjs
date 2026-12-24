@@ -226,6 +226,26 @@ test('a resumed session: a background command an earlier run left without a noti
   assert.equal(r.waiting, 'nothing: no tool call in flight and no background command running');
 });
 
+// v0.13.2: a background command that ends after the session's question gives it one more turn, whose remark («the command
+// ended, nothing changes») is the run's result: the question was lost, and the builder was told to finish without its answer.
+test('runSession keeps the owner question when a notice gave the session one more turn after it; work done after it takes it back', async (t) => {
+  const { cwd, f, env, deps } = setup(t);
+  const asked = 'Slice blocked.\n## OWNER QUESTION\nQuestion: Which port?\nOptions:\n1. 8080 — free (recommended)\n2. 80 — needs admin';
+  const one = usage(1, 1, 1);
+  f.set({ turns: [{ result: asked, usage: one }], result: 'The background command ended; nothing changes.' });
+  let r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.equal(r.ownerQuestion?.question, 'Which port?');
+  assert.equal(r.result, 'The background command ended; nothing changes.');
+  // the latest question stands
+  f.set({ turns: [{ result: asked, usage: one }, { result: asked.replace('Which port?', 'Which host?'), usage: one }] });
+  r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.equal(r.ownerQuestion?.question, 'Which host?');
+  // it went on by itself after the question: no question any more
+  f.set({ turns: [{ result: asked, usage: one }, { result: 'Took 8080.', usage: one, tool: true }], result: 'Done.' });
+  r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.equal(r.ownerQuestion, null);
+});
+
 // v0.13.2: the entry Claude Code writes for a usage stop carries the reset as a number (quotaLimits.resetsAt, 2.1.332 on),
 // which no wording of the sentence can hide
 test('runSession takes the reset of a usage stop from Claude Code\'s own entry in the transcript, never from an older run\'s', async (t) => {

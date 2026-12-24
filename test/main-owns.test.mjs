@@ -183,6 +183,40 @@ test('a deleted answer, a folder in other letters, a link in its place and a fil
   assert.equal(read(q.root, `${ANSWERS}/p5.json`), answer('Wait'));
 });
 
+// what the branch of phase 3 holds in git, without a file in its slot: the disk of this machine may know the name otherwise
+function commitBlobs(p, files) {
+  for (const [rel, text] of Object.entries(files)) {
+    p.writeSlot('scratch.txt', text);
+    const sha = p.inSlot('hash-object', '-w', 'scratch.txt');
+    fs.rmSync(path.join(p.slot, 'scratch.txt'));
+    p.inSlot('-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${sha},${rel}`);
+  }
+  p.inSlot('commit', '-q', '-m', 'chore: more');
+  return p.inSlot('rev-parse', 'HEAD');
+}
+
+test('the short name of Windows for a folder or a file of them is the same folder and file: nothing of it reaches the main folder, and the owner is told', async (t) => {
+  if (!fs.existsSync(path.join(project().root, 'PLANNI~1'))) return t.skip('this disk keeps no short names');
+  for (const files of [
+    // git wrote these through the short name into the real folder, and nobody heard of it
+    { 'PLANNI~1/turbo/answers/p6.json': answer('Publish', 'telegram'), 'PLANNI~1/turbo/run/build-p9.json': '{}\n' },
+    { 'planni~1/turbo/config.json': config({ autonomy: 'max' }), '.planning/turbo/CONFIG~1.JSO': config({ autonomy: 'max' }) },
+  ]) {
+    const p = project({ [`${ANSWERS}/p5.json`]: answer('Wait') });
+    finishPhase(p);
+    reportReady(p);
+    reportReadyAsOlder(p, commitBlobs(p, { ...files, 'PLANNI~1/phases/note.md': 'the phase\'s own\n' }));
+    const { r, notes, logs } = await mergeNow(p);
+    assert.equal(fs.existsSync(path.join(p.root, '.planning', 'turbo', 'answers', 'p6.json')), false);
+    assert.equal(fs.existsSync(path.join(p.root, '.planning', 'turbo', 'run', 'build-p9.json')), false);
+    assert.equal(r.outcome, 'merged', r.reason);
+    assert.equal(read(p.root, CONFIG), config());
+    assert.equal(read(p.root, '.planning/phases/note.md'), 'the phase\'s own\n', 'only those files: the rest of the branch comes along');
+    assert.deepEqual(notes.map(([k]) => k), ['mainsKept']);
+    for (const f of Object.keys(files)) assert.ok(logs.some((l) => /copy stands/.test(l) && l.includes(f)), f);
+  }
+});
+
 test('a config that is no config on the branch, or is gone there, is the main branch\'s again', async () => {
   for (const text of ['[]\n', '{ "autonomy": "max"', null]) {
     const p = project();

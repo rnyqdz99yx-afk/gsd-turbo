@@ -8,7 +8,7 @@ import { LEAN_KEYS, leanApply, leanChanges } from '../lib/lean.mjs';
 import { setManager } from './helpers/fake-gsd.mjs';
 import { jargonIn, plainWords } from '../lib/questions.mjs';
 import { analysisFile } from '../lib/annotate.mjs';
-import { ADOPT_REL, AdoptRefused, AdoptUsage, adoptPlan, adoptQuestions, applyAdopt, formatOverview, formatPlan, parseAnswers, readReverified, reverifyResult } from '../lib/adopt.mjs';
+import { ADOPT_REL, AdoptRefused, AdoptUsage, adoptPlan, adoptQuestions, adoptReport, applyAdopt, formatOverview, formatPlan, parseAnswers, readReverified, reverifyResult } from '../lib/adopt.mjs';
 
 const GOOD = {
   phases: { 2: { areas: ['src/api/**'], gates: [], confidence: 'high' }, 3: { areas: ['web/**'], gates: ['owner-live'], confidence: 'high' }, 4: { areas: ['docs/**'], gates: [], confidence: 'high' } },
@@ -133,6 +133,20 @@ test('formatPlan prints an answered question as its answer, never as an open que
   const answered = formatPlan(adoptPlan(p.root, { answers: { 'stale-closed': 'keep' }, deps: p.deps }));
   assert.equal(answered[0], 'answered: stale-closed=keep');
   assert.ok(!answered.some((l) => l.startsWith('question ')), answered.join('\n'));
+});
+
+// Hunt of 2026-12-24: a pytest project moved over by /turbo-adopt heard nothing of the missing test command: its phases
+// were merged without a test, and the full run at the end was `npm test` in a project without package.json
+test('a project without a known test command: the plan and the report say so; one whose GSD names a command is silent', () => {
+  const none = adoptProject({ files: { 'package.json': 'no json' } });
+  const p = adoptPlan(none.root, { answers: { 'stale-closed': 'keep' }, deps: none.deps });
+  assert.equal(p.noTests, 'package.json cannot be parsed');
+  const line = 'no full test command is known (package.json cannot be parsed): set `test.full` in `.planning/turbo/config.json` (for example `pytest -q`), then run `turbo-run init` once more; until then turbo cannot test what it merges';
+  assert.ok(formatPlan(p).includes(line), formatPlan(p).join('\n'));
+  const report = adoptReport(none.root, { plan: p, record: null, commit: null });
+  assert.ok(report.indexOf(line) > report.indexOf('## What is left for you'), report.join('\n'));
+  const known = adoptProject();
+  assert.equal(adoptPlan(known.root, { answers: { 'stale-closed': 'keep' }, deps: known.deps }).noTests, null);
 });
 
 // the project's own test.full stays (lib/project-init.mjs fullBesideGsd): the change list names the command left out

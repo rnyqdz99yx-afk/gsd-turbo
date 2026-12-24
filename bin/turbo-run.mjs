@@ -48,7 +48,7 @@ import { laneForPhase, laneLabel, lanesSummary, setupLines, supervisorLanes } fr
 import { loadLanePlugins } from '../lib/lane-plugins.mjs';
 import { findStrays, strayWatch } from '../lib/strays.mjs';
 import { IntegrateRefused, droppedLine, readyRecord } from '../lib/integrate.mjs';
-import { readParked, startParkedWarning } from '../lib/park.mjs';
+import { noSuchPhase, readParked, startParkedWarning } from '../lib/park.mjs';
 import { ANNOTATE_USAGE, JOB_USAGE, jobLaneStatus, runAnnotateCommand } from '../lib/cli-jobs.mjs';
 import { KNOWN_PREFIXES, answersInLine, knownAhead, knownLine, runAwayCommand } from '../lib/away.mjs';
 import { autoAnswers, readAway } from '../lib/away-state.mjs';
@@ -1884,6 +1884,14 @@ async function main() {
       refuseInLane('resume');
       const [phase] = pos;
       if (!root || !phase || !PHASE_ID.test(phase)) die(RESUME_USAGE);
+      const unknown = noSuchPhase(root, normalizePhaseId(phase), {
+        loadPhases: () => {
+          const core = gsdCoreDir(root);
+          if (!core) throw new Error('gsd-core not found');
+          return loadPhases(root, core).phases;
+        },
+      });
+      if (unknown) die(`turbo-run resume: ${unknown}`);
       return resumePhase(root, normalizePhaseId(phase), args.includes('--start'));
     }
     case 'attend': {

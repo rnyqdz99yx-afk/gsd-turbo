@@ -82,6 +82,24 @@ test('--project names the project a folder lies in; a folder in none, or one tha
   assert.deepEqual([files(none), files(elsewhere)], [[], []]);
 });
 
+// Hunt of 2026-12-24: `note 44.1` for 44.10 and `resume 4 --start` for 41 said that it was done
+test('park, note and resume refuse a phase the milestone does not have, naming the open ones; one that is there passes', () => {
+  const root = tmpDir('no-such-phase');
+  fs.mkdirSync(path.join(root, '.planning', 'turbo', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.planning', 'ROADMAP.md'), '# Roadmap\n\n### Phase 2: Api\n**Goal**: x\n');
+  const row = (number, o = {}) => ({ number, name: `P${number}`, dep_phases: [], phase_complete: false, roadmap_complete: false, implementation_complete: false, plan_count: 0, summary_count: 0, has_context: false, is_active: false, verification_status: null, disk_status: 'empty', ...o });
+  fakeGsdCore(root, { manager: { milestone_version: 'v1', phases: [row('1', { phase_complete: true, verification_status: 'passed' }), row('2'), row('44.10')] } });
+  const before = files(root);
+  for (const cmd of [['park', '44.1'], ['note', '44.1', 'the fix is in'], ['resume', '44.1'], ['resume', '4', '--start']]) {
+    const r = any(cmd, root);
+    assert.equal(r.status, 1, `${cmd.join(' ')}: ${r.stdout}${r.stderr}`);
+    assert.equal(r.stderr, `turbo-run ${cmd[0]}: there is no phase ${cmd[1]} in this milestone (open: 2, 44.10); nothing was done\n`);
+    assert.deepEqual([r.stdout, files(root)], ['', before], cmd.join(' '));
+  }
+  // by GSD's list, and by the ROADMAP alone
+  for (const phase of ['44.10', '2']) assert.equal(any(['note', phase, 'the fix is in'], root).status, 0, phase);
+});
+
 test('status, brief and view leave no file in a GSD project that never used turbo', () => {
   const root = tmpDir('plain-gsd');
   fs.mkdirSync(path.join(root, '.planning'));

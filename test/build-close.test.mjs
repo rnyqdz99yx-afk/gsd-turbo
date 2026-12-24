@@ -942,6 +942,24 @@ test('close in a checkout: a requirement row with a note in its Status stays as 
   assert.equal(r.git('status', '--porcelain', '--untracked-files=no', '--', '.planning/REQUIREMENTS.md'), '', 'what was put back is what the close committed');
 });
 
+test('close in a checkout: requirements GSD marks Complete while a live check of the phase is deferred are named (v0.13.2)', async (t) => {
+  const h = {};
+  const gsd = (args, { json = true } = {}) => {
+    const core = gsdCoreDir(h.root);
+    const out = json ? runGsdJson(core, args, { cwd: h.root }) : gsdText(core, h.root, args);
+    const req = path.join(h.root, '.planning', 'REQUIREMENTS.md');
+    if (args[1] === 'phase.complete') fs.writeFileSync(req, fs.readFileSync(req, 'utf8').replaceAll('| Phase 5 | Pending |', '| Phase 5 | Complete |'));
+    return out;
+  };
+  const r = await closeRig(t, { deps: { gsd }, setup: (x) => {
+    h.root = x.root;
+    x.write(`${REL}/05-UAT.md`, ['## Tests', '', '### 1. the phone shows it', 'result: skipped', 'reason: "Deferred follow-up: the owner\'s live check"', ''].join('\n'));
+    x.commit('docs: uat');
+  } });
+  assert.equal(await runStep(r.ctx, 'close'), 'done');
+  assert.equal(r.ctx.state.steps.close.why, 'GSD marked 2 requirement(s) Complete although 1 check(s) or goal(s) of the phase are still open (deferred, or accepted as they are): DEMO-01, DEMO-02');
+});
+
 // A slot of phase 5 (Stage 4 L0's helpers) with the build state's B4 fields, gsd-tools answered by a stub.
 // files: more files of the main checkout; deps: build deps over the rig's.
 async function slotRig(t, { integrate = null, turbo = {}, script = {}, gsd: gsdFake = null, files = {}, deps = {} } = {}) {

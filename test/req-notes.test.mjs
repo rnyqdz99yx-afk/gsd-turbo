@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { keepRequirementNotes, keptLine, restoreNotes } from '../lib/req-notes.mjs';
+import { keepRequirementNotes, keptLine, openChecks, openLine, restoreNotes } from '../lib/req-notes.mjs';
 import { slicePhase, compactPlan } from './helpers/slices.mjs';
 import { summaryText } from './helpers/build-fake.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
@@ -57,7 +57,7 @@ test('the Status column is found by its header, wherever it stands; an already t
 
 test('keepRequirementNotes wraps the close: the file is put back, the rows are named; no file, nothing to do', () => {
   const root = tmpDir('req-notes');
-  assert.deepEqual(keepRequirementNotes(root, () => 'closed'), { result: 'closed', kept: [] });
+  assert.deepEqual(keepRequirementNotes(root, () => 'closed'), { result: 'closed', kept: [], ticked: [] });
   fs.mkdirSync(path.join(root, '.planning'));
   const file = path.join(root, '.planning', 'REQUIREMENTS.md');
   fs.writeFileSync(file, before('\n'));
@@ -69,6 +69,23 @@ test('keepRequirementNotes wraps the close: the file is put back, the rows are n
   fs.writeFileSync(file, before('\n'));
   assert.throws(() => keepRequirementNotes(root, () => { fs.writeFileSync(file, closed('\n')); throw new Error('boom'); }), /boom/);
   assert.equal(fs.readFileSync(file, 'utf8'), closed('\n'));
+});
+
+// v0.13.2: a phase closed with its live checks deferred: GSD marked its requirements Complete, and nothing said so
+test('a close that marks requirements Complete while checks of the phase are open names them (v0.13.2)', () => {
+  const root = tmpDir('req');
+  const dir = path.join(root, '.planning', 'phases', '05-demo');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(root, '.planning', 'REQUIREMENTS.md');
+  fs.writeFileSync(file, before('\n'));
+  const { ticked } = keepRequirementNotes(root, () => fs.writeFileSync(file, closed('\n')));
+  assert.deepEqual(ticked, ['DEMO-02'], 'not the row put back, not one of another phase');
+  assert.equal(openLine(ticked, openChecks(dir)), '', 'nothing is open');
+  fs.writeFileSync(path.join(dir, '05-UAT.md'), '## Tests\n\n### 1. a\nresult: pass\n\n### 2. b\nresult: skipped\nreason: "Deferred follow-up: the owner\'s live check"\n');
+  fs.writeFileSync(path.join(dir, '05-VERIFICATION.md'), '---\nstatus: passed\noverrides:\n  - must_have: "the release is live"\n    reason: "later"\n---\n');
+  assert.equal(openLine(ticked, openChecks(dir)), 'GSD marked 1 requirement(s) Complete although 2 check(s) or goal(s) of the phase are still open (deferred, or accepted as they are): DEMO-02');
+  assert.equal(openLine([], 2), '');
+  assert.equal(openChecks(path.join(root, 'nowhere')), 0);
 });
 
 // The installed GSD closes the phase: 1.22 (#6293) advances the noted row and drops the note, 1.16–1.21 leave it.

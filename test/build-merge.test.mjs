@@ -836,6 +836,14 @@ test('a time at the end of a test\'s own name stays: two tests are two, and vite
   assert.deepEqual([...passingTests('✔ waits 5s (5001.2ms)\n  ✓ waits 30 ms (31 ms)\n ✓ holds 2s 2001ms\nok 4 - gives up after 5s\n')], ['waits 5s', 'waits 30 ms', 'holds 2s', 'gives up after 5s']);
 });
 
+// a node that prints a red suite marked todo as «not ok … # TODO» (subtestsFailed): no red test, and its block says nothing of
+// the red test before it, which went for a suite and was lost
+test('TAP: the block of a red todo suite never takes the red test before it away', () => {
+  const block = (at, type) => ['  ---', `  location: '/r/test/a.test.js:${at}:1'`, `  failureType: '${type}'`, '  ...'];
+  const tap = ['not ok 1 - opens', ...block(3, 'testCodeFailure'), 'not ok 2 - later # TODO', ...block(5, 'subtestsFailed'), 'not ok 3 - closes', ...block(9, 'testCodeFailure')].join('\n');
+  assert.deepEqual(failingTests(tap, { roots: ['/r'] }).filter((x) => !x.includes(' > ')), ['closes', 'opens']);
+});
+
 // v0.13.2: the card and the log counted two red tests for one («Red tests now: 2»)
 test('TAP: a suite closed by the failure of a test in it is no red test of its own; one that failed itself is', () => {
   const at = (n, type) => ['  ---', `  type: '${type}'`, `  location: 'test/a.test.mjs:${n}:3'`];

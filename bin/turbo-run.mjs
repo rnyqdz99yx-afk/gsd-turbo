@@ -73,6 +73,7 @@ import { leavePlan } from '../lib/claude-settings.mjs';
 import { NEW_WAY } from '../lib/lead-offer.mjs';
 import { asks, asksHere, deploysItself, journalText, leads, leadsAt, slotsFolderOf, toldOfFull, untoldOfFull, withoutCommands } from '../lib/lead.mjs';
 import { statusWords } from '../lib/status-words.mjs';
+import { refusedToLanes } from '../lib/owner-only.mjs';
 import { chosenWay } from '../lib/workflow-config.mjs';
 import { LIMIT_RESET_USAGE, runLimitResetCommand } from '../lib/limit-reset.mjs';
 import { JOURNAL_USAGE, runJournalCommand } from '../lib/journal.mjs';
@@ -351,6 +352,13 @@ const LANE_LOOKS = new Set(['inbox', 'ask', 'lane-status']);
 // never starts it, since a lane's environment (its TURBO_LANE, its own temp directory) is no daemon's. stop too: from a
 // lane it ended the whole run and counted as the user's own stop, which a led project never starts again by itself.
 const refuseInLane = (cmd) => { if (process.env.TURBO_LANE) die(`refused: ${cmd} is the owner's: a lane never runs it`); };
+// v0.13.4: what changes how turbo works in the project (config, adopt; lean, away and lanes by themselves) is refused to turbo's
+// own sessions by the four signs an answer has (lib/owner-only.mjs). folder: the one the command was given or run in, before a
+// slot is read as its main folder
+const refuseToLanes = (cmd, folder) => {
+  const why = refusedToLanes(folder, process.env, { never: `${cmd} is the owner's: a lane never runs it`, owners: `${cmd} is the owner's` });
+  if (why) die(`refused: ${why}`);
+};
 async function supervisorLook(root, by) {
   try {
     const control = stateRoot(root);
@@ -1688,7 +1696,7 @@ async function main() {
     }
     case 'adopt': {
       // Stage 5 (spec §4, §7): /turbo-adopt's command; the owner's, never a lane's, and it never starts the run
-      refuseInLane('adopt');
+      refuseToLanes('adopt', found);
       return runAdoptCommand(args, { root, out, err: (l) => process.stderr.write(`${l}\n`), supervisorAlive: (sup) => supAlive(sup, pollOf(root)), busy: () => runsHere(root) });
     }
     case 'exec-whatif': {
@@ -1714,6 +1722,7 @@ async function main() {
         out,
         err: (l) => process.stderr.write(`${l}\n`),
         deps: {
+          folder: found,
           loadPhases: () => {
             const core = gsdCoreDir(root);
             if (!core) throw new Error('gsd-core not found');
@@ -1864,10 +1873,7 @@ async function main() {
     }
     case 'config': {
       // v0.12.0 (lib/cli-config.mjs, /turbo-config): the ways of working; a lane may look, never write
-      if (['apply', 'keep', 'agree', 'folder', 'told'].includes(pos[0])) {
-        refuseInLane(`config ${pos[0]}`);
-        if (process.env.TURBO_BUILD_LANE) die(`refused: config ${pos[0]} is the owner's: a build role never runs it`);
-      }
+      if (['apply', 'keep', 'agree', 'folder', 'told'].includes(pos[0])) refuseToLanes(`config ${pos[0]}`, found);
       return runConfigCommand(args, { root, out, deps: { busy: () => runsHere(root), validate: runtimeConfig } });
     }
     case 'wait': {
@@ -1995,6 +2001,7 @@ async function main() {
       const core = gsdCoreDir(root);
       const deps = {
         config,
+        folder: found,
         sup: readJson(supPath(root), null),
         loadPhases: () => {
           if (!core) { process.stderr.write('warn: gsd-core not found: only the questions already built are listed\n'); return []; }

@@ -8,6 +8,7 @@ import { DECISION_PLAN, writePhase } from './helpers/plans.mjs';
 import { fakeSlot } from './helpers/slots.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { writeAttend } from '../lib/attend.mjs';
+import { agree } from './helpers/agree.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { writeJsonAtomic } from '../lib/fsx.mjs';
 import { readInbox } from '../lib/inbox.mjs';
@@ -93,6 +94,57 @@ test('a lane\'s slot is no place for them, but for the sitting the owner holds t
   assert.match((await run(slot, COMMANDS[0])).text, /^answered 32-09-t2: Clerk/);
 });
 
+// v0.13.4: what changes how turbo works in the project looked at the marks in the environment alone
+const SETTINGS = [['config', 'apply', 'full'], ['config', 'keep'], ['adopt'], ['lean', 'apply'], ['lean', 'off'], ['away'], ['away', '--set'], ['back'], ['lanes', 'setup']];
+const cli = (args, { cwd, env = {} }) => {
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 60000, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CODE_SESSION_ID: '', CLAUDE_JOB_DIR: '', TURBO_CONTROL_ROOT: '', ...env } });
+  return { code: r.status, text: r.stdout + r.stderr };
+};
+const REFUSED = /^refused: (?:.*(?:a lane never runs|is a lane slot)|this is the session of the lane)/m;
+test('config, adopt, lean, away and lanes are refused to a build\'s session by either mark and by its own id, and in a lane\'s slot', () => {
+  const root = agree(project());
+  writeJsonAtomic(turbo(root, 'run', 'build-p32.json'), { steps: { review: { state: 'running', session: { id: ROLE, pid: 1 } } } });
+  const { slot } = fakeSlot({ record: { job: { kind: 'phase', phase: '32', state: 'active' } } });
+  agree(project(slot));
+  for (const args of SETTINGS) {
+    for (const env of [{ TURBO_LANE: '1' }, { TURBO_BUILD_LANE: '1' }, { CLAUDE_CODE_SESSION_ID: ROLE }]) {
+      const r = cli(args, { cwd: root, env });
+      assert.equal(r.code, 1, `${args.join(' ')} ${JSON.stringify(env)}: ${r.text}`);
+      assert.match(r.text, env.CLAUDE_CODE_SESSION_ID ? /^refused: this is the session of the lane of phase 32: /m : REFUSED, `${args.join(' ')} ${JSON.stringify(env)}`);
+    }
+    const r = cli(args, { cwd: slot });
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.text, REFUSED, `${args.join(' ')} in a slot`);
+  }
+  assert.equal(fs.existsSync(turbo(root, 'config.json')), false, 'nothing was written');
+  // what only looks stays open to them
+  for (const args of [['config', 'show'], ['lean', 'status']]) assert.doesNotMatch(cli(args, { cwd: root, env: { TURBO_LANE: '1' } }).text, /refused:/, args.join(' '));
+});
+test('config, adopt, lean, away and lanes: every way of the owner stays: a terminal, their own session, a folder below, --project from anywhere, a sitting in the slot', () => {
+  const owner = { CLAUDE_CODE_SESSION_ID: '5e55a0e0-2222-4222-8222-222222222222', CLAUDECODE: '1' };
+  // (a build of the project has run, and its beat is of now: the process table is asked too)
+  const made = () => {
+    const root = agree(project());
+    writeJsonAtomic(turbo(root, 'run', 'build-p32.json'), { steps: { review: { state: 'running', session: { id: ROLE, pid: 1 } } } });
+    const beat = new Date().toISOString();
+    writeJsonAtomic(turbo(root, 'locks', 'build-run-p7.json'), { pid: 4, token: 't', startedAt: beat, beat });
+    fs.mkdirSync(path.join(root, 'src', 'deep'), { recursive: true });
+    return root;
+  };
+  for (const args of SETTINGS) assert.doesNotMatch(cli(args, { cwd: path.join(made(), 'src', 'deep'), env: owner }).text, REFUSED, args.join(' '));
+  for (const way of [(root) => [[], { cwd: root }], (root) => [[], { cwd: root, env: owner }], (root) => [['--project', root], { cwd: tmpDir('elsewhere') }]]) {
+    const root = made();
+    const [more, o] = way(root);
+    const r = cli(['away', '--set', ...more], o);
+    assert.equal(r.code, 0, r.text);
+    assert.ok(fs.existsSync(turbo(root, 'run', 'away.json')), r.text);
+  }
+  const { slot } = fakeSlot({ record: { job: { kind: 'phase', phase: '32', state: 'active' } } });
+  agree(project(slot));
+  writeAttend(slot, '32', {});
+  assert.doesNotMatch(cli(['away'], { cwd: slot }).text, REFUSED);
+});
+
 test('with every mark cleared, a command that runs under the build\'s own process is refused; the process table is read only while a build of the project runs', async () => {
   const root = project();
   let looks = 0;
@@ -120,8 +172,11 @@ import { spawnSync } from 'node:child_process';
 const at = new Date().toISOString();
 fs.mkdirSync(${JSON.stringify(turbo(root, 'locks'))}, { recursive: true });
 fs.writeFileSync(${JSON.stringify(turbo(root, 'locks', 'build-run-p7.json'))}, JSON.stringify({ pid: process.pid, token: 't', startedAt: at, beat: at }));
-const r = spawnSync(process.execPath, ['-e', 'const r = require("node:child_process").spawnSync(process.execPath, JSON.parse(process.argv[1]), { encoding: "utf8", windowsHide: true }); process.stdout.write(r.stdout + r.stderr)', ${JSON.stringify(JSON.stringify(args))}], { encoding: 'utf8', windowsHide: true });
-process.stdout.write(r.stdout + r.stderr + '\\n--\\n');
+for (const a of [${JSON.stringify(JSON.stringify(args))}, ${JSON.stringify(JSON.stringify([CLI, 'away', '--set', '--project', root]))}]) {
+  const r = spawnSync(process.execPath, ['-e', 'const r = require("node:child_process").spawnSync(process.execPath, JSON.parse(process.argv[1]), { encoding: "utf8", windowsHide: true }); process.stdout.write(r.stdout + r.stderr)', a], { encoding: 'utf8', windowsHide: true });
+  process.stdout.write(r.stdout + r.stderr);
+}
+process.stdout.write('\\n--\\n');
 setInterval(() => {}, 1000);
 `);
   const child = spawn(process.execPath, [build], { cwd: root, env, windowsHide: true });
@@ -132,6 +187,7 @@ setInterval(() => {}, 1000);
       child.on('exit', () => reject(new Error(`the stand-in ended: ${said}`)));
     });
     assert.match(said, /^refused: this is the session of the lane of phase 7: /);
+    assert.match(said, /^refused: this is the session of the lane of phase 7: away and back are the owner's commands$/m);
     assert.deepEqual(readAnswers(root, '32'), []);
     const beside = spawnSync(process.execPath, args, { cwd: root, env, encoding: 'utf8', windowsHide: true });
     assert.match(beside.stdout, /^answered 32-09-t2: Clerk/, beside.stderr);

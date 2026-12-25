@@ -477,7 +477,13 @@ test('Try again at the full run\'s time limit card runs the full run once, no fi
 // here: it goes the time limit's way everywhere, and the log and the card say what happened, never «time limit».
 const SILENT = 'turbo: no output for 10 min, process tree ended';
 const HUNGRY = 'turbo: out of memory (the run asked for 33.1 GB, this machine has 31.8 GB, 0.9 GB of it free), process tree ended';
+// v0.13.4: Windows ended the run with what held its processes together (lib/win-job.mjs): a fault of the machine, the same way
+const LOST = 'turbo: what held the processes of this run together has gone, process tree ended';
 const GUARD_Q = {
+  lost: {
+    en: 'Phase 5: Windows ended the test run before it finished, so it says nothing about the code. What should the build do?',
+    ru: 'Фаза 5: Windows завершила прогон тестов раньше времени, поэтому он ничего не говорит о коде. Что делать сборке?',
+  },
   silence: {
     en: 'Phase 5: the test run stopped printing anything and was ended, so it says nothing about the code. What should the build do?',
     ru: 'Фаза 5: прогон тестов перестал что-либо выводить и был остановлен, поэтому он ничего не говорит о коде. Что делать сборке?',
@@ -495,9 +501,11 @@ test('#39 treeTimedOut reads the line of each guard, with the test that was runn
   assert.deepEqual(queue.treeTimedOut(`tests/test_slow.py::test_waits ${HUNGRY}\n`, 124), hungry);
   assert.deepEqual(queue.treeTimedOut(`......${SILENT}\n`, undefined), silent, 'a kept red without its code');
   assert.equal(queue.treeTimedOut(`......${SILENT}\n`, 1), null);
+  assert.deepEqual(queue.treeTimedOut(`......${LOST}\n`, 124), { started: null, by: 'lost', mark: LOST });
+  assert.equal(queue.treeTimedOut(`......${LOST}\n`, 1), null);
   assert.equal(queue.treeTimedOut(`${HUNGRY}\n✔ a test printed it (1ms)\n`, 124), null);
   // the line is no part of a test's name, nor of the red line
-  for (const mark of [SILENT, HUNGRY]) {
+  for (const mark of [SILENT, HUNGRY, LOST]) {
     assert.equal(queue.redLine(`......${mark}\n`), mark);
     assert.deepEqual(queue.failingTests(`not ok 1 - hangs${mark}\n`), ['hangs']);
   }
@@ -506,10 +514,11 @@ test('#39 treeTimedOut reads the line of each guard, with the test that was runn
 test('#39 the card of a run a guard ended: what happened and the numbers in plain words, both languages; its setting and the running test in the details', () => {
   const words = {
     silence: { en: /^The test run printed nothing for 10 min and was ended, so it names no red test: /, ru: /^Прогон тестов ничего не выводил 10 мин и был остановлен, поэтому он не называет ни одного красного теста: /, detail: 'no output for: 10 min (build.test_silence_min; 0 turns this limit off)' },
+    lost: { en: /^The hidden helper that keeps the processes of a test run together was ended, .* so it names no red test\. .*Try again fits here\./, ru: /^Скрытый помощник, который держит вместе процессы прогона тестов, был завершён, .* поэтому он не называет ни одного красного теста\. .*«Ещё раз»/, detail: 'log: /w/run/build-p5/tests-retest-1.log' },
     memory: { en: /^The test run was ended because it took this machine's memory: it had asked for 33\.1 GB, the machine has 31\.8 GB, and 0\.9 GB was still free\. /, ru: /^Прогон тестов остановлен, потому что занял память компьютера: он запросил 33\.1 ГБ, всего на компьютере 31\.8 ГБ, свободно оставалось 0\.9 ГБ\. /, detail: "memory: the run asked for 33.1 GB of the machine's 31.8 GB, 0.9 GB free (build.test_memory_pct; 0 turns this limit off)" },
   };
-  const timedOut = { silence: { by: 'silence', quiet: '10' }, memory: { by: 'memory', asked: '33.1', total: '31.8', free: '0.9' } };
-  for (const by of ['silence', 'memory']) {
+  const timedOut = { lost: { by: 'lost' }, silence: { by: 'silence', quiet: '10' }, memory: { by: 'memory', asked: '33.1', total: '31.8', free: '0.9' } };
+  for (const by of ['silence', 'memory', 'lost']) {
     for (const lang of ['en', 'ru']) {
       const facts = { variant: by, whole: false, now: [], line: SILENT, timedOut: { min: 30, started: 'tests/test_slow.py::test_waits', ...timedOut[by] }, log: '/w/run/build-p5/tests-retest-1.log', step: 'build' };
       const h = haltQuestion('red', { phase: '5', lang, facts });
@@ -526,6 +535,7 @@ test('#39 the card of a run a guard ended: what happened and the numbers in plai
 test('#39 a merge\'s test run a guard ended twice: no fixer, the tests once more, then the card of that guard; the stop names it too', LIMIT, async (t) => {
   for (const [by, mark, said] of [
     ['memory', HUNGRY, 'ran out of memory: turbo-run test-changed --merge [0-9a-f]{7} was ended, it had asked for 33\\.1 GB on a machine of 31\\.8 GB with 0\\.9 GB free \\(build\\.test_memory_pct\\); it names no red test'],
+    ['lost', LOST, 'lost its processes: Windows ended turbo-run test-changed --merge [0-9a-f]{7} with what held it together; it names no red test'],
     ['silence', SILENT, 'went silent: turbo-run test-changed --merge [0-9a-f]{7} was ended after 10 min without output \\(build\\.test_silence_min\\); it names no red test'],
   ]) {
     const { r, ctx, runs } = await slowSlice(t, { hangs: 2, mark });
@@ -554,6 +564,25 @@ test('#39 the full run a guard ended twice: no fixer, the full run once more, th
   assert.match(text, /: the full test run ran out of memory: TURBO_FULL=1 turbo-run test-changed was ended, it had asked for 33\.1 GB on a machine of 31\.8 GB with 0\.9 GB free \(build\.test_memory_pct\); it names no red test$/m);
   assert.match(text, /: the last full test run ran out of memory and was ended: it names no red test, so nothing runs alone and no fixer; the full run runs again$/m);
   assert.equal(readLaneStatus(r.root, '5').reason, "phase 5 build stopped at step tests: the test run took too much of this machine's memory and was ended, so it says nothing about the code");
+});
+
+// v0.13.4
+test('a run Windows ended with what held it together, once: the full run runs again without a fixer or a card, and the phase goes on', LIMIT, async (t) => {
+  const { r, ctx, full } = await fullRig(t, [{ code: 124, out: `............${LOST}\n` }, { code: 0, out: '5 passed\n' }]);
+  assert.equal(await runStep(ctx, 'tests'), 'done', r.lines.join('\n'));
+  assert.deepEqual([fixers(r).length, full().length, readQuestions(r.root, '5').length], [0, 2, 0]);
+  assert.match(r.lines.join('\n'), /: the last full test run lost its processes and was ended: it names no red test, so nothing runs alone and no fixer; the full run runs again$/m);
+});
+
+test('the runs of a build go on without a job object: said once in its log, whatever number of runs follows', LIMIT, async (t) => {
+  const { r, ctx } = await slowSlice(t, {});
+  fs.writeFileSync(NO_JOB, 'silent');
+  t.after(() => fs.rmSync(NO_JOB, { force: true }));
+  assert.equal(await runStep(ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.equal(await runStep(ctx, 'tests'), 'done', r.lines.join('\n'));
+  const said = r.lines.filter((l) => /without a Windows job object/.test(l));
+  assert.equal(said.length, 1, r.lines.join('\n'));
+  assert.match(said[0], /: warn: PowerShell did not answer within 20 s: /);
 });
 
 // Every wrapper a build starts for a test run gets the guards of the config, with the log that run writes to: the merge's

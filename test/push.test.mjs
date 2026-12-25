@@ -1309,6 +1309,34 @@ test('a failing pre-push hook runs (no --no-verify) and fails the push: recorded
   assert.equal(r.remoteHead(), sha);
 });
 
+// A live run: the owner allowed the finding and pushed by hand at the same moment. The remote refused turbo's push of the
+// commit it was taking in, and the owner got a notice of a failed push that had nothing to say to them.
+test('a push the remote refuses because the same commit just arrived is already pushed: no failure, no notice; refused for anything else it stays one', async () => {
+  const r = pushRepo();
+  const { ctx, notes, logs } = supervisorCtx(r);
+  let byHand = false;
+  ctx.deps.git = (args, opts) => {
+    if (sub(args) !== 'push') return r.git(args, opts);
+    // the other push names the remote by its path, as one from another clone: this checkout's remote-tracking branch
+    // knows nothing of it
+    if (byHand) r.sh('push', '-q', r.bare, 'main');
+    throw Object.assign(new Error("! [remote rejected] main -> main (cannot lock ref 'refs/heads/main')"), { status: 1 });
+  };
+  const request = async (file, seconds) => {
+    const sha = r.commit(file, 'export const a = 1;\n');
+    ask(r, ctx.config.push);
+    await pushTick(ctx, new Date(NOW.getTime() + seconds * 1000));
+    return [sha, readJson(recordFile(r.root, '3'))];
+  };
+  const [, no] = await request('src/a.mjs', 0);
+  assert.deepEqual([no.outcome, no.already, notes.splice(0).map((n) => n.key)], ['failed', undefined, ['pushFailed']], logs.join('\n'));
+  // (the look at the remote after that refusal was 20 s ago: this refusal gets its own all the same)
+  byHand = true;
+  const [sha, yes] = await request('src/b.mjs', 20);
+  assert.deepEqual([yes.outcome, yes.already, yes.sha, notes], ['pushed', true, sha, []], logs.join('\n'));
+  assert.equal(describeRecord(yes).code, 0);
+});
+
 test('a detached HEAD, or a branch the remote does not have yet: failed with the reason, nothing pushed', async () => {
   const r = pushRepo();
   const { ctx, notes } = supervisorCtx(r);

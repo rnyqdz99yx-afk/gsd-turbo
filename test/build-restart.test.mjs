@@ -151,6 +151,28 @@ test('a slice merge that was ended while git wrote the files is taken back; a ch
   assert.equal(fs.readFileSync(path.join(o.root, 'package.json'), 'utf8'), '{"name":"mine"}\n');
 });
 
+// v0.13.4 merges slices beside planning files it could not commit: they lie there too when such a merge is ended in the middle
+test('a slice merge that was ended beside planning files that could not be committed is taken back all the same, and the files stay as written', { timeout: 120000 }, async (t) => {
+  for (const written of [false, true]) {
+    const r = await rig();
+    r.write('src/a.js', 'module.exports = () => 0;\n');
+    r.commit('feat: an older a');
+    const { branch } = built(r, '05-01', sliceFiles('a'));
+    fs.appendFileSync(path.join(r.root, '.planning', 'ROADMAP.md'), '\n<!-- progress -->\n');
+    r.git('merge', '--no-ff', '--no-commit', branch);
+    if (written) {
+      // the merged files are there, git's index is the old one, no MERGE_HEAD yet
+      fs.unlinkSync(gitPath(r, 'MERGE_HEAD'));
+      r.git('read-tree', 'HEAD');
+    }
+    const out = await resume(t, r);
+    assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
+    assert.deepEqual([slices(r)['05-01'].state, slices(r)['05-01'].tests, builders(r)], ['merged', 'green', 0]);
+    assert.match(fs.readFileSync(path.join(r.root, '.planning', 'ROADMAP.md'), 'utf8'), /<!-- progress -->/);
+    assert.ok(r.lines.some((l) => /took back the merge of turbo-build\/05-01/.test(l)), r.lines.join('\n'));
+  }
+});
+
 // a sitting in the slot, or the user in their own checkout: a conflict of a slice solved by hand and not committed yet. Taking
 // that merge back would throw the solution away, and git keeps no copy of it
 test('a merge of a slice in which somebody solved a conflict by hand is never taken back; one that is git\'s own work is', async () => {

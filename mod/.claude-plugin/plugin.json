@@ -1,6 +1,6 @@
 {
   "name": "turbo-view",
-  "version": "0.13.4",
+  "version": "0.13.5",
   "description": "gsd-turbo live view: lanes, subagents, owner questions with answer buttons, recent commits",
   "author": {
     "name": "gsd-turbo"

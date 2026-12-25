@@ -476,6 +476,171 @@ test('#44: a file version or a line the remote tip already holds is no finding, 
   assert.deepEqual(scanRange(r.git, tip, sha), [{ file: 'evidence/m2.sql.log', kind: 'forbidden name *.log' }, { file: 'src/other.mjs', kind: 'credential assignment' }]);
 });
 
+// #21: a merge is judged by what differs from every parent, since each parent is on the remote or a commit of the range that
+// is scanned itself. The first test holds what must still be refused under that rule, whatever git makes of the merge; the
+// second what a lane's own integrate merge may bring. Each history starts at the same remote tip.
+function mergeRig() {
+  const r = pushRepo();
+  const long = Array.from({ length: 40 }, (_, i) => `line ${i + 1}\n`).join('');
+  r.commit('src/shared.txt', long);
+  r.commit('art/f.bin', '\0one\ntwo\nthree\n');
+  r.commit('settings.txt', 'A=1\n');
+  r.sh('push', '-q', 'origin', 'main');
+  const tip = r.sh('rev-parse', 'HEAD');
+  let n = 0;
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(r.root, file)), { recursive: true });
+    fs.writeFileSync(path.join(r.root, file), text);
+  };
+  const save = (m = 'merge') => {
+    r.sh('add', '-A');
+    r.sh('commit', '-q', '-m', m);
+  };
+  // a merge up to its commit, a conflict or not
+  const open = (...a) => spawnSync('git', ['merge', '-q', '--no-ff', '--no-commit', ...a], { cwd: r.root, env: r.env });
+  const start = (branch, from = tip) => {
+    r.sh('checkout', '-q', '-f', '-B', branch, from);
+    return branch;
+  };
+  // a lane and the main branch, one commit each since the tip; the main branch is checked out
+  const sides = (lane = () => r.commit('lane.txt', 'l\n'), main = () => r.commit('main.txt', 'm\n')) => {
+    const name = start(`lane${++n}`);
+    lane();
+    start('main');
+    main();
+    return name;
+  };
+  return { ...r, tip, long, write, save, open, start, sides, scan: () => scanRange(r.git, tip, r.sh('rev-parse', 'HEAD')).map((x) => `${x.file}: ${x.kind}`) };
+}
+
+test('#21: a secret stays refused wherever a merge has it: typed into the resolution, in either side\'s commits, in an octopus, a rename, a binary file, behind a replace ref', () => {
+  const r = mergeRig();
+  const T = 'github token';
+  const octopus = (then) => {
+    for (const b of ['x', 'y', 'z']) {
+      r.start(b);
+      r.commit(`${b}.txt`, `${b}\n`);
+    }
+    r.start('main');
+    r.sh('merge', '-q', '--no-ff', '--no-commit', 'x', 'y', 'z');
+    then();
+    r.save('octopus');
+  };
+  const cases = {
+    'an octopus merge, typed into a file no branch touched': [() => octopus(() => r.write('src/shared.txt', `${r.long}${GH}\n`)), 'src/shared.txt'],
+    'an octopus merge, typed into a binary file': [() => octopus(() => r.write('art/f.bin', `\0one\n${GH}\nthree\n`)), 'art/f.bin'],
+    'one side taken whole, the token in an earlier commit of that side': [() => {
+      const lane = r.sides(() => {
+        r.commit('settings.txt', `A=${GH}\n`);
+        r.commit('settings.txt', 'A=2\n');
+      }, () => r.commit('settings.txt', 'A=3\n'));
+      r.open(lane);
+      r.sh('checkout', '--theirs', 'settings.txt');
+      r.save();
+    }, 'settings.txt'],
+    'the other side taken whole (-s ours): what the tree leaves out is sent too': [() => {
+      const lane = r.sides(() => r.commit('gone.txt', `${GH}\n`));
+      r.sh('merge', '-q', '--no-ff', '--no-edit', '-s', 'ours', lane);
+    }, 'gone.txt'],
+    'a file only the merge adds, gone in the next commit': [() => {
+      r.open(r.sides());
+      r.write('note.txt', `${GH}\n`);
+      r.save();
+      r.sh('rm', '-q', 'note.txt');
+      r.save('clean up');
+    }, 'note.txt'],
+    'a file the merge renames, the token added on the way': [() => {
+      r.open(r.sides());
+      r.sh('mv', 'src/shared.txt', 'src/moved.txt');
+      r.write('src/moved.txt', `${r.long}${GH}\n`);
+      r.save();
+    }, 'src/moved.txt'],
+    'a file the merge gives a name that is a secret\'s, its content unchanged': [() => {
+      r.open(r.sides());
+      r.sh('mv', 'settings.txt', '.env.production');
+      r.save();
+    }, '.env.production', 'forbidden name .env*'],
+    'a merge inside the merge: the outer one takes the other side': [() => {
+      const inner = r.sides(() => r.commit('settings.txt', 'A=2\n'), () => r.commit('settings.txt', 'A=3\n'));
+      r.open(inner);
+      r.write('settings.txt', `A=${GH}\n`);
+      r.save('inner');
+      r.sh('branch', '-f', 'inner');
+      r.start('main');
+      r.commit('settings.txt', 'A=4\n');
+      r.open('inner');
+      r.sh('checkout', '--ours', 'settings.txt');
+      r.save('outer');
+    }, 'settings.txt'],
+    'both parents on the remote already, the merge alone is new': [() => {
+      r.start('main');
+      r.write('settings.txt', `A=${GH}\n`);
+      r.sh('add', '-A');
+      r.sh('reset', '-q', '--hard', r.sh('commit-tree', r.sh('write-tree'), '-p', r.tip, '-p', `${r.tip}~2`, '-m', 'merge'));
+    }, 'settings.txt'],
+    // a cleaned history (git filter-repo writes such refs): every look at the old commits shows the clean ones, and a push
+    // sends the old ones as they are
+    'commits git replaces by clean ones when it shows them': [() => {
+      r.start('main');
+      const commit = (text) => [r.commit('conf.txt', text), r.commit('later.txt', 'x\n')];
+      const old = commit(`${GH}\n`);
+      r.sh('reset', '-q', '--hard', r.tip);
+      commit('cleaned\n').forEach((sha, i) => r.sh('replace', old[i], sha));
+      r.sh('reset', '-q', '--hard', old[1]);
+    }, 'conf.txt'],
+  };
+  const got = Object.entries(cases).map(([what, [make]]) => {
+    make();
+    return [what, r.scan()];
+  });
+  assert.deepEqual(got, Object.entries(cases).map(([what, [, file, kind = T]]) => [what, [`${file}: ${kind}`]]));
+});
+
+test('#21: what the remote\'s main branch holds is no finding when a lane\'s own merge brings it: a log, an environment file, a database, a credential line, renamed, deleted since or taken whole in a conflict', () => {
+  const r = mergeRig();
+  const push = () => r.sh('push', '-q', 'origin', 'main');
+  r.start('lane');
+  r.commit('lane.txt', 'l\n');
+  r.sh('rm', '-q', 'settings.txt');
+  r.save('the lane drops the settings');
+  r.start('stale');
+  r.commit('stale.txt', 's\n');
+  // main goes on and is pushed: names no push may add, and lines the scan stops
+  r.start('main');
+  r.commit('ev/a.log', '1\n');
+  r.commit('data/app.db', 'x\0y');
+  r.commit('src/db.mjs', `${PW_LINE}\n`);
+  r.commit('prod.env', 'A=1\n');
+  push();
+  r.sh('checkout', '-q', 'lane');
+  r.sh('merge', '-q', '--no-edit', 'main');
+  r.commit('lane2.txt', 'l\n');
+  r.sh('checkout', '-q', 'main');
+  r.sh('mv', 'prod.env', 'next.env');
+  r.save('a new name');
+  r.commit('ev/a.log', '1\n2\n');
+  r.sh('rm', '-q', 'src/db.mjs');
+  r.save('the credential goes');
+  r.commit('settings.txt', 'A=9\n');
+  push();
+  // the second integrate meets a conflict and takes main's side whole
+  r.sh('checkout', '-q', 'lane');
+  r.open('main');
+  r.sh('checkout', 'main', '--', 'settings.txt');
+  r.save('integrate');
+  r.sh('checkout', '-q', 'main');
+  const tip = r.sh('rev-parse', 'origin/main');
+  const scan = () => scanRange(r.git, tip, r.sh('rev-parse', 'HEAD'));
+  // git's own view of the last integrate merge from the lane's side: this is what was reported
+  assert.match(r.sh('diff', '--name-only', 'lane^1', 'lane'), /ev\/a\.log[\s\S]*next\.env/);
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'lane');
+  assert.deepEqual(scan(), []);
+  // the same with an octopus that takes in a branch which forked before all of it
+  r.sh('reset', '-q', '--hard', tip);
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'lane', 'stale');
+  assert.deepEqual(scan(), []);
+});
+
 // B2 of the read of 0.11.14: the private-key rule matches the header line only, the same for every key of a type, so a
 // header the tip's version of the file shows hid a new key added under it. What the tip holds is no finding for the
 // credential assignment only; a line in a secret's exact form is a finding whenever a commit of the range adds it.

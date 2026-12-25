@@ -2429,6 +2429,27 @@ test('#43: a refusal holding a line in a secret\'s exact form gets no allow opti
   assert.deepEqual([open.rec.findings.map((f) => f.kind), open.q.kind, open.q.options.some((o) => o.allow === true)], [['google api key', 'url credentials'], 'decision', true]);
 });
 
+// v0.13.4: *.env is a soft name beside *.log: the card may allow it and names the standing way out, but called the file a log
+test('the card of an environment file a project keeps in git on purpose: it may be allowed, and its way out speaks of files, not of logs', () => {
+  const r = pushRepo();
+  for (const lang of ['en', 'ru']) {
+    for (const lead of [false, true]) {
+      const phase = `${lang}${lead ? '1' : '0'}`;
+      const file = `docker/${phase}.env`;
+      const base = r.sh('rev-parse', 'HEAD');
+      const sha = r.commit(file, 'APP_PORT=3000\n');
+      const where = new Map();
+      const findings = scanRange(r.git, base, sha, { fingerprints: where });
+      const lines = [...where].map(([fp, w]) => ({ fp, ...w }));
+      assert.deepEqual(findings, [{ file, kind: 'forbidden name *.env' }]);
+      const id = raisePushCard(r.root, phase, { refusal: 'abcd0123', sha, remote: 'origin', branch: 'main', findings, lines, allowable: lines.map((l) => l.fp) }, { now: NOW, lang, lead });
+      const allow = readQuestions(r.root, phase).find((x) => x.id === id).options.find((o) => o.allow === true).description;
+      assert.match(allow, lang === 'ru' ? /намеренно хранит такие файлы в git/ : /keeps such files in git on purpose/);
+      assert.doesNotMatch(allow, /\blogs?\b|лог/);
+    }
+  }
+});
+
 test('#43: a forged allow on the card of a refusal holding a token line allows nothing, for the owner or the assistant; push-allow at a terminal does', async () => {
   const r = pushRepo();
   const { ctx } = supervisorCtx(r);

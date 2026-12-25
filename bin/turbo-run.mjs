@@ -1512,6 +1512,10 @@ async function main() {
     case 'doctor': {
       const json = args.includes('--json');
       const r = doctor({ root });
+      // v0.13.4: a hint of this command's own; start, which runs the same checks, does without it
+      const { slowTests } = await import('../lib/slow-tests.mjs');
+      const slow = root ? slowTests(root) : null;
+      if (slow) r.checks.push(slow);
       const line = (c) => `${!c.ok ? 'FAIL' : c.warn ? 'warn' : 'ok  '} ${c.name} ${c.detail}`;
       if (!json) {
         for (const c of r.checks) out(line(c));

@@ -1,3 +1,4 @@
+import './real-gsd.mjs'; // first: it looks for the installed GSD in the Claude home as it was, before the line below moves it (#66)
 import os from 'node:os';
 import path from 'node:path';
 import { agreeHere, agreeToWork } from '../../lib/agreed.mjs';

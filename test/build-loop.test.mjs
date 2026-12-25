@@ -1403,6 +1403,10 @@ test('a phase base run that a limit ended runs once more; ended again it is fina
   const memory = await go([late('memory'), late('memory'), red], [{ files: {}, result: 'nothing to change' }]);
   assert.deepEqual([memory.out, memory.runs, memory.cards, fixerActs(memory.r)], ['done', 3, [], 1], memory.log);
   assert.match(memory.log, /the next red run takes the base again \(build\.test_memory_pct changes that limit\)/);
+  // v0.13.4: so does Windows ending the run with what held it together, which no setting changes
+  const lost = await go([late('lost'), late('lost'), red], [{ files: {}, result: 'nothing to change' }]);
+  assert.deepEqual([lost.out, lost.runs, lost.cards, fixerActs(lost.r)], ['done', 3, [], 1], lost.log);
+  assert.match(lost.log, /the next red run takes the base again$/m);
 
   // twice out of time: that is the suite on this machine; no third run
   const time = await go([late(), late()], [{ files: {}, result: 'nothing to change' }]);

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { agree } from './helpers/agree.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
@@ -54,10 +54,13 @@ test('adopt scan prints the overview; --json the overview object; refusals exit 
 });
 
 // Hunt of 2026-12-24: a build goes on after the first turbo-run stop until its sessions end, and adopt did not ask
-test('adopt scan refuses while a build of the project runs, whatever supervisor.json says', async () => {
+test('adopt scan refuses while a build of the project runs, whatever supervisor.json says', async (t) => {
   const p = adoptProject({ config: QUIET });
   const now = new Date().toISOString();
-  write(p.root, '.planning/turbo/locks/build-run-p2.json', JSON.stringify({ pid: process.pid, token: 'x', startedAt: now, beat: now }));
+  // (v0.13.4: a process beside this one, for a command that runs under the build is one of its sessions')
+  const build = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  t.after(() => build.kill('SIGKILL'));
+  write(p.root, '.planning/turbo/locks/build-run-p2.json', JSON.stringify({ pid: build.pid, token: 'x', startedAt: now, beat: now }));
   const r = await run(['adopt', 'scan'], p.root);
   assert.equal(r.code, 1, r.stdout);
   assert.match(r.stderr, /^refused: the build of phase 2 is running: stop the run \(turbo-run stop, once\) and wait until its running sessions have ended$/m);

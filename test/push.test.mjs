@@ -1114,7 +1114,8 @@ for (const [what, make, findings] of heldCases) {
     await pushTick(ctx, later(1));
     assert.ok(logs.includes(`push p3: the refusal of ${sha.slice(0, 7)} was made under older scan rules; scanning it again`), logs.join('\n'));
     const rec = readJson(recordFile(r.root, '3'));
-    assert.deepEqual([rec.outcome, rec.scan, rec.findings, r.remoteHead()], ['refused', 4, findings, before]);
+    // (v0.13.4: SendGrid's token is found by a rule of its own beside the credential rule)
+    assert.deepEqual([rec.outcome, rec.scan, rec.findings.filter((x) => x.kind !== 'sendgrid key'), r.remoteHead()], ['refused', 4, findings, before]);
     assert.deepEqual(notes.map((n) => n.key), ['pushRefused']);
   });
 }
@@ -2393,6 +2394,10 @@ const HARD_LINES = [
   ['gitlab token', `glpat-${'a1B2'.repeat(5)}`],
   ['npm token', `npm_${'a1B2'.repeat(9)}`],
   ['stripe live key', `sk_${'live'}_${'a1B2'.repeat(6)}`],
+  // v0.13.4
+  ['azure key', `${'Account'}Key=${'a1B2'.repeat(21)}Qw==`], ['sendgrid key', `SG.${'a1B2x'.repeat(4)}Qw.${'a1B2x'.repeat(8)}Qwe`], ['hugging face token', `hf_${'a1B2x'.repeat(6)}Qwer`],
+  ['digitalocean token', `dop_v1_${'0a1b'.repeat(16)}`], ['slack webhook', `hooks.slack${'.com'}/services/T0A1B2C3D/B0A1B2C3D/${'a1B2'.repeat(6)}`],
+  ['discord webhook', `discord${'.com'}/api/webhooks/${'123456789'.repeat(2)}/${'a1B2'.repeat(17)}`],
 ];
 
 test('#43: a refusal holding a line in a secret\'s exact form gets no allow option, for each such rule; a credential assignment alone keeps it', () => {

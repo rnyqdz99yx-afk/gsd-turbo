@@ -11,7 +11,7 @@ import { laneQuestion, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { clearCutGit, loadBuildState, mergeSlice, setSlice } from '../lib/build-queue.mjs';
 import { runDir, slotRecordFile } from '../lib/paths.mjs';
-import { runnerFile } from '../lib/build-lane.mjs';
+import { RUNNER_BEAT_MS, RUNNER_STALE_MS, runnerFile } from '../lib/build-lane.mjs';
 import { lintSlices } from '../lib/slice-lint.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
 
@@ -375,6 +375,40 @@ test('a lock left behind while other gits are at work: the merges wait for them 
   assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
   assert.deepEqual(Object.values(slices(r)).map((s) => [s.state, s.tests]), [['merged', 'green'], ['merged', 'green']]);
   assert.ok(asked >= 7 && !fs.existsSync(lock), r.lines.join('\n'));
+});
+
+// each `git add` that GSD's time limit ends leaves a lock again: a wait of two minutes for each, one after another, and the build's
+// own process stands still meanwhile. The supervisor takes a build that has not beaten for five minutes for ended, ends it and starts another
+test('locks left one after another on a machine whose disk cannot keep up: the build beats between its waits', { timeout: 120000 }, async (t) => {
+  const r = await rig({ plans: TWO, script: { slices: { '05-01': { files: sliceFiles('a') }, '05-02': { files: sliceFiles('b') } } } });
+  const lock = gitPath(r, 'index.lock');
+  let waited = 0;
+  let silent = 0;
+  let longest = 0;
+  let last = null;
+  const gsd = gsdOf(r, () => {
+    if (!fs.existsSync(lock)) {
+      fs.writeFileSync(lock, '');
+      const at = new Date(Date.now() + waited);
+      fs.utimesSync(lock, at, at);
+    }
+    return { committed: false, reason: 'staging_timeout' };
+  });
+  // (a turn of the loop lets the build's own timer beat)
+  const turn = setInterval(() => { silent = 0; }, 1);
+  t.after(() => clearInterval(turn));
+  const sleep = (ms) => {
+    const { beat } = JSON.parse(fs.readFileSync(runnerFile(r.root, '5'), 'utf8'));
+    if (beat !== last) silent = 0;
+    last = beat;
+    waited += ms;
+    silent += ms;
+    longest = Math.max(longest, silent);
+  };
+  const out = await resume(t, { ...r, deps: { ...r.deps, gsd, gitLock: { table: () => NOGIT, sleep, now: () => Date.now() + waited } } });
+  assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
+  assert.ok(waited > RUNNER_STALE_MS, `${waited} ms waited`);
+  assert.ok(longest < RUNNER_STALE_MS - RUNNER_BEAT_MS, `${longest} ms without a beat`);
 });
 
 test('planning files of turbo\'s and GSD\'s own that cannot be committed block no merge; a change of somebody else still does', { timeout: 120000 }, async (t) => {

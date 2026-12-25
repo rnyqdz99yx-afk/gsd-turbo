@@ -86,6 +86,58 @@ test('a project with ANTHROPIC_* in its own lanes.env: a phase that changes anot
   assert.deepEqual(json(p.root, CONFIG).lanes.env, { ...env, TEST_DB: 'app_{slot}' });
   assert.deepEqual(notes, []);
 });
+// v0.13.4: GSD's own settings say which checks a phase gets, and which model works: the main folder's too. What turbo and GSD
+// change there in every lane is no change of the phase's
+const GSD = '.planning/config.json';
+const gsd = (more = {}) => `${JSON.stringify({ mode: 'yolo', workflow: { code_review: true, security_enforcement: true }, ...more }, null, 2)}\n`;
+test('GSD\'s settings: a check the branch switched off stays on in the main branch, the log and one notification name it, and turbo\'s own setting comes along', async () => {
+  const p = project({ [GSD]: gsd() });
+  finishPhase(p);
+  p.writeSlot(GSD, gsd({ workflow: { code_review: false, security_enforcement: true, nyquist_validation: false, _auto_chain_active: false }, planning: { chunked_parallel: true }, model_profile: 'budget' }));
+  p.commitSlot('chore: more');
+  const r1 = reportReady(p);
+  assert.deepEqual(r1.mains.map((f) => [f.file, f.keys]), [[GSD, ['workflow.code_review', 'workflow.nyquist_validation', 'model_profile']]]);
+  const want = JSON.parse(gsd({ planning: { chunked_parallel: true } }));
+  assert.deepEqual(json(p.slot, GSD), want, 'put back in the lane by its integrate');
+  assert.match(phaseNotes(p.root, '3').at(-1).text, /\.planning\/config\.json \(workflow\.code_review, workflow\.nyquist_validation, model_profile\)/);
+  // once more after the ready record: the merge leaves it out
+  p.writeSlot(GSD, gsd({ workflow: { code_review: true, security_enforcement: false }, planning: { chunked_parallel: true } }));
+  reportReadyAsOlder(p, p.commitSlot('chore: again'));
+  const { r, notes, logs } = await mergeNow(p);
+  assert.equal(r.outcome, 'merged', r.reason);
+  assert.deepEqual(json(p.root, GSD), want);
+  assert.ok(logs.some((l) => /\.planning\/config\.json \(workflow\.security_enforcement\).*copy stands/.test(l)), logs.join('\n'));
+  assert.deepEqual(notes.map(([k]) => k), ['mainsKept']);
+  for (const k of ['workflow.code_review', 'workflow.security_enforcement', 'model_profile']) assert.ok(notes[0][1].files.includes(k), k);
+  assert.doesNotMatch(notes[0][1].files, /chunked|auto_chain/);
+});
+test('GSD\'s settings as turbo and GSD change them in every lane: the gates off and on again, parallel planning, the mark of a chain, the file written in another form: nothing is put back and nobody is told', async () => {
+  const p = project({ [GSD]: gsd() });
+  finishPhase(p);
+  p.writeSlot(GSD, gsd({ workflow: { code_review: false, security_enforcement: false } }));
+  p.commitSlot('chore(turbo): phase 3 built-in gates off while GSD executes');
+  p.writeSlot(GSD, JSON.stringify({ mode: 'yolo', workflow: { code_review: true, security_enforcement: true, _auto_chain_active: true }, phase_commit_docs: {}, planning: { chunked_parallel: true } }));
+  const tip = p.commitSlot('chore(turbo): phase 3 built-in gates restored');
+  assert.equal(reportReady(p).mains, undefined);
+  const { r, notes, logs } = await mergeNow(p);
+  assert.equal(r.outcome, 'merged', r.reason);
+  assert.equal(json(p.root, GSD).planning.chunked_parallel, true);
+  assert.equal(p.inMain('merge-base', '--is-ancestor', tip, 'HEAD'), '');
+  assert.deepEqual(notes, []);
+  assert.equal(logs.some((l) => /copy stands/.test(l)), false);
+});
+test('GSD\'s settings changed in the main folder while the phase runs, where the branch had changed them too: no conflict, no round, the main folder\'s stand', async () => {
+  const p = project({ [GSD]: gsd() });
+  finishPhase(p);
+  p.writeSlot(GSD, gsd({ workflow: { code_review: false, security_enforcement: true } }));
+  p.commitSlot('chore: more');
+  p.writeMain(GSD, gsd({ workflow: { code_review: 'strict', security_enforcement: true } }));
+  p.commitMain('chore: settings');
+  reportReady(p);
+  const { r } = await mergeNow(p);
+  assert.equal(r.outcome, 'merged', r.reason);
+  assert.equal(json(p.root, GSD).workflow.code_review, 'strict');
+});
 // what the lane of an older turbo (or a commit after the integrate) leaves: a ready record whose branch has such files
 function reportReadyAsOlder(p, head) {
   const file = path.join(p.root, '.planning', 'turbo', 'run', 'p3.json');
@@ -400,4 +452,20 @@ test('codeConfig: only the settings of the code pass, told by the last object; a
   assert.deepEqual(codeConfig({ fork: forkEnv, branch: env({ ANTHROPIC_MODEL: 'y', B: '2', A: '1' }) }), { keys: ['lanes.env.ANTHROPIC_MODEL'] });
   assert.equal(codeConfig({ fork: forkEnv, branch: env({ C: '3', Anthropic_Api_Key: 'k', B: '2' }) }).text, `${env({ ANTHROPIC_MODEL: 'x', B: '2', C: '3' })}\n`);
   assert.equal(codeConfig({ fork: forkEnv, branch: env({ A: '9', ANTHROPIC_MODEL: 'x' }) }), null);
+  // a config the branch made: turbo's stays out whole, GSD's comes with nothing but its own marks in it
+  assert.deepEqual(codeConfig({ fork: null, branch: T({ autonomy: 'max' }) }), { keys: [] });
+  const gsd = true;
+  assert.equal(codeConfig({ gsd, fork: null, branch: T({ workflow: { _auto_chain_active: false } }) }), null);
+  assert.deepEqual(codeConfig({ gsd, fork: null, branch: T({ workflow: { code_review: false } }) }), { keys: ['workflow.code_review'] });
+  assert.deepEqual(codeConfig({ gsd, fork, branch: 'no json' }), { keys: [] });
+  // what GSD 1.25 itself leaves there (seen on a real run): a gate that is on by its default written out, old spellings rewritten
+  const old = T({ depth: 'quick', branching_strategy: 'none', base_branch: 'main', workflow: { code_review: true } });
+  const now = { git: { branching_strategy: 'none', base_branch: 'main' }, workflow: { code_review: true, nyquist_validation: true }, granularity: 'coarse' };
+  assert.equal(codeConfig({ gsd, fork: old, branch: JSON.stringify(now, null, 2) }), null, 'comes along as it is');
+  // and beside a real change: that one alone is told, and the new spellings stay
+  const both = codeConfig({ gsd, fork: old, branch: T({ ...now, workflow: { code_review: false } }) });
+  assert.deepEqual(both.keys, ['workflow.code_review']);
+  assert.deepEqual(JSON.parse(both.text), { workflow: { code_review: true }, granularity: 'coarse', git: { branching_strategy: 'none', base_branch: 'main' } });
+  assert.deepEqual(codeConfig({ gsd, fork: old, branch: T({ ...now, git: { branching_strategy: 'phase', base_branch: 'main' } }) }).keys, ['git.branching_strategy'], 'a new value is no new spelling');
+  assert.deepEqual(codeConfig({ gsd, fork: T({}), branch: T({ workflow: { nyquist_validation: false } }) }).keys, ['workflow.nyquist_validation']);
 });

@@ -131,6 +131,9 @@ test('timed out: the build path\'s limit and its key, the test running then, and
   const full = await fullTestCheck({ root: p.root, deps: rig({ code: 124, log: LOG, whole: 'x', timedOut: { started: null, min: 45, by: 'memory', asked: '33.1', total: '31.8', free: '0.9' } }).deps });
   assert.equal(full.lines[0].detail, `ran out of memory: the run on this commit (abc1234) was ended, it had asked for 33.1 GB on a machine of 31.8 GB with 0.9 GB free (build.test_memory_pct); it names no red test; log: ${LOG}. That limit is the setting in brackets (${p.config})`);
   assert.deepEqual([full.ok, full.fullTest.result, full.fullTest.ran, full.fullTest.endedBy], [false, 'timeout', true, 'memory']);
+  // v0.13.4: no limit ended it, so no setting is named
+  const lost = await fullTestCheck({ root: p.root, deps: rig({ code: 124, log: LOG, whole: 'x', timedOut: { started: null, min: 45, by: 'lost' } }).deps });
+  assert.equal(lost.lines[0].detail, `lost its processes: Windows ended the run on this commit (abc1234) with what held it together; it names no red test; log: ${LOG}. Nothing in the project does this: run it again`);
 });
 
 test('exit 127: a command of the run was not found, the log shows which; no line of the output taken for the cause, nothing said of the tests, ran false', async () => {

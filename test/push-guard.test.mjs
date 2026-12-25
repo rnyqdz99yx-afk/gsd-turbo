@@ -56,6 +56,17 @@ test('v0.13.2: a database under its other names, its write-ahead files and a key
   for (const file of ['android/app/debug.keystore', 'src/keystore.js', 'docs/p12.md', 'src/db-journal.mjs', 'lib/sqlite3.js']) assert.equal(forbiddenName(file), null, file);
 });
 
+test('v0.13.4: the keys ssh makes, a .netrc and Terraform\'s state are forbidden and hard, an environment file under its other spelling is forbidden and soft; their templates, public keys and code are not', () => {
+  // projects keep docker/dev.env in git on purpose: push.allow_names may let it go, its lines are scanned all the same
+  for (const file of ['prod.env', 'docker/App.ENV', 'env/examples.env']) assert.deepEqual([forbiddenName(file), nameIsSoft(file)], ['forbidden name *.env', true], file);
+  const cases = {
+    id_rsa: 'id_rsa*', '.ssh/id_ed25519': 'id_rsa*', 'deploy/id_rsa_deploy': 'id_rsa*', 'keys/id_ecdsa.bak': 'id_rsa*',
+    '.netrc': '.netrc', 'home/_netrc': '.netrc', 'terraform.tfstate': '*.tfstate', 'infra/terraform.tfstate.backup': '*.tfstate', 'x.tfstate.1700000000.backup': '*.tfstate',
+  };
+  for (const [file, glob] of Object.entries(cases)) assert.deepEqual([forbiddenName(file), nameIsSoft(file)], [`forbidden name ${glob}`, false], file);
+  for (const file of ['example.env', 'docker/app.example.env', 'app-sample.env', 'x.template.env', 'id_rsa.pub', '.ssh/id_ed25519.pub', 'src/id_rsa_loader.py', 'src/id_rsa.js', 'docs/netrc.md', 'main.tf', 'src/tfstate.js', 'src/env.js']) assert.equal(forbiddenName(file), null, file);
+});
+
 test('#20: the committed .env templates are no forbidden names (their lines are still scanned); every other .env* name is', () => {
   for (const file of ['.env.example', 'app/.env.sample', '.env.template', 'cfg/.env.dist', '.ENV.Example']) assert.equal(forbiddenName(file), null, file);
   for (const file of ['.env', '.env.local', '.env.production', '.env.example.local', '.env.local.example', '.env.examples', '.env.example.bak', '.env-example', '.envrc']) {
@@ -64,7 +75,7 @@ test('#20: the committed .env templates are no forbidden names (their lines are 
 });
 
 // #43: push.allow_names may relax only the names that are evidence, never a name that is a secret by itself
-test('#43: only *.log is a soft forbidden name; a name that also matches a hard entry is hard', () => {
+test('#43: *.log is a soft forbidden name; a name that also matches a hard entry is hard', () => {
   for (const file of ['logs/run.log', 'evidence/m1.SQL.LOG', 'a.sql.log']) assert.equal(nameIsSoft(file), true, file);
   for (const file of ['.env', '.env.log', 'x/bot.session', 'data/app.db', 'a.sqlite', 'cfg/accounts.json', 'certs/site.pem', 'id.key', 'README.md', 'lib/log.mjs', '']) {
     assert.equal(nameIsSoft(file), false, file);
@@ -161,7 +172,8 @@ test('#44, M-B: in a code file a token after a prefix and a dot or a colon, or r
   ];
   for (const line of lines) {
     assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
-    assert.equal(SECRET_RULES.filter(([, re]) => re.test(line)).length, 1, `only the credential rule matches ${line}`);
+    // (v0.13.4: SendGrid's have a rule of their own too)
+    assert.equal(SECRET_RULES.filter(([rule, re]) => rule !== 'sendgrid key' && re.test(line)).length, 1, `only the credential rule matches ${line}`);
     assert.equal(codeCredential(line), true, line);
   }
   // N3 of the re-review of ee5ae0e: a run with a / and letters of one case is a path or a URL's tail

@@ -92,7 +92,7 @@ const SINCE_STAGE5 = {
     " The owner's Accept signs exactly those rows",
   ], [
     // v0.13.3: a change of the owner's answers or of turbo's own files is put back on the branch
-    " A line `put back: <file>: …` names a change of the owner's answers or of turbo's own files under `.planning/turbo/` (its `config.json` outside `test.*`, `lanes.install`, `lanes.env`, `lanes.preflight`, `lanes.gates`, `uat.boot`, `uat.base_url` and `uat.seed`), which only the main folder changes: never make it again; when the phase needs it, ask the owner.",
+    " A line `put back: <file>: …` names a change of the owner's answers, of turbo's own files under `.planning/turbo/` (its `config.json` outside `test.*`, `lanes.install`, `lanes.env` but for `ANTHROPIC_*`, `lanes.preflight`, `lanes.gates`, `uat.boot`, `uat.base_url` and `uat.seed`) or of GSD's settings in `.planning/config.json`, which only the main folder changes: never make it again; when the phase needs it, ask the owner.",
     '',
   ], [
     ', then `turbo-run uat retest N`, and commit the UAT file as in point 0: a gap plan\'s SUMMARY alone proves no fix, and only a `[pending]` row is checked again. Then repeat points 1–5;',

@@ -18,6 +18,7 @@ jobs:
   test:
     name: ${{ matrix.os }} / Node ${{ matrix.node }}${{ matrix.shard && format(' / part {0}', matrix.shard) || '' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

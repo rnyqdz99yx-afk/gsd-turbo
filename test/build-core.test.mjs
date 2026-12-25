@@ -295,6 +295,7 @@ const HALT_FACTS = {
   ci: { rounds: 2, run: '43702761554' },
   session: { role: 'verifier', step: 'verify', ended: 'exit 1', stderr: 'Error: cannot read D:/home/dev/x/y.js' },
   integrate: { files: ['src/a.js', 'src/b.js'] },
+  commit: { reason: 'gsd-tools commit "docs(phase-5): verification": staging_failed', files: ['.planning/phases/05-demo/05-VERIFICATION.md'], lock: 'D:/w/app/.git/index.lock', why: 'a git that may hold it still runs: git commit (pid 4242)', said: null, root: 'D:/w/app' },
 };
 
 test('every halt card carries a plain context the questions module takes, technical details and a short title', () => {
@@ -569,6 +570,17 @@ test('v0.9.2: a halt card asked without facts states none, for every kind: it sa
   // a red run that names no test is said to fail as a whole only when the run says so (whole), as before
   assert.equal(haltQuestion('red', { phase: '5', lang: 'en', facts: { now: [], whole: true } }).context, 'The test run failed as a whole, not on single tests.');
   assert.equal(haltQuestion('red', { phase: '5', lang: 'en', facts: { now: [], line: 'Error: boom' } }).context, 'The details are below.');
+});
+
+test('v0.13.4: the card of a commit git held up says which of the two it is, within what the pane shows', () => {
+  for (const lang of ['en', 'ru']) {
+    for (const [facts, says] of [[HALT_FACTS.commit, /Another git command holds that folder|Папку держит другая команда git/], [{ ...HALT_FACTS.commit, reason: 'gsd-tools commit "x": commit_timeout', lock: undefined, why: undefined }, /did not finish saving them in its time|не успел их сохранить за своё время/]]) {
+      const h = haltQuestion('commit', { phase: '5', lang, facts });
+      assert.match(h.context, says);
+      assert.ok([...h.context].length <= 400, `${lang}: ${[...h.context].length}`);
+      assert.doesNotThrow(() => laneQuestion({ ...h, phase: '5', id: 'ask-1', lang, planIds: ['05-01'] }));
+    }
+  }
 });
 
 test('the security card never says «after one fix» when no fix ran', () => {

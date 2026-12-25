@@ -1114,7 +1114,8 @@ for (const [what, make, findings] of heldCases) {
     await pushTick(ctx, later(1));
     assert.ok(logs.includes(`push p3: the refusal of ${sha.slice(0, 7)} was made under older scan rules; scanning it again`), logs.join('\n'));
     const rec = readJson(recordFile(r.root, '3'));
-    assert.deepEqual([rec.outcome, rec.scan, rec.findings, r.remoteHead()], ['refused', 4, findings, before]);
+    // (v0.13.4: SendGrid's token is found by a rule of its own beside the credential rule)
+    assert.deepEqual([rec.outcome, rec.scan, rec.findings.filter((x) => x.kind !== 'sendgrid key'), r.remoteHead()], ['refused', 4, findings, before]);
     assert.deepEqual(notes.map((n) => n.key), ['pushRefused']);
   });
 }
@@ -2393,6 +2394,10 @@ const HARD_LINES = [
   ['gitlab token', `glpat-${'a1B2'.repeat(5)}`],
   ['npm token', `npm_${'a1B2'.repeat(9)}`],
   ['stripe live key', `sk_${'live'}_${'a1B2'.repeat(6)}`],
+  // v0.13.4
+  ['azure key', `${'Account'}Key=${'a1B2'.repeat(21)}Qw==`], ['sendgrid key', `SG.${'a1B2x'.repeat(4)}Qw.${'a1B2x'.repeat(8)}Qwe`], ['hugging face token', `hf_${'a1B2x'.repeat(6)}Qwer`],
+  ['digitalocean token', `dop_v1_${'0a1b'.repeat(16)}`], ['slack webhook', `hooks.slack${'.com'}/services/T0A1B2C3D/B0A1B2C3D/${'a1B2'.repeat(6)}`],
+  ['discord webhook', `discord${'.com'}/api/webhooks/${'123456789'.repeat(2)}/${'a1B2'.repeat(17)}`],
 ];
 
 test('#43: a refusal holding a line in a secret\'s exact form gets no allow option, for each such rule; a credential assignment alone keeps it', () => {
@@ -2422,6 +2427,27 @@ test('#43: a refusal holding a line in a secret\'s exact form gets no allow opti
   const base2 = r.sh('rev-parse', 'HEAD');
   const open = cardOf('soft2', base2, r.commit('web/firebase.md', `key AI${'za'}${'a1B2x'.repeat(7)}\nredis://:${'hunter2'}@cache.internal:6379\n`));
   assert.deepEqual([open.rec.findings.map((f) => f.kind), open.q.kind, open.q.options.some((o) => o.allow === true)], [['google api key', 'url credentials'], 'decision', true]);
+});
+
+// v0.13.4: *.env is a soft name beside *.log: the card may allow it and names the standing way out, but called the file a log
+test('the card of an environment file a project keeps in git on purpose: it may be allowed, and its way out speaks of files, not of logs', () => {
+  const r = pushRepo();
+  for (const lang of ['en', 'ru']) {
+    for (const lead of [false, true]) {
+      const phase = `${lang}${lead ? '1' : '0'}`;
+      const file = `docker/${phase}.env`;
+      const base = r.sh('rev-parse', 'HEAD');
+      const sha = r.commit(file, 'APP_PORT=3000\n');
+      const where = new Map();
+      const findings = scanRange(r.git, base, sha, { fingerprints: where });
+      const lines = [...where].map(([fp, w]) => ({ fp, ...w }));
+      assert.deepEqual(findings, [{ file, kind: 'forbidden name *.env' }]);
+      const id = raisePushCard(r.root, phase, { refusal: 'abcd0123', sha, remote: 'origin', branch: 'main', findings, lines, allowable: lines.map((l) => l.fp) }, { now: NOW, lang, lead });
+      const allow = readQuestions(r.root, phase).find((x) => x.id === id).options.find((o) => o.allow === true).description;
+      assert.match(allow, lang === 'ru' ? /намеренно хранит такие файлы в git/ : /keeps such files in git on purpose/);
+      assert.doesNotMatch(allow, /\blogs?\b|лог/);
+    }
+  }
 });
 
 test('#43: a forged allow on the card of a refusal holding a token line allows nothing, for the owner or the assistant; push-allow at a terminal does', async () => {

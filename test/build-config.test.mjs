@@ -52,6 +52,25 @@ test('a build in a slot takes build.*, lanes.effort and lanes.write_guard from t
   assert.ok(!testGuards(r.root, 'log').some((a) => a.startsWith('--silence-ms')));
 });
 
+// v0.13.4: where the sessions themselves go is the main folder's to say, for a phase that runs too
+test('the sessions of a build get ANTHROPIC_* of lanes.env as the main checkout has them; the log names them without a value', async (t) => {
+  const r = await laneOf({
+    lane: { lanes: { env: { PORT: 'a{slot}', ANTHROPIC_BASE_URL: 'https://other.example.invalid', ANTHROPIC_MODEL: 'made-up' } } },
+    main: { lanes: { env: { PORT: 'b{slot}', ANTHROPIC_BASE_URL: 'https://gateway.example.invalid' } } },
+  });
+  const ctx = await openBuild(r.root, '5', { deps: r.deps });
+  t.after(() => ctx.release());
+  assert.deepEqual(ctx.config.lanes.env, { PORT: 'a{slot}', ANTHROPIC_BASE_URL: 'https://gateway.example.invalid' });
+  const said = r.lines.find((l) => /takes from the main checkout: /.test(l));
+  for (const x of ['lanes.env.ANTHROPIC_BASE_URL as set there (this lane\'s copy: another value)', 'lanes.env.ANTHROPIC_MODEL not set (this lane\'s copy: another value)']) assert.ok(said?.includes(x), said);
+  assert.doesNotMatch(r.lines.join('\n'), /example\.invalid|made-up/);
+  // none on either side: nothing is made up
+  setConfig(r.control, {});
+  setConfig(r.root, {});
+  assert.equal(buildConfig(r.root).config.lanes.env, undefined);
+  assert.deepEqual(buildConfig(r.root).taken, []);
+});
+
 test('a main config that cannot be read, or that does not fit the slot\'s, changes nothing and is told', async (t) => {
   const r = await laneOf({ lane: { build: { max_builders: 2 }, lanes: { preflight: { check: 'true', timeout_seconds: 600 } } }, main: '{ half' });
   const ctx = await openBuild(r.root, '5', { deps: r.deps });

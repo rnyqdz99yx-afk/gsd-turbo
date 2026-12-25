@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpDir } from './helpers/tmp.mjs';
 import { resolveBash } from '../lib/which.mjs';
-import { NO_JOB, endLinked } from '../lib/win-job.mjs';
+import { NO_JOB, endLinked, noJobLine } from '../lib/win-job.mjs';
 import { runMergeTests, treeTimedOut } from '../lib/build-queue.mjs';
 import { gitIn } from './helpers/slots.mjs';
 
@@ -297,16 +297,29 @@ test('#64 a PowerShell that never answers costs its time once: the note it leave
   const next = wrapped(t, dir, { preload: mute, args: ['joins.mjs'] });
   assert.equal(await next.over, 0);
   assert.equal(next.out(), 'not asked\n');
+  // v0.13.4: what the build says about it, once
+  const note = path.join(dir, 'no-job');
+  assert.match(noJobLine(note), /^warn: PowerShell did not answer within 20 s: the test runs of this build go on without a Windows job object\. Their results count as before; /);
+  assert.equal(noJobLine(note), null);
+  assert.equal(noJobLine(path.join(dir, 'no-note')), null);
 });
 
-test('#64 a run whose processes went with their holder is red, though Windows gives them exit code 0', { skip: noJob, timeout: 120000 }, async (t) => {
+test('#64 a run whose processes went with their holder has no result, though Windows gives them exit code 0: it ends as one a limit ends, and the next run asks for no holder', { skip: noJob, timeout: 120000 }, async (t) => {
   const dir = madeUp();
   const holder = path.join(dir, 'holder.pid').replace(/\\/g, '/');
   const r = wrapped(t, dir, { preload: `const { spawn } = cp; cp.spawn = (cmd, ...a) => { const c = spawn(cmd, ...a); if (cmd === 'powershell.exe') require('fs').writeFileSync(${JSON.stringify(holder)}, String(c.pid)); return c; };` });
   assert.ok(await until(() => NAMES.every((n) => pidOf(dir, n))), r.out());
   process.kill(Number(fs.readFileSync(holder, 'utf8')), 'SIGKILL');
-  assert.equal(await r.over, 1, r.out());
-  assert.match(r.out(), /the run has no result\n$/);
+  // v0.13.4: exit 1 before, which read as a red run that names no test, and a fixer was sent after a fault of the machine
+  assert.equal(await r.over, 124, r.out());
+  const mark = 'turbo: what held the processes of this run together has gone, process tree ended';
+  assert.ok(r.out().endsWith(`${mark}\n`), r.out());
+  assert.deepEqual(treeTimedOut(r.out(), 124), { started: null, by: 'lost', mark });
+  assert.match(noJobLine(path.join(dir, 'no-job')), /^warn: the PowerShell that held the last test run together was ended before the run was: /);
+  fs.writeFileSync(path.join(dir, 'joins.mjs'), `import { joinRun } from ${JSON.stringify(new URL('../lib/win-job.mjs', import.meta.url).href)};\nconsole.log((await joinRun()) ? 'asked' : 'not asked');\n`);
+  const next = wrapped(t, dir, { args: ['joins.mjs'] });
+  assert.equal(await next.over, 0);
+  assert.equal(next.out(), 'not asked\n');
 });
 
 test('#64 without a job the line says only what Windows still links to the run', { skip: noJob, timeout: 120000 }, async (t) => {

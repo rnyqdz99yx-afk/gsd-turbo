@@ -75,6 +75,35 @@ test('--merge runs only the tests of the files the merge brought in', async () =
   assert.equal(markerText(repo), before, 'the marker is byte-identical');
 });
 
+// v0.13.4: slices are merged beside turbo's and GSD's own planning files that could not be committed (lib/build-queue.mjs mergeSlice, leave)
+test('--merge beside planning files that could not be committed runs only what the merge reaches; so does the retest of a build. Any other change in the checkout runs everything', async () => {
+  const { repo, git, w } = greenRepo();
+  const FILES = ['.planning/ROADMAP.md', '.planning/STATE.md', '.planning/state.json', '.planning/phases/05-demo/05-01-PLAN.md'];
+  for (const f of FILES) w(f, '{}\n');
+  git('add', '-A'); git('commit', '-q', '-m', 'planning');
+  const r = runner(repo);
+  assert.equal(await r.run(), 0);
+  const from = git('rev-parse', 'HEAD');
+  const sha = mergeIn(repo, () => w('src/b.js', 'export const b = 1; // side\n'));
+  for (const f of FILES) w(f, '{"n":1}\n');
+  assert.equal(await r.run(sha), 0);
+  assert.match(r.logs.at(-1), /^merge [0-9a-f]{7}: targeted: 1 related test file\(s\)$/);
+  const retest = runner(repo, { TURBO_PHASE_BASE: from });
+  assert.equal(await retest.run(), 0);
+  assert.match(retest.logs.at(-1), /^targeted: 1 related test file\(s\)$/);
+  // a run by hand, a staged planning file, a change of somebody else's
+  const hand = runner(repo);
+  assert.equal(await hand.run(), 0);
+  assert.equal(hand.logs.at(-1), 'full: uncommitted changes in tracked files');
+  git('add', '.planning/STATE.md');
+  assert.equal(await r.run(sha), 0);
+  assert.match(r.logs.at(-1), /: full: uncommitted changes in tracked files$/);
+  git('reset', '-q', '--', '.planning/STATE.md');
+  w('src/a.js', 'export const a = 1; // mine\n');
+  assert.equal(await r.run(sha), 0);
+  assert.match(r.logs.at(-1), /: full: uncommitted changes in tracked files$/);
+});
+
 test('--merge runs never count and never clear the count', async () => {
   const { repo, git, w } = greenRepo({ maxTargeted: 1 });
   const r = runner(repo);

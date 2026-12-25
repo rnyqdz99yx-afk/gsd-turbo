@@ -20,6 +20,10 @@ const SAMPLES = {
 for (const [rule, value] of [
   ['gitlab token', `glpat-${'a1B2'.repeat(5)}`], ['npm token', `npm_${'a1B2'.repeat(9)}`], ['stripe live key', `sk_${'live'}_${'a1B2'.repeat(6)}`],
   ['google api key', `AI${'za'}${'a1B2x'.repeat(7)}`], ['url credentials', `app:${'hunter2'.repeat(2)}`],
+  // v0.13.4
+  ['azure key', `${'Account'}Key=${'a1B2'.repeat(21)}Qw==`], ['sendgrid key', `SG.${'a1B2x'.repeat(4)}Qw.${'a1B2x'.repeat(8)}Qwe`], ['hugging face token', `hf_${'a1B2x'.repeat(6)}Qwer`],
+  ['digitalocean token', `dop_v1_${'0a1b'.repeat(16)}`], ['slack webhook', `hooks.slack${'.com'}/services/T0A1B2C3D/B0A1B2C3D/${'a1B2'.repeat(6)}`],
+  ['discord webhook', `discord${'.com'}/api/webhooks/${'123456789'.repeat(2)}/${'a1B2'.repeat(17)}`],
 ]) SAMPLES[rule] = value;
 // a rule that reads its value only where it stands
 const AROUND = { 'url credentials': ['postgres://', '@db.internal/app'] };
@@ -32,6 +36,14 @@ test('every secret rule has a sample, and maskSecrets replaces each match of eac
     assert.equal(out.includes(value), false, rule);
     assert.equal(out, `before ${pre}${MASK}${post} after ${pre}${MASK}${post} end`, rule);
   }
+});
+
+test('v0.13.4: what looks like one of the providers\' tokens and is none: the key of Azure\'s emulator, Slack\'s documentation, names in code', () => {
+  for (const text of [
+    `Account${'Key'}=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1${'a1B2'.repeat(13)}Qw==`,
+    'https://hooks.slack.com/' + 'services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX',
+    'hf_hub_download', 'dop_v1_token', 'SG.name.other', 'https://discord.com/api/webhooks/<id>/<token>', 'SharedAccessKey={key}',
+  ]) assert.equal(maskSecrets(text), text, text);
 });
 
 test('every secret rule has its words in Russian (the reply to an answer that holds a secret)', () => {

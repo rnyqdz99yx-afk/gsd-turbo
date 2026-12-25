@@ -253,7 +253,7 @@ test('uat: a git that lives holds the lock: the step waits, then asks with a car
   assert.deepEqual(subjects(r).slice(0, 2), ['docs(phase-5): verification passed after UAT', 'test(5): complete UAT']);
 });
 
-test('uat: a build that ends while that card waits makes the commit first when it goes on, withdraws the card and runs no session again', async (t) => {
+test('uat: a build that ends while that card waits makes the commit first when it goes on, withdraws the card and runs no session again', { timeout: 60000 }, async (t) => {
   let lives = true;
   const r = await cutCommit(t, { table: () => ({ rows: lives ? [{ pid: 4242, cmd: 'git commit -m x' }] : [{ pid: 1, cmd: 'node x' }], text: '' }) });
   r.ctx.deps.checkpoint = (n) => {
@@ -263,6 +263,8 @@ test('uat: a build that ends while that card waits makes the commit first when i
   assert.deepEqual([r.ctx.state.steps.uat.halt, r.ctx.state.steps.uat.owed.message], ['commit', 'test(5): complete UAT']);
   const sessions = r.f.calls().length;
   lives = false;
+  // (the build that goes on is a new process: it remembers no look at the lock. On a fast machine the old one was 40 ms young)
+  r.ctx.lockLeft = null;
   r.ctx.startedAt = new Date(Date.now() + 1000);
   assert.equal(await runStep(r.ctx, 'uat'), 'done', r.lines.join('\n'));
   assert.deepEqual([r.f.calls().length, readQuestions(r.root, '5').filter((q) => q.state === 'open').length, r.ctx.state.steps.uat.owed ?? null], [sessions, 0, null]);

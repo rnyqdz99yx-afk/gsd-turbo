@@ -56,6 +56,16 @@ test('v0.13.2: a database under its other names, its write-ahead files and a key
   for (const file of ['android/app/debug.keystore', 'src/keystore.js', 'docs/p12.md', 'src/db-journal.mjs', 'lib/sqlite3.js']) assert.equal(forbiddenName(file), null, file);
 });
 
+test('v0.13.4: an environment file under its other spelling, the keys ssh makes, a .netrc and Terraform\'s state are forbidden and hard; their templates, public keys and code are not', () => {
+  const cases = {
+    'prod.env': '*.env', 'docker/App.ENV': '*.env', 'env/examples.env': '*.env',
+    id_rsa: 'id_rsa*', '.ssh/id_ed25519': 'id_rsa*', 'deploy/id_rsa_deploy': 'id_rsa*', 'keys/id_ecdsa.bak': 'id_rsa*',
+    '.netrc': '.netrc', 'home/_netrc': '.netrc', 'terraform.tfstate': '*.tfstate', 'infra/terraform.tfstate.backup': '*.tfstate', 'x.tfstate.1700000000.backup': '*.tfstate',
+  };
+  for (const [file, glob] of Object.entries(cases)) assert.deepEqual([forbiddenName(file), nameIsSoft(file)], [`forbidden name ${glob}`, false], file);
+  for (const file of ['example.env', 'docker/app.example.env', 'app-sample.env', 'x.template.env', 'id_rsa.pub', '.ssh/id_ed25519.pub', 'src/id_rsa_loader.py', 'src/id_rsa.js', 'docs/netrc.md', 'main.tf', 'src/tfstate.js', 'src/env.js']) assert.equal(forbiddenName(file), null, file);
+});
+
 test('#20: the committed .env templates are no forbidden names (their lines are still scanned); every other .env* name is', () => {
   for (const file of ['.env.example', 'app/.env.sample', '.env.template', 'cfg/.env.dist', '.ENV.Example']) assert.equal(forbiddenName(file), null, file);
   for (const file of ['.env', '.env.local', '.env.production', '.env.example.local', '.env.local.example', '.env.examples', '.env.example.bak', '.env-example', '.envrc']) {
@@ -161,7 +171,8 @@ test('#44, M-B: in a code file a token after a prefix and a dot or a colon, or r
   ];
   for (const line of lines) {
     assert.ok(SHARED.test(line), `the shared rule matches ${line}`);
-    assert.equal(SECRET_RULES.filter(([, re]) => re.test(line)).length, 1, `only the credential rule matches ${line}`);
+    // (v0.13.4: SendGrid's have a rule of their own too)
+    assert.equal(SECRET_RULES.filter(([rule, re]) => rule !== 'sendgrid key' && re.test(line)).length, 1, `only the credential rule matches ${line}`);
     assert.equal(codeCredential(line), true, line);
   }
   // N3 of the re-review of ee5ae0e: a run with a / and letters of one case is a path or a URL's tail

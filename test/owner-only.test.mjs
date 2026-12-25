@@ -94,7 +94,7 @@ test('a lane\'s slot is no place for them, but for the sitting the owner holds t
   assert.match((await run(slot, COMMANDS[0])).text, /^answered 32-09-t2: Clerk/);
 });
 
-// v0.13.4: what changes how turbo works in the project looked at the marks in the environment alone
+// v0.13.4: what changes how turbo works in the project is the owner's by the same four signs
 const SETTINGS = [['config', 'apply', 'full'], ['config', 'keep'], ['adopt'], ['lean', 'apply'], ['lean', 'off'], ['away'], ['away', '--set'], ['back'], ['lanes', 'setup']];
 const cli = (args, { cwd, env = {} }) => {
   const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 60000, env: { ...process.env, TURBO_LANE: '', TURBO_BUILD_LANE: '', CLAUDE_CODE_SESSION_ID: '', CLAUDE_JOB_DIR: '', TURBO_CONTROL_ROOT: '', ...env } });

@@ -411,6 +411,18 @@ test('locks left one after another on a machine whose disk cannot keep up: the b
   assert.ok(longest < RUNNER_STALE_MS - RUNNER_BEAT_MS, `${longest} ms without a beat`);
 });
 
+// after the last slice there is no later progress commit to take the file along, and the close refuses to take the main branch in over it
+test('the progress commit after the last slice was refused for a moment: the build step commits it at its end, nothing is left for the close to ask about', { timeout: 120000 }, async (t) => {
+  const r = await rig({ script: { slices: { '05-01': { files: sliceFiles('a') } } } });
+  let n = 0;
+  const gsd = gsdOf(r, () => (++n < 3 ? { committed: false, reason: 'staging_timeout' } : null));
+  const out = await resume(t, { ...r, deps: { ...r.deps, gsd } });
+  assert.deepEqual([out.outcome, out.cards.map((q) => q.question)], ['done', []], r.lines.join('\n'));
+  assert.ok(n >= 2, r.lines.join('\n'));
+  assert.equal(r.git('status', '--porcelain', '--untracked-files=no'), '', r.lines.join('\n'));
+  assert.match(r.git('show', 'HEAD:.planning/ROADMAP.md'), /progress 1/);
+});
+
 test('planning files of turbo\'s and GSD\'s own that cannot be committed block no merge; a change of somebody else still does', { timeout: 120000 }, async (t) => {
   const r = await rig({ plans: TWO });
   for (const f of ['.planning/STATE.md', '.planning/state.json']) r.write(f, '{}\n');

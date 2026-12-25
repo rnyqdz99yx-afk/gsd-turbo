@@ -56,7 +56,6 @@ test('the lock of a git that lives stays, whatever its age; so does one of which
   // no list at the end: nobody can tell; none at the first look: every git there now may hold it
   stays({ tables: [rows(), null] }, /list of the running programs could not be read/);
   stays({ tables: [null, rows(add)] }, /git add \(pid 77\)/);
-  stays({ text: 'DIRC' }, /not empty \(4 bytes\)/);
   // another git took the lock meanwhile, or wrote in it
   stays({ onSleep: (file, waited) => { if (waited > 5000) fs.writeFileSync(file, 'DIRC'); } }, /it changed while turbo waited/);
   // a clock that runs behind the file's: its age says nothing
@@ -100,14 +99,61 @@ test('a git that has never run keeps no lock on Windows; one that has, does', ()
     asked.push(pids);
     return new Set([77, 78]);
   };
-  assert.deepEqual(free({ neverRan: both }), [true, false, null]);
+  assert.deepEqual(free({ cannotHold: both }), [true, false, null]);
   assert.deepEqual(asked, [[77, 78]]);
   // (the clean-up at the start of a run waits for no such git either)
-  assert.deepEqual(free({ neverRan: both, limitMs: 0, anySize: true, gitsMs: 60000 }, { text: 'DIRC' }).slice(0, 2), [true, false]);
-  const [gone, there, why] = free({ neverRan: () => new Set([77]) });
+  assert.deepEqual(free({ cannotHold: both, limitMs: 0, gitsMs: 60000 }, { text: 'DIRC' }).slice(0, 2), [true, false]);
+  const [gone, there, why] = free({ cannotHold: () => new Set([77]) });
   assert.deepEqual([gone, there], [false, true]);
   assert.match(why, /still runs: git diff \(pid 78\)$/);
-  assert.deepEqual(free({ platform: 'linux', neverRan: () => assert.fail('Windows alone') }).slice(0, 2), [false, true]);
+  assert.deepEqual(free({ platform: 'linux', cannotHold: () => assert.fail('Windows alone') }).slice(0, 2), [false, true]);
+});
+
+// A live run of 2026-12-25: a `git commit <paths>` was ended at its time limit. It had written its lock and, beside it, a second index under its
+// own pid; both stayed, and every later commit in that slot failed
+test('a lock with an index in it is moved aside, never deleted, by the same proof; the second index of the commit that made it goes along', () => {
+  const inDir = (r) => fs.readdirSync(path.dirname(r.file)).sort();
+  const beside = (r, name, ageMs) => {
+    const f = path.join(path.dirname(r.file), name);
+    fs.writeFileSync(f, 'DIRC2');
+    const at = new Date(Date.now() - ageMs);
+    fs.utimesSync(f, at, at);
+  };
+  const r = lockRig({ ageMs: 5 * MIN, text: 'DIRC', tables: [rows([4244, 'git status'], [4248, 'node x.js']), rows([4248, 'node x.js'], [4252, 'git fetch'])] });
+  beside(r, 'next-index-4240.lock', 5 * MIN - 1000); // the commit's own
+  beside(r, 'next-index-4236.lock', 60 * MIN); // an older one's, no matter of this lock
+  beside(r, 'next-index-4252.lock', 5 * MIN - 1000); // of a git that lives
+  const got = r.free();
+  assert.deepEqual([got.gone, r.there()], [true, false]);
+  assert.match(got.removed, /^4 bytes, 5 min old, and no git runs that could hold it$/);
+  const aside = inDir(r).filter((f) => f.startsWith('turbo-aside-'));
+  assert.deepEqual(aside.map((f) => f.replace(/\d{8}T\d{6}Z/, 'AT')), ['turbo-aside-AT-index.lock', 'turbo-aside-AT-next-index-4240.lock']);
+  assert.equal(got.aside, aside[0]);
+  assert.equal(fs.readFileSync(path.join(path.dirname(r.file), aside[0]), 'utf8'), 'DIRC');
+  assert.deepEqual(inDir(r).filter((f) => f.startsWith('next-index-')), ['next-index-4236.lock', 'next-index-4252.lock']);
+  // an empty one holds nothing to keep
+  const empty = lockRig({ ageMs: 5 * MIN });
+  assert.deepEqual([empty.free().aside ?? null, inDir(empty)], [null, []]);
+  // a young one is waited for as an empty one is, but not while a git runs that may be at work in it: its hooks may take long
+  const young = lockRig({ ageMs: 10000, text: 'DIRC' });
+  assert.equal(young.free().gone, true);
+  assert.ok(young.waited() >= GIT_LIMIT_MS - 10000, String(young.waited()));
+  const held = lockRig({ ageMs: 10000, text: 'DIRC', tables: [rows([77, 'git commit -m x'])] });
+  assert.match(held.free({ cannotHold: () => new Set() }).why, /^it is not empty \(4 bytes\) and younger than turbo's own time limit/);
+  assert.deepEqual([held.there(), held.waited() < 20000], [true, true]);
+});
+
+// (Windows alone keeps the time a program was started as it was then)
+test('Windows is asked about the gits left with the birth of the lock, so that one hours older is not taken for its maker', () => {
+  const asked = [];
+  const r = lockRig({ ageMs: 5 * MIN, tables: [rows([77, 'git commit -m x'])] });
+  const got = r.free({ platform: 'win32', cannotHold: (pids, born) => {
+    asked.push([pids, born]);
+    return new Set(pids);
+  } });
+  assert.equal(got.gone, true);
+  assert.deepEqual([asked.length, asked[0][0]], [1, [77]]);
+  assert.ok(Math.abs(asked[0][1] - (Date.now() - 5 * MIN)) < 60000, String(asked[0][1]));
 });
 
 test('gitsMs: the gits that may hold it are waited for; the lock goes once none of them runs', () => {
@@ -124,9 +170,9 @@ test('gitsMs: the gits that may hold it are waited for; the lock goes once none 
 // the run that made it is over (clearCutGit): neither its age nor what stands in it matters, a living git still does
 test('with the run that made it over, a young lock with something in it goes, and never a living git\'s', () => {
   const r = lockRig({ ageMs: 1000, text: 'DIRC' });
-  assert.match(r.free({ limitMs: 0, anySize: true }).removed, /^4 bytes, /);
+  assert.match(r.free({ limitMs: 0 }).removed, /^4 bytes, /);
   const held = lockRig({ ageMs: 1000, text: 'DIRC', tables: [rows([77, 'git commit'])] });
-  assert.equal(held.free({ limitMs: 0, anySize: true }).gone, false);
+  assert.equal(held.free({ limitMs: 0 }).gone, false);
   assert.equal(held.there(), true);
 });
 

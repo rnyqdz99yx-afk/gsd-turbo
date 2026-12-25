@@ -74,6 +74,18 @@ test('a git that came later, or that never writes an index, does not keep the lo
   assert.ok(ends.waited() < 6000);
 });
 
+// ps joins the words with spaces and quotes none: «-C /home/me/my log add» reads like a log in /home/me/my
+test('a folder with a space in its name never makes a git that writes look like one that does not', () => {
+  for (const cmd of ['git -C /home/me/my log add -A', 'git -C /home/me/my log/app add -A', 'git -c user.name=the push commit -m x', 'git --work-tree /home/me/my fetch add -A']) {
+    const r = lockRig({ ageMs: 5 * MIN, tables: [rows([77, cmd])] });
+    assert.deepEqual([r.free({ platform: 'linux' }).gone, r.there()], [false, true], cmd);
+  }
+  // Windows quotes such a folder, and a git that reads alone keeps nothing where no value stands before its command
+  for (const [platform, cmd] of [['win32', '"C:\\Program Files\\Git\\bin\\git.exe" -C "C:/my log" fetch'], ['win32', 'git -C C:/app log'], ['darwin', 'git --no-pager log']]) {
+    assert.equal(lockRig({ ageMs: 5 * MIN, tables: [rows([77, cmd])] }).free({ platform }).gone, true, cmd);
+  }
+});
+
 test('gitsMs: the gits that may hold it are waited for; the lock goes once none of them runs', () => {
   const [a, b, c] = [[5, 'git commit'], [6, 'git status'], [7, 'git add y']];
   const o = { ageMs: 5 * MIN, tables: [rows(a, b), rows(a, b), rows(a, c), rows(c)] };

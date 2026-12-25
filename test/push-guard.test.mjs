@@ -56,9 +56,10 @@ test('v0.13.2: a database under its other names, its write-ahead files and a key
   for (const file of ['android/app/debug.keystore', 'src/keystore.js', 'docs/p12.md', 'src/db-journal.mjs', 'lib/sqlite3.js']) assert.equal(forbiddenName(file), null, file);
 });
 
-test('v0.13.4: an environment file under its other spelling, the keys ssh makes, a .netrc and Terraform\'s state are forbidden and hard; their templates, public keys and code are not', () => {
+test('v0.13.4: the keys ssh makes, a .netrc and Terraform\'s state are forbidden and hard, an environment file under its other spelling is forbidden and soft; their templates, public keys and code are not', () => {
+  // projects keep docker/dev.env in git on purpose: push.allow_names may let it go, its lines are scanned all the same
+  for (const file of ['prod.env', 'docker/App.ENV', 'env/examples.env']) assert.deepEqual([forbiddenName(file), nameIsSoft(file)], ['forbidden name *.env', true], file);
   const cases = {
-    'prod.env': '*.env', 'docker/App.ENV': '*.env', 'env/examples.env': '*.env',
     id_rsa: 'id_rsa*', '.ssh/id_ed25519': 'id_rsa*', 'deploy/id_rsa_deploy': 'id_rsa*', 'keys/id_ecdsa.bak': 'id_rsa*',
     '.netrc': '.netrc', 'home/_netrc': '.netrc', 'terraform.tfstate': '*.tfstate', 'infra/terraform.tfstate.backup': '*.tfstate', 'x.tfstate.1700000000.backup': '*.tfstate',
   };
@@ -74,7 +75,7 @@ test('#20: the committed .env templates are no forbidden names (their lines are 
 });
 
 // #43: push.allow_names may relax only the names that are evidence, never a name that is a secret by itself
-test('#43: only *.log is a soft forbidden name; a name that also matches a hard entry is hard', () => {
+test('#43: *.log is a soft forbidden name; a name that also matches a hard entry is hard', () => {
   for (const file of ['logs/run.log', 'evidence/m1.SQL.LOG', 'a.sql.log']) assert.equal(nameIsSoft(file), true, file);
   for (const file of ['.env', '.env.log', 'x/bot.session', 'data/app.db', 'a.sqlite', 'cfg/accounts.json', 'certs/site.pem', 'id.key', 'README.md', 'lib/log.mjs', '']) {
     assert.equal(nameIsSoft(file), false, file);

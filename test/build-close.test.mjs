@@ -227,7 +227,7 @@ test('uat: the commit of the finished UAT was ended and left its lock with an in
   assert.equal(r.lines.filter((l) => /moved .*index\.lock aside as turbo-aside-\S+-index\.lock, left by a git that was ended \(4 bytes, /.test(l)).length, 1, r.lines.join('\n'));
 });
 
-test('uat: a git that lives holds the lock: the step waits, then asks with a card of its own, and Try again saves both files; the lane never fails', async (t) => {
+test('uat: a git that lives holds the lock: the step waits, then asks with a card of its own, and Try again saves both files; the lane never fails', { timeout: 60000 }, async (t) => {
   let lives = true;
   const r = await cutCommit(t, { table: () => ({ rows: lives ? [{ pid: 4242, cmd: 'git commit -m x' }] : [{ pid: 1, cmd: 'node x' }], text: '' }) });
   const seen = [];
@@ -236,6 +236,8 @@ test('uat: a git that lives holds the lock: the step waits, then asks with a car
     if (!q) return false;
     seen.push(q);
     lives = false;
+    // the owner answers sooner than turbo would look at the lock again by itself (on Linux this test did so by chance)
+    r.ctx.deps.gitLock.againMs = 60000;
     answerQuestion({ root: r.root, phase: '5', id: q.id, option: 1, by: 'pane', laneRunning: true });
     return true;
   });

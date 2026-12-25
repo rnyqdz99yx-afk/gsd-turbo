@@ -6,8 +6,8 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { buildRig, claudeHome, sliceFiles, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
-import { adoptRound, openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
-import { readQuestions } from '../lib/questions.mjs';
+import { adoptRound, haltQuestion, openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
+import { laneQuestion, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { clearCutGit, loadBuildState, mergeSlice, setSlice } from '../lib/build-queue.mjs';
 import { runDir, slotRecordFile } from '../lib/paths.mjs';
@@ -205,7 +205,7 @@ test('a finished slice whose merge a held lock blocked is merged after Try again
   assert.deepEqual([slices(r)['05-01'].state, slices(r)['05-01'].tests, builders(r)], ['merged', 'green', 0]);
 });
 
-test('two finished slices whose merges the checkout blocks: each has its three tries and its card, also after a Try again that came too early, and the build beats meanwhile', { timeout: 180000 }, async (t) => {
+test('two finished slices whose merges the checkout blocks: one card for both, also after a Try again that came too early, and the build beats meanwhile', { timeout: 180000 }, async (t) => {
   const r = await rig({ plans: { ...ONE, '05-02': plan('05-02', 'b') } });
   built(r, '05-01', sliceFiles('a'));
   built(r, '05-02', sliceFiles('b'));
@@ -236,12 +236,70 @@ test('two finished slices whose merges the checkout blocks: each has its three t
   } });
   assert.equal(out.outcome, 'done', r.lines.join('\n'));
   assert.deepEqual(Object.values(slices(r)).map((s) => [s.state, s.tests]), [['merged', 'green'], ['merged', 'green']]);
-  assert.deepEqual([builders(r), out.cards.length >= 3 && out.cards.length <= 4], [0, true], r.lines.join('\n'));
-  assert.equal(refused.filter((x) => !x.cards).length, 6, 'three tries each before the first card is answered');
+  assert.deepEqual([builders(r), out.cards.length], [0, 3], r.lines.join('\n'));
+  assert.equal(out.cards[0].question, "Phase 5: 2 finished parts of the work cannot be merged: the phase's working folder holds a change that is not committed. What should the build do?");
+  assert.match(out.cards[0].context, /the finished parts are then merged, not built again\. One answer is for all of them\.$/);
+  assert.ok(out.cards.every((q) => q.details.includes('slices 05-01, 05-02')), JSON.stringify(out.cards[0].details));
+  assert.equal(refused.filter((x) => !x.cards).length, 5, 'three tries of one, two of the other, then the card for both');
   for (const id of ['05-01', '05-02']) {
     const beats = refused.filter((x) => x.id === id).map((x) => x.beat);
     assert.ok(beats.length >= 3, r.lines.join('\n'));
     assert.equal(new Set(beats).size, beats.length, `the build beats between two tries of ${id}`);
+  }
+});
+
+test('a slice that is finished while the card of the same cause stands joins it: no second card, one answer merges them all; Stop here is for all too', { timeout: 180000 }, async (t) => {
+  const plans = { ...ONE, '05-02': plan('05-02', 'b'), '05-03': plan('05-03', 'c') };
+  const r = await rig({ plans, script: { slices: { '05-03': { files: sliceFiles('c') } } } });
+  built(r, '05-01', sliceFiles('a'));
+  built(r, '05-02', sliceFiles('b'));
+  const was = fs.readFileSync(path.join(r.root, 'package.json'), 'utf8');
+  r.write('package.json', '{"name":"mine"}\n');
+  let joined = null;
+  const out = await resume(t, r, { onCard: () => {
+    const look = setInterval(() => {
+      const q = openCard(r.root);
+      if (!q?.details.includes('slices 05-01, 05-02, 05-03')) return;
+      clearInterval(look);
+      joined = q;
+      r.write('package.json', was);
+      pick(r, q, 'Try again');
+    }, 20);
+    t.after(() => clearInterval(look));
+  } });
+  assert.equal(out.outcome, 'done', r.lines.join('\n'));
+  assert.deepEqual([out.cards.length, out.cards[0].id, builders(r)], [1, joined.id, 1], r.lines.join('\n'));
+  assert.match(joined.question, /3 finished parts of the work cannot be merged/);
+  assert.deepEqual(Object.values(slices(r)).map((s) => [s.state, s.halt ?? null]), [['merged', null], ['merged', null], ['merged', null]]);
+
+  const o = await rig({ plans: { ...ONE, '05-02': plan('05-02', 'b') } });
+  built(o, '05-01', sliceFiles('a'));
+  built(o, '05-02', sliceFiles('b'));
+  const kept = fs.readFileSync(path.join(o.root, 'package.json'), 'utf8');
+  o.write('package.json', '{"name":"mine"}\n');
+  const stopped = await resume(t, o);
+  assert.deepEqual([stopped.outcome, stopped.cards.length, openCard(o.root)], ['failed', 1, undefined], o.lines.join('\n'));
+  o.write('package.json', kept);
+  const again = await resume(t, o);
+  assert.deepEqual([again.outcome, again.cards.length], ['done', 0], o.lines.join('\n'));
+  assert.deepEqual([Object.values(slices(o)).map((s) => s.state), builders(o)], [['merged', 'merged'], 0]);
+});
+
+test('the card of several finished slices in both languages, for each of its causes; plain words the questions module takes', () => {
+  const lock = "lock: git merge found a lock held after 14 s: fatal: Unable to create 'D:/a/.git/index.lock': File exists.";
+  for (const [facts, en, ru] of [
+    [{ variant: 'checkout', left: ['src/a.js'], root: '/w/app', reason: 'checkout: x' }, /3 finished parts of the work cannot be merged: the phase's working folder holds/, /готовые части работы \(3\) нельзя слить: в рабочей папке фазы/],
+    [{ reason: lock, lock: 'it is not empty (4 bytes)' }, /3 finished parts of the work cannot be merged yet, all for the same reason/, /готовые части работы \(3\) пока нельзя слить, причина у всех одна/],
+    [{ reason: 'git: git merge in D:/a failed: fatal: no' }, /cannot be merged yet/, /пока нельзя слить/],
+    [{ reason: 'lock: the build of phase 5 is locked by another turbo-run (build-p5); try again' }, /cannot be merged yet/, /пока нельзя слить/],
+  ]) {
+    for (const [lang, what] of [['en', en], ['ru', ru]]) {
+      const h = haltQuestion('slice', { phase: '5', lang, facts: { ...facts, slice: '05-01', slices: ['05-01', '05-02', '05-03'], tries: 1 } });
+      assert.match(h.question, what);
+      const q = laneQuestion({ ...h, phase: '5', id: 'ask-1', lang, planIds: ['05-01', '05-02', '05-03'] });
+      assert.match(q.context, lang === 'ru' ? /заново их не собирают.* Один ответ — сразу за все\.$/ : /not built again.* One answer is for all of them\.$/);
+      assert.ok(q.details.includes('slices 05-01, 05-02, 05-03'));
+    }
   }
 });
 

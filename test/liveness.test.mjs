@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmp.mjs';
 import { DEFAULT_META, SESSION, entry, jsonl, projectDirFor, setMtime, writeAgent, writeJob, writeSession } from './helpers/transcripts.mjs';
-import { COMMAND_TIMEOUT_MS, LONG_CALL_MS, OVERRUN_MS, beatLate, callsInFlight, liveness, longCall, modelAskedMs, sleptMs } from '../lib/liveness.mjs';
+import { COMMAND_TIMEOUT_MS, LONG_CALL_MS, OVERRUN_MS, beatLate, callsInFlight, liveness, longCall, modelAskedMs, sleptMs, workMs } from '../lib/liveness.mjs';
 import { laneAgents, sessionTree } from '../lib/transcripts.mjs';
 import { createLaneProbe } from '../lib/wake.mjs';
 import { buildView, formatView } from '../lib/view.mjs';
@@ -311,6 +311,19 @@ test('beatLate: a beat and a half awake, counted from look to look; a sleep in b
   assert.deepEqual(look('b', [0, 60, 5000, 5080, 5095]), [true, true, true, true, false]);
   const seldom = look('c', Array.from({ length: 14 }, (_, i) => i * 1000));
   assert.deepEqual([seldom[5], seldom.at(-1)], [true, false]);
+});
+
+// v0.13.4: the loop held by a command of its own is late as well, and the machine ran on
+test('sleptMs: the time this process was at work itself is no sleep; workMs counts a synchronous command', async () => {
+  assert.deepEqual([sleptMs(150000, 5000, 140000), sleptMs(150000, 5000, 20000), sleptMs(8 * 3600000, 20000, 90000)], [0, 130000, 8 * 3600000 - 90000]);
+  await new Promise((r) => setTimeout(r, 20));
+  const was = workMs();
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+  const held = workMs() - was;
+  assert.ok(held >= 290, `a held loop is at work: ${held}`);
+  const idle = workMs();
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.ok(workMs() - idle < 900, `a waiting one is not: ${workMs() - idle}`);
 });
 
 test('sleptMs: a look more than a minute late and later than three periods', () => {

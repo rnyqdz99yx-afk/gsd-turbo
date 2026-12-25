@@ -872,7 +872,35 @@ test('the first check after the computer slept wakes no lane and tells nobody th
   const at = (i) => seen.findIndex((x) => x[i] === 1) - 3;
   assert.ok(at(1) >= 29 && at(1) <= 32, `blocked for ten minutes awake (check ${at(1)})`);
   assert.ok(at(0) >= 44 && at(0) <= 47, `silent for fifteen (check ${at(0)})`);
-  assert.equal(h.logs.filter((l) => /^the machine slept \(480 min/.test(l)).length, 1);
+  assert.equal(h.logs.filter((l) => /^the machine slept or stood still \(480 min/.test(l)).length, 1);
+});
+
+// a live run of 2026-12-24: the disk could not keep up, the loop was held by its own work, and the log said the machine had slept
+test('a check that comes late because turbo\'s own work held the loop is no sleep: it says so, and silence goes on counting', async () => {
+  for (const busy of [true, false]) {
+    const h = harness();
+    h.activity = { lastMs: h.now().getTime(), active: 0 };
+    let worked = 0;
+    h.ctx.deps.workMs = () => worked;
+    let n = 0;
+    let woken = null;
+    // every fifth check comes three minutes late
+    const sleep = async () => {
+      n += 1;
+      if (h.resumed.length && woken === null) woken = n;
+      const late = n % 5 === 0;
+      h.advance(late ? 3 : 1 / 3);
+      if (late && busy) worked += 170000;
+      if (n === 100) throw new Error('enough');
+    };
+    await assert.rejects(runDaemon({ ctx: h.ctx, statePath: path.join(h.root, 's.json'), initial: fresh(), intervalMs: 20000, sleep }), /enough/);
+    const slept = h.logs.filter((l) => /^the machine slept/.test(l)).length;
+    const held = h.logs.filter((l) => /^the next check came only after 3 min: turbo's own work held it up/.test(l)).length;
+    assert.deepEqual([slept, held], busy ? [0, 19] : [19, 0], h.logs.join('\n'));
+    // fifteen minutes of silence are four late checks and a few others; counted anew at each, they were never reached
+    if (busy) assert.ok(woken !== null && woken < 25, `woken at check ${woken}`);
+    else assert.equal(woken, null);
+  }
 });
 
 test('no lane transcript found is no proof of a stall: never woken; nor is a full lane under a safe-mode supervisor (Review Focus 5)', async () => {

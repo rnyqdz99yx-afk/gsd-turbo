@@ -2336,6 +2336,28 @@ test('a builder blocked a second time for another file: the slice takes that one
   assert.match(builders[1].stdin, /## Facts from the build\n- An earlier try of this slice is kept on the branch turbo-salvage\/05-01-\d{8}T\d{6}Z: read what it did/);
 });
 
+// v0.13.4: the plan with its new file could not be committed: the whole build failed, with the other builders at work
+test('a slice\'s new file whose commit git holds up: its plan stays as it was, its card says so, and Try again takes the file', async (t) => {
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a'), blocked: ['src/x.js'], blockedTimes: 2 } } });
+  const real = r.ctx.deps.gsd;
+  let refused = 0;
+  r.ctx.deps.gsd = (args, o) => (args[0] === 'commit' && / takes /.test(args[1]) && refused++ < 2 ? JSON.stringify({ committed: false, reason: 'commit_timeout', error: 'git commit timed out after 30s' }) : real(args, o));
+  const seen = [];
+  const timer = setInterval(() => {
+    const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+    if (!q) return;
+    seen.push([q.context, read(r, `${REL}/05-01-PLAN.md`), r.git('status', '--porcelain', '--untracked-files=no')]);
+    answerQuestion({ root: r.root, phase: '5', id: q.id, option: q.options.findIndex((o) => o.label === 'Try again') + 1, by: 'pane', laneRunning: true });
+  }, 15);
+  t.after(() => clearInterval(timer));
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  assert.equal(seen.length, 1);
+  assert.match(seen[0][0], /`src\/x\.js` was not added: git could not save the plan then; Try again asks for it once more\./);
+  assert.match(seen[0][1], /^files_modified: \[src\/a\.js, test\/a\.test\.js\]$/m);
+  assert.equal(seen[0][2], '');
+  assert.deepEqual([r.ctx.state.slices['05-01'].state, r.ctx.state.slices['05-01'].widened], ['merged', ['src/x.js']]);
+});
+
 // v0.13.2 (seen live: seven of eleven tests put off had nobody to mend them, and every builder was told they were planned)
 test('a red put off that no slice ahead is known to change is said so: the log names it, no builder is told that it is red on purpose', async (t) => {
   // 05-01 breaks t1, which nobody planned; 05-02 is built on it and renews t2 alone

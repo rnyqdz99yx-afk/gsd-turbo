@@ -23,7 +23,7 @@ import { recordSessionUsage } from '../lib/cost.mjs';
 import { IntegrateRefused, integrateMain, holdFile } from '../lib/integrate.mjs';
 import { writeOwnerStop } from '../lib/autostart.mjs';
 import { depsPlan, ensureDeps, slotGit } from '../lib/slots.mjs';
-import { gsdCoreDir, logsDir, runDir } from '../lib/paths.mjs';
+import { gsdCoreDir, logsDir, runDir, slotRecordFile } from '../lib/paths.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
 import { STEP_RULES } from '../lib/lane-prompt.mjs';
 import { gsdText } from '../lib/gates.mjs';
@@ -178,6 +178,102 @@ test('uat: human_needed runs turbo-uat and the uat commands in the skill\'s orde
   const uatText = fs.readFileSync(path.join(u.root, ...`${REL}/05-UAT.md`.split('/')), 'utf8');
   assert.match(uatText, /result: \[pending\]\r?\nretest: "gap round 1: was an issue/);
   assert.ok(u.git('log', '--format=%s').split(/\r?\n/).includes('test(phase-5): UAT issues back to pending for the re-test after gap round 1'));
+});
+
+// A live run of 2026-12-25: GSD's own commit of the finished UAT was ended at its time limit and left its lock, with an index in it, in the
+// lane's slot. The step never looked at that answer; the next commit failed, and the whole lane stopped as failed
+const inSlot = (x) => {
+  x.write(`${REL}/05-VERIFICATION.md`, verification('human_needed'));
+  x.write(`${REL}/05-UAT.md`, uatFile([[1, 'the greeting shows', '[pending]']]));
+  x.commit('docs: v and uat');
+  x.git('remote', 'add', 'origin', x.root);
+  fs.writeFileSync(slotRecordFile(x.root), JSON.stringify({ v: 1, k: 1, path: x.root, control: x.root }));
+};
+// gone: whether the git that was ended is gone. busy: its answers to the commits after it, one each, then GSD's own
+async function cutCommit(t, { table, sleep = () => {}, busy = [] }) {
+  const box = {};
+  const gsd = (args, o = {}) => {
+    const lock = path.join(box.root, '.git', 'index.lock');
+    const refusal = (reason, error) => (o.json === false ? JSON.stringify({ committed: false, hash: null, reason, error }) : { committed: false, reason });
+    if (args[1] === 'uat.complete-session') {
+      for (const [f, text] of [[lock, 'DIRC'], [path.join(box.root, '.git', 'next-index-99996.lock'), 'DIRC']]) {
+        fs.writeFileSync(f, text);
+        fs.utimesSync(f, new Date(Date.now() - 300000), new Date(Date.now() - 300000));
+      }
+      fs.appendFileSync(path.join(box.root, ...`${REL}/05-UAT.md`.split('/')), '\nupdated\n');
+      return { changed: true, status: 'complete', committed: false, reason: 'commit_timeout' };
+    }
+    if (args[0] === 'commit') {
+      if (fs.existsSync(lock)) return refusal('staging_failed', `fatal: Unable to create '${lock}': File exists.`);
+      if (busy.length) return refusal(...busy.shift());
+    }
+    const core = gsdCoreDir(box.root);
+    return o.json === false ? gsdText(core, box.root, args) : runGsdJson(core, args, { cwd: box.root });
+  };
+  return closeRig(t, {
+    setup: (x) => { box.root = x.root; inSlot(x); }, script: { uatResult: { path: `${REL}/05-UAT.md`, text: uatFile([[1, 'the greeting shows', 'pass']]) } },
+    turbo: { 'uat plan': [json({ items: [{ test: 1 }] }), json({ items: [] })], 'uat owner-request': json({ needsOwner: false, sign: [] }) },
+    deps: { gsd, gitLock: { table, lookMs: 40, againMs: 40, patienceMs: 200, sleep } },
+  });
+}
+const subjects = (r) => r.git('log', '--format=%s').split(/\r?\n/);
+test('uat: the commit of the finished UAT was ended and left its lock with an index in it: the lock is moved aside, both files are committed, the step goes on', async (t) => {
+  const r = await cutCommit(t, { table: () => ({ rows: [{ pid: 1, cmd: 'node x' }], text: '' }) });
+  assert.equal(await runStep(r.ctx, 'uat'), 'done', r.lines.join('\n'));
+  assert.deepEqual(subjects(r).slice(0, 2), ['docs(phase-5): verification passed after UAT', 'test(5): complete UAT']);
+  assert.equal(r.git('status', '--porcelain', '--untracked-files=no'), '');
+  assert.deepEqual(fs.readdirSync(path.join(r.root, '.git')).filter((f) => /lock$/.test(f)).map((f) => f.replace(/\d{8}T\d{6}Z/, 'AT')).sort(), ['turbo-aside-AT-index.lock', 'turbo-aside-AT-next-index-99996.lock']);
+  assert.equal(readQuestions(r.root, '5').length, 0);
+  assert.equal(r.lines.filter((l) => /moved .*index\.lock aside as turbo-aside-\S+-index\.lock, left by a git that was ended \(4 bytes, /.test(l)).length, 1, r.lines.join('\n'));
+});
+
+test('uat: a git that lives holds the lock: the step waits, then asks with a card of its own, and Try again saves both files; the lane never fails', async (t) => {
+  let lives = true;
+  const r = await cutCommit(t, { table: () => ({ rows: lives ? [{ pid: 4242, cmd: 'git commit -m x' }] : [{ pid: 1, cmd: 'node x' }], text: '' }) });
+  const seen = [];
+  every(t, () => {
+    const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+    if (!q) return false;
+    seen.push(q);
+    lives = false;
+    answerQuestion({ root: r.root, phase: '5', id: q.id, option: 1, by: 'pane', laneRunning: true });
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'uat'), 'done', r.lines.join('\n'));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].question, 'Phase 5: a finished step could not be saved in git. What should the build do?');
+  assert.deepEqual([seen[0].header, seen[0].options.map((o) => o.label)], ['Save', ['Try again', 'Stop here']]);
+  assert.match(seen[0].context, /^Nothing is lost: /);
+  const details = seen[0].details.join('\n');
+  assert.match(details, /gsd-tools commit "test\(5\): complete UAT": staging_failed/);
+  assert.match(details, /a git that may hold it still runs: git commit \(pid 4242\)/);
+  assert.ok(details.includes(`${REL}/05-UAT.md`), details);
+  assert.deepEqual(subjects(r).slice(0, 2), ['docs(phase-5): verification passed after UAT', 'test(5): complete UAT']);
+});
+
+test('uat: a build that ends while that card waits makes the commit first when it goes on, withdraws the card and runs no session again', async (t) => {
+  let lives = true;
+  const r = await cutCommit(t, { table: () => ({ rows: lives ? [{ pid: 4242, cmd: 'git commit -m x' }] : [{ pid: 1, cmd: 'node x' }], text: '' }) });
+  r.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) writeOwnerStop(r.ctx.control);
+  };
+  assert.equal(await runStep(r.ctx, 'uat'), 'paused', r.lines.join('\n'));
+  assert.deepEqual([r.ctx.state.steps.uat.halt, r.ctx.state.steps.uat.owed.message], ['commit', 'test(5): complete UAT']);
+  const sessions = r.f.calls().length;
+  lives = false;
+  r.ctx.startedAt = new Date(Date.now() + 1000);
+  assert.equal(await runStep(r.ctx, 'uat'), 'done', r.lines.join('\n'));
+  assert.deepEqual([r.f.calls().length, readQuestions(r.root, '5').filter((q) => q.state === 'open').length, r.ctx.state.steps.uat.owed ?? null], [sessions, 0, null]);
+  assert.ok(subjects(r).includes('test(5): complete UAT') && subjects(r)[0] === 'docs(phase-5): verification passed after UAT', subjects(r).join(' | '));
+});
+
+test('uat: a commit GSD ended at its time limit, with no lock left, is made again; one a hook refuses stops the step as before', async (t) => {
+  const none = () => ({ rows: [{ pid: 1, cmd: 'node x' }], text: '' });
+  const r = await cutCommit(t, { table: none, busy: [['commit_timeout', 'git commit timed out after 30s'], ['staging_timeout', ''], ['commit_timeout', '']] });
+  assert.equal(await runStep(r.ctx, 'uat'), 'done', r.lines.join('\n'));
+  assert.equal(readQuestions(r.root, '5').length, 0);
+  const o = await cutCommit(t, { table: none, busy: Array.from({ length: 9 }, () => ['commit_failed', 'husky: no']) });
+  await assert.rejects(runStep(o.ctx, 'uat'), /^Error: gsd-tools commit "test\(phase-5\): owner-ruled UAT rows as deferred follow-ups": commit_failed$/);
 });
 
 test('uat at the gap-round limit: an issue asks the owner; Try again is one more gap round (B5 A/B: the same UAT again and again)', async (t) => {
@@ -1408,6 +1504,26 @@ test('close in a slot: a refused integrate asks the owner instead of failing the
   assert.equal(out.outcome, 'closed');
   assert.deepEqual([seen.map((x) => x.id), refusals, openAtRetry], [[q.id], 2, [false]], 'one card; the relaunch integrated only after its answer');
   assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
+});
+
+// v0.13.4: a git error of integrate's own ended the build with an unexpected error
+test('close in a slot: a lock that holds up a commit of integrate is waited for; held for long, it is the owner\'s card, never an unexpected error', async (t) => {
+  const LOCKED = "fatal: Unable to create '/w/.git/index.lock': File exists.";
+  for (const [times, patienceMs, cards] of [[3, 1000, 0], [4, 20, 1]]) {
+    let n = 0;
+    const holder = {};
+    const integrate = (root, phase) => {
+      if (n++ < times) throw Object.assign(new Error('git commit failed'), { stderr: LOCKED });
+      return integrateMain(root, phase, { git: holder.git });
+    };
+    const a = await slotRig(t, { integrate, deps: { gitLock: { againMs: 10, patienceMs }, sleep: () => new Promise((r) => setTimeout(r, 1)) } });
+    holder.git = a.git;
+    const seen = answerNext(t, a.p.slot, '5', 1);
+    assert.equal(await runStep(a.ctx, 'close'), 'done');
+    assert.equal(seen.length, cards, JSON.stringify(seen.map((q) => q.question)));
+    if (cards) assert.match(seen[0].question, /^Phase 5: taking in the main branch was refused/);
+    assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
+  }
 });
 
 // Issue #50 (b): integrate said lost (the resolution staged left out hunks of the phase; nothing committed): the owner's

@@ -86,6 +86,30 @@ test('a folder with a space in its name never makes a git that writes look like 
   }
 });
 
+// seen on a Windows machine that had worked for days: three gits, hours old, their parents gone, started standing still and never let go. As
+// long as one of them stood there no lock went any more, not even the one of an ended run
+test('a git that has never run keeps no lock on Windows; one that has, does', () => {
+  const old = [rows([77, 'git commit -m x'], [78, 'git diff --cached --quiet'])];
+  const free = (more, o = {}) => {
+    const r = lockRig({ ageMs: 30 * MIN, tables: old, ...o });
+    const got = r.free({ platform: 'win32', ...more });
+    return [got.gone, r.there(), got.why ?? null];
+  };
+  const asked = [];
+  const both = (pids) => {
+    asked.push(pids);
+    return new Set([77, 78]);
+  };
+  assert.deepEqual(free({ neverRan: both }), [true, false, null]);
+  assert.deepEqual(asked, [[77, 78]]);
+  // (the clean-up at the start of a run waits for no such git either)
+  assert.deepEqual(free({ neverRan: both, limitMs: 0, anySize: true, gitsMs: 60000 }, { text: 'DIRC' }).slice(0, 2), [true, false]);
+  const [gone, there, why] = free({ neverRan: () => new Set([77]) });
+  assert.deepEqual([gone, there], [false, true]);
+  assert.match(why, /still runs: git diff \(pid 78\)$/);
+  assert.deepEqual(free({ platform: 'linux', neverRan: () => assert.fail('Windows alone') }).slice(0, 2), [false, true]);
+});
+
 test('gitsMs: the gits that may hold it are waited for; the lock goes once none of them runs', () => {
   const [a, b, c] = [[5, 'git commit'], [6, 'git status'], [7, 'git add y']];
   const o = { ageMs: 5 * MIN, tables: [rows(a, b), rows(a, b), rows(a, c), rows(c)] };

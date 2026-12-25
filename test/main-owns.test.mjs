@@ -52,6 +52,40 @@ test('a branch that changed an answer and the settings after its integrate: the 
   assert.match(notes[0][1].files, /p5\.json/);
   assert.ok(p.inMain('merge-base', '--is-ancestor', tip, 'HEAD') === '', 'the branch\'s head is in main: its slot is free after it');
 });
+// v0.13.4: lanes.env goes with the code, but for the names that say where Claude Code's own sessions go
+test('lanes.env of a branch comes along but for ANTHROPIC_*: the main branch keeps its own, or none, and the log and the notification name the name, never a value', async () => {
+  const KEY = { ANTHROPIC_BASE_URL: 'https://gateway.example.invalid', TEST_DB: 'app_{slot}' };
+  for (const [had, has, want] of [
+    [{ TEST_DB: 'app_{slot}' }, { TEST_DB: 'new_{slot}', ANTHROPIC_BASE_URL: 'https://other.example.invalid', anthropic_auth_token: 'made-up' }, { TEST_DB: 'new_{slot}' }],
+    [KEY, { TEST_DB: 'new_{slot}', ANTHROPIC_BASE_URL: 'https://other.example.invalid' }, { ANTHROPIC_BASE_URL: KEY.ANTHROPIC_BASE_URL, TEST_DB: 'new_{slot}' }],
+    [KEY, undefined, { ANTHROPIC_BASE_URL: KEY.ANTHROPIC_BASE_URL }],
+  ]) {
+    const p = project({ [CONFIG]: config({ lanes: { dir: '', env: had } }) });
+    finishPhase(p);
+    reportReady(p);
+    p.writeSlot(CONFIG, config({ lanes: { dir: '', ...(has ? { env: has } : {}) } }));
+    reportReadyAsOlder(p, p.commitSlot('chore: more'));
+    const { r, notes, logs } = await mergeNow(p);
+    assert.equal(r.outcome, 'merged', r.reason);
+    assert.deepEqual(json(p.root, CONFIG).lanes.env, want);
+    assert.deepEqual(notes.map(([k]) => k), ['mainsKept']);
+    assert.match(notes[0][1].files, /config\.json \(lanes\.env\.ANTHROPIC_BASE_URL/);
+    assert.ok(logs.some((l) => /lanes\.env\.ANTHROPIC_BASE_URL.*copy stands/.test(l)), logs.join('\n'));
+    assert.doesNotMatch([...logs, JSON.stringify(notes)].join('\n'), /example\.invalid|made-up|TEST_DB/);
+  }
+});
+test('a project with ANTHROPIC_* in its own lanes.env: a phase that changes another name is told nothing', async () => {
+  const env = { ANTHROPIC_BASE_URL: 'https://gateway.example.invalid' };
+  const p = project({ [CONFIG]: config({ lanes: { dir: '', env } }) });
+  finishPhase(p);
+  p.writeSlot(CONFIG, config({ lanes: { dir: '', env: { ...env, TEST_DB: 'app_{slot}' } } }));
+  p.commitSlot('chore: more');
+  reportReady(p);
+  const { r, notes } = await mergeNow(p);
+  assert.equal(r.outcome, 'merged', r.reason);
+  assert.deepEqual(json(p.root, CONFIG).lanes.env, { ...env, TEST_DB: 'app_{slot}' });
+  assert.deepEqual(notes, []);
+});
 // what the lane of an older turbo (or a commit after the integrate) leaves: a ready record whose branch has such files
 function reportReadyAsOlder(p, head) {
   const file = path.join(p.root, '.planning', 'turbo', 'run', 'p3.json');
@@ -360,4 +394,10 @@ test('codeConfig: only the settings of the code pass, told by the last object; a
   assert.deepEqual(codeConfig({ fork, branch: T({ autonomy: 'max', test: { full: 'a' } }) }), { keys: ['autonomy'] });
   assert.deepEqual(codeConfig({ fork, branch: T({ autonomy: 'max' }) }), { keys: ['autonomy'], text: `${T({ autonomy: 'standard' })}\n` });
   assert.equal(codeConfig({ fork, main: T({ autonomy: 'max' }), branch: T({ autonomy: 'max', test: { full: 'a' } }) }), null, 'taken from main');
+  // the sessions' own names in lanes.env: main's, in main's order
+  const env = (e) => T({ lanes: { env: e } });
+  const forkEnv = env({ A: '1', ANTHROPIC_MODEL: 'x', B: '2' });
+  assert.deepEqual(codeConfig({ fork: forkEnv, branch: env({ ANTHROPIC_MODEL: 'y', B: '2', A: '1' }) }), { keys: ['lanes.env.ANTHROPIC_MODEL'] });
+  assert.equal(codeConfig({ fork: forkEnv, branch: env({ C: '3', Anthropic_Api_Key: 'k', B: '2' }) }).text, `${env({ ANTHROPIC_MODEL: 'x', B: '2', C: '3' })}\n`);
+  assert.equal(codeConfig({ fork: forkEnv, branch: env({ A: '9', ANTHROPIC_MODEL: 'x' }) }), null);
 });

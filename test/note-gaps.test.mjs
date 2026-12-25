@@ -189,6 +189,21 @@ test('turbo-run note names the steps that will still read it, and says when none
   };
   at('build', { slices: { '05-01': { state: 'merged' }, '05-02': { state: 'waiting' }, '05-03': { state: 'waiting' } } });
   assert.match((await note(r.root, ['5', 'x'])).text, /^noted for phase 5: it is at step build; the note is read by 2 parts of the work not started yet, review, verify, security, uat, tests and close, and by a session of step build that starts from now on; one that is running now goes on without it$/);
+  // its card on the goals not met waits: Try again there is a gap round, so the roles of the steps before read it too
+  const ROUND = /; a card waits here: answered with Try again, the phase goes back to work, and the slicer, the builders and the review of that round read the note too$/;
+  for (const step of ['verify', 'close']) {
+    at(step, { slices: {} });
+    assert.doesNotMatch((await note(r.root, ['5', 'x'])).text, ROUND, step);
+    const w = loadBuildState(runDir(r.root), '5');
+    // (any other card of a step leads to no such round)
+    for (const [halt, round] of [['red', false], ['verify', true]]) {
+      Object.assign(w.steps[step], { state: 'owner', halt, question: 'ask-1' });
+      saveBuildState(runDir(r.root), '5', w);
+      const { text } = await note(r.root, ['5', 'x']);
+      assert.match(text, step === 'verify' ? /^noted for phase 5: it is at step verify; the note is read by security, uat, tests and close, / : /^noted for phase 5: it is at step close; no step comes after it/);
+      (round ? assert.match : assert.doesNotMatch)(text, ROUND, `${step} ${halt}`);
+    }
+  }
   at('close', { slices: {} });
   assert.match((await note(r.root, ['5', 'x'])).text, /^noted for phase 5: it is at step close; no step comes after it: the note is read only by a session of step close that starts from now on, if one does;/);
   const s = loadBuildState(runDir(r.root), '5');

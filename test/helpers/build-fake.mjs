@@ -256,6 +256,12 @@ function actMain({ argv, stdin, cwd, resume }) {
     return answer({ result: 'verify-work done' });
   }
   if (role === 'integrate') {
+    // resolveAsk { files, ask }: the first call writes them, stages nothing and asks; the resumed one stages them as they are by then
+    if (script.resolveAsk && !resume) {
+      writeAll(script.resolveAsk.files);
+      return answer({ result: script.resolveAsk.ask });
+    }
+    for (const f of Object.keys(script.resolveAsk?.files || {})) git('add', '-A', '--', f);
     for (const f of writeAll(script.resolve)) git('add', '-A', '--', f);
     return answer({ result: 'resolved' });
   }
@@ -274,7 +280,8 @@ function actMain({ argv, stdin, cwd, resume }) {
 //   noSummary (the first n calls write no SUMMARY), extra { rel: text } written, never staged } }; summaries { <id>:
 //   text } (else summaryText); fixes [{ files, message, result }]; reviews / verifications [{ path, text, waitActs
 //   (roles that must have begun first), delayMs, answer (instead of «wrote …») }]; audits [text, or an answer with those]; research { path, text }; context { path, text } (committed); uat (text); verifyWork { path, text } (written
-//   by the verify-work session); resolve { rel: text } (git added);
+//   by the verify-work session); resolve { rel: text } (git added); resolveAsk { files, ask } (a resolver that asks before it
+//   stages what it wrote);
 //   phaseDir (when the prompt names no SUMMARY path); results [text] (each call, of any role, takes the next one as
 //   its result after acting).
 // -> { act, acts(), set(patch) }

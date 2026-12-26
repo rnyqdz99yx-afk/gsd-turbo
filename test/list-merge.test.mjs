@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { buildRig, claudeHome } from './helpers/build-fake.mjs';
+import { OWNER_BLOCK, buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { fakeGsdCore } from './helpers/fake-gsd.mjs';
 import { laneProject } from './helpers/lane-merge.mjs';
 import { ISOLATED } from './helpers/slots.mjs';
@@ -43,7 +43,7 @@ const LISTS = [{ tests: [HAND], files: [PIN], refresh: 'node tools/pin.cjs' }];
 
 // A slot of phase 5 whose branch and main branch each changed src/ and wrote the pinned file anew (their own versions of it).
 // lane, main: more files of each side; resolve: what the resolver's session stages; results: what it says at its end.
-async function rig(t, { lane = {}, main = {}, files = {}, lists = LISTS, tool = TOOL, resolve = {}, results = [], deps = {} } = {}) {
+async function rig(t, { lane = {}, main = {}, files = {}, lists = LISTS, tool = TOOL, resolve = {}, resolveAsk = null, results = [], deps = {} } = {}) {
   const p = laneProject({
     job: { kind: 'phase', phase: '5' },
     files: {
@@ -62,7 +62,7 @@ async function rig(t, { lane = {}, main = {}, files = {}, lists = LISTS, tool = 
   const calls = [];
   const turbo = async (args) => { calls.push(args); return { code: 0, out: '' }; };
   const gsd = (args) => (args[0] === 'init' ? { phase_name: 'Demo Feature', padded_phase: '05' } : args[0] === 'verification' ? { status: 'passed' } : '{"committed":false,"reason":"nothing_to_commit"}');
-  const r = await buildRig({ script: { resolve, results } });
+  const r = await buildRig({ script: { resolve, resolveAsk, results } });
   const all = { ...r.deps, gsd, turbo, integrate: (root, phase, o) => integrateMain(root, phase, { git, ...o }), refreshMs: 20000, ...deps };
   const ctx = await openBuild(p.slot, '5', { deps: all });
   t.after(() => ctx.release());
@@ -295,6 +295,73 @@ test('a build that died in the middle of it: the next start ends the command and
     assert.deepEqual(r.pin().files, { 'app.js': conflict ? 7 : 6, 'lane.js': 1, 'main.js': 2 });
     assert.equal(loadBuildState(runDir(r.p.slot), '5').refreshing, undefined);
   }
+});
+
+// A list that keeps the notes people write into it: its command gives another result from each side, so it settles no conflict
+const NOTES = `const fs = require('fs');
+const notes = fs.readFileSync('${PIN}', 'utf8').split('\\n').filter((l) => l.startsWith('# '));
+fs.writeFileSync('${PIN}', [...notes, ...fs.readdirSync('src').sort()].join('\\n') + '\\n');
+`;
+const NOTED = { tool: NOTES, files: { [PIN]: 'app.js\n' }, lane: { [PIN]: '# lane.js may stay short\napp.js\n' }, main: { [PIN]: '# main.js is measured by hand\napp.js\n' } };
+const BOTH = '# lane.js may stay short\n# main.js is measured by hand\napp.js\nlane.js\nmain.js\n';
+const slotText = (r, f = PIN) => fs.readFileSync(path.join(r.p.slot, ...f.split('/')), 'utf8');
+
+test('a build that ended while its resolver waited for an answer: the command does not run over what that session has not staged yet, and conflict marks are never committed', { timeout: 110000 }, async (t) => {
+  const r = await rig(t, { ...NOTED, resolveAsk: { files: { [PIN]: BOTH }, ask: OWNER_BLOCK } });
+  for (const s of ['begin', 'discuss', 'research', 'slice', 'build', 'review', 'verify', 'security', 'uat', 'tests']) setStep(r.ctx.state, s, { state: 'done' });
+  r.ctx.state.step = 'close';
+  const { sleep } = r.ctx.deps;
+  r.ctx.deps.sleep = async (ms) => {
+    if (r.ctx.state.steps.close?.question) throw new Error('the machine went off');
+    return sleep(ms);
+  };
+  await assert.rejects(runStep(r.ctx, 'close'), /the machine went off/);
+  assert.equal(slotText(r), BOTH, 'resolved, not staged');
+  r.ctx.release();
+  const cards = answerAll(t, r.p.slot, (q) => q.options[0].label);
+  const out = await runBuild({ root: r.p.slot, phase: '5', resume: true, deps: r.deps });
+  assert.equal(out.outcome, 'closed', r.log());
+  assert.deepEqual([cards.length, r.sessions().length], [1, 2], r.log());
+  assert.equal(r.p.inSlot('show', `HEAD:${PIN}`), BOTH.trimEnd());
+});
+
+test('a conflict somebody solved by hand and did not stage before Try again: the next resolver finds it as they left it', { timeout: 110000 }, async (t) => {
+  const r = await rig(t, NOTED);
+  const found = [];
+  const { runSession } = r.ctx.deps;
+  r.ctx.deps.runSession = (o) => {
+    found.push(slotText(r));
+    return runSession(o);
+  };
+  const cards = answerAll(t, r.p.slot, (q) => {
+    if (found.length > 1) return STOP;
+    r.p.writeSlot(PIN, BOTH);
+    return 'Try again';
+  });
+  assert.equal(await runStep(r.ctx, 'close'), 'stopped', r.log());
+  assert.equal(cards.length, 2, r.log());
+  assert.deepEqual([/^<{7} /m.test(found[0]), found[1]], [true, BOTH], r.log());
+});
+
+test('a staged resolution that still holds the marks of the conflict is no resolution: the file is in conflict still; marks a side has as its own text are none', async (t) => {
+  const doc = 'docs/merging.md';
+  const text = (n) => `A conflict looks so:\n\n<<<<<<< ours\n${n}\n>>>>>>> theirs\n`;
+  const r = await rig(t, { lists: [], files: { ...NOTED.files, [doc]: text(1) }, lane: { ...NOTED.lane, [doc]: text(2) }, main: { ...NOTED.main, [doc]: text(3) } });
+  const integrate = () => integrateMain(r.p.slot, '5', { git: r.git });
+  assert.deepEqual(integrate().conflicts, [doc, PIN]);
+  r.p.writeSlot(doc, text('2\n3'));
+  r.p.inSlot('add', '-A');
+  assert.match(slotText(r), /^<{7} HEAD$/m);
+  const still = integrate();
+  assert.deepEqual([still.state, still.conflicts], ['conflicts', [PIN]]);
+  assert.ok(r.merging(), 'nothing is committed');
+  // committed by the resolver itself: the same, and what is staged on top of it goes into turbo's commit
+  r.p.inSlot('commit', '-q', '-m', 'merge by hand');
+  assert.deepEqual(integrate().conflicts, [PIN]);
+  r.p.writeSlot(PIN, BOTH);
+  r.p.inSlot('add', '-A');
+  assert.equal(integrate().state, 'merged');
+  assert.deepEqual([r.p.inSlot('show', `HEAD:${PIN}`), r.dirty()], [BOTH.trimEnd(), '']);
 });
 
 test('turbo-run integrate settles a lost generated file itself; --keep-resolution keeps what the owner accepted beside it', async (t) => {

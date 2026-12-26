@@ -157,7 +157,7 @@ test('a hand-written file is never excused: a test a list names among its files,
   assert.equal(r.pin('').note, 'main.js is measured by hand', 'the index holds what the resolver staged');
 });
 
-test('a command that keeps the commit its file was measured on while nothing else changed: two ids of this repository are one result, any other two are not', { timeout: 110000 }, async (t) => {
+test('a command that keeps the commit its file was measured on while nothing else changed: an id it wrote now and one it kept are one result; two it only kept are each side\'s own', { timeout: 110000 }, async (t) => {
   const r = await rig(t);
   assert.equal(integrateMain(r.p.slot, '5', { git: r.git }).state, 'conflicts');
   const main = r.merging();
@@ -167,17 +167,46 @@ test('a command that keeps the commit its file was measured on while nothing els
   const keeps = TOOL.replace(`fs.writeFileSync('${PIN}'`, `const old = JSON.parse(fs.readFileSync('${PIN}', 'utf8'));\nif (JSON.stringify(old.files) === JSON.stringify(files)) process.exit(0);\n$&`);
   r.p.writeSlot('tools/pin.cjs', keeps);
   r.p.inSlot('add', 'tools/pin.cjs');
-  // the file as each side has it: the merged code's counts, measured on two commits
-  const side = (id) => {
-    const blob = r.git(r.p.slot, ['hash-object', '-w', '--stdin'], { input: pinned(id, files) });
+  // the file as a side has it: these counts (the merged code's, when none are given), measured on that commit
+  const side = (id, counts = files) => {
+    const blob = r.git(r.p.slot, ['hash-object', '-w', '--stdin'], { input: pinned(id, counts) });
     return r.p.inSlot('commit-tree', r.git(r.p.slot, ['mktree'], { input: `040000 tree ${r.git(r.p.slot, ['mktree'], { input: `040000 tree ${r.git(r.p.slot, ['mktree'], { input: `100644 blob ${blob}\tlines.json\n` })}\tfixtures\n` })}\ttest\n` }), '-m', 'a side');
   };
-  const settle = (a, b) => settleGenerated(r.p.slot, { git: r.git, lists: LISTS, files: [PIN], sides: [side(a), side(b)], keep: path.join(tmpDir('keep'), 'k'), phase: '5', run: (l, logFile) => runList(l, { root: r.p.slot, logFile }) });
-  const ids = await settle(r.lane0, main);
+  const settle = (...sides) => settleGenerated(r.p.slot, { git: r.git, lists: LISTS, files: [PIN], sides, keep: path.join(tmpDir('keep'), 'k'), phase: '5', run: (l, logFile) => runList(l, { root: r.p.slot, logFile }) });
+  const old = r.p.inSlot('rev-parse', 'HEAD~1');
+  // the phase's counts are out of date, so the command writes them and the commit it runs on; the main branch's it leaves alone
+  const ids = await settle(side(old, { 'app.js': 6, 'lane.js': 1 }), side(main));
   assert.deepEqual([ids.settled.map((s) => s.file), ids.failed], [[PIN], []]);
   assert.deepEqual(r.pin(''), { measuredAt: main, files });
-  const other = await settle(r.lane0, 'c'.repeat(40));
-  assert.match(other.failed[0].why, /^writes test\/fixtures\/lines\.json one way from this phase's version/);
+  // the other way round: the id that stood in the phase's version stays, not the one the command wrote over the main branch's
+  assert.deepEqual((await settle(side(old), side(main, {}))).failed, []);
+  assert.deepEqual(r.pin(''), { measuredAt: old, files });
+  assert.deepEqual(JSON.parse(slotText(r)), r.pin(''));
+  const stood = r.p.inSlot('write-tree');
+  for (const [a, b] of [[side(old), side(main)], [side(old, {}), side('c'.repeat(40))]]) {
+    const other = await settle(a, b);
+    assert.match(other.failed[0]?.why ?? 'settled', /^writes test\/fixtures\/lines\.json one way from this phase's version/);
+    assert.equal(r.p.inSlot('write-tree'), stood);
+  }
+});
+
+test('an id of a commit somebody wrote into a generated file by hand, another on each side: the resolver and the card as ever, never the main branch\'s without a word', async (t) => {
+  // the commit each file was last read at, which a person writes and the command carries along
+  const tool = `const fs = require('fs');
+const { reviewed } = JSON.parse(fs.readFileSync('${PIN}', 'utf8'));
+fs.writeFileSync('${PIN}', JSON.stringify({ reviewed: Object.fromEntries(fs.readdirSync('src').sort().map((f) => [f, reviewed[f] || 'never'])) }, null, 2) + '\\n');
+`;
+  const read = (at) => `${JSON.stringify({ reviewed: { 'app.js': at } }, null, 2)}\n`;
+  const r = await rig(t, { tool, files: { [PIN]: read('never') }, lane: { [PIN]: read('never') }, main: { [PIN]: read('never') } });
+  const [mine, theirs] = [r.lane0, r.p.inMain('rev-parse', 'HEAD')];
+  r.p.writeSlot(PIN, read(mine));
+  r.p.commitSlot('docs: app.js is read');
+  r.p.writeMain(PIN, read(theirs));
+  r.p.commitMain('docs: app.js is read');
+  const cards = answerAll(t, r.p.slot, STOP);
+  assert.equal(await runStep(r.ctx, 'close'), 'stopped', r.log());
+  assert.deepEqual([cards.length, r.sessions().length], [1, 1], r.log());
+  assert.ok(slotText(r).includes(mine) && slotText(r).includes(theirs), 'the conflict stands with both');
 });
 
 test('a command that fails, hangs, changes another file, leaves marks or stages a conflict settles nothing: the merge stands as the resolver left it', { timeout: 110000 }, async (t) => {

@@ -763,6 +763,9 @@ test('#8: a lane that waits for the account\'s usage limit to reset says so with
     for (const text of [formatView(v2), pane.paneLines(pane.render(v2)).join('\n')]) assert.ok(text.includes(`  ${en} (it tries again about ${hhmm(ahead)}, then every hour; done already: turbo-run limit-reset)`), text);
     assert.ok(formatView({ ...v2, ui: { lang: 'ru' } }).includes(`  ${ru} (пробует снова около ${hhmm(ahead)}, дальше каждый час; если уже сделано: turbo-run limit-reset)`));
   }
+  // #68: and one the network stopped, since when (lane.limit.from)
+  const net = view({ ...prep, limit: { ...prep.limit, resets: null, blind: 1, unread: true, kind: 'network', from: new Date(NOW.getTime() - 25 * 60000).toISOString() } });
+  for (const text of [formatView(net), pane.paneLines(pane.render(net)).join('\n')]) assert.ok(text.includes(`  waits for the network: the API cannot be reached since ${hhmm(NOW.getTime() - 25 * 60000)} (goes on by itself once it can, tried again about ${hhmm(ahead)} at the latest; back already: turbo-run limit-reset)`), text);
   assert.equal(view({ ...prep, limit: { ...prep.limit, until: new Date(NOW.getTime() - 1000).toISOString() } }).lanes[2].limitAt, null, 'the reset is past');
   assert.equal(view({ ...prep, limit: { ...prep.limit, until: null } }).lanes[2].limitAt, null, 'resumed');
   assert.equal(view({ ...prep, sessionId: 'ffff0000' }).lanes[2].limitAt, null, 'a wait of a session the lane no longer runs');

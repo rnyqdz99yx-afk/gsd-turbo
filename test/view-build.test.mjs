@@ -17,7 +17,7 @@ const SR = 'b4000000-0000-4000-8000-000000000009';
 
 // A checkout whose supervisor runs phase 5 on the build path: 05-01 merged, 05-02 building (its session edits
 // src/b.js, started 6 min ago), 05-03 waiting for the owner's card ask-1, 05-04 waiting. s2: fields of 05-02's record.
-function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, limitUnread = undefined, s1 = {}, s2 = {}, edges = [], settings = undefined, role = 'reviewer', at = 'review', steps = {} } = {}) {
+function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, limitUnread = undefined, limitSince = undefined, s1 = {}, s2 = {}, edges = [], settings = undefined, role = 'reviewer', at = 'review', steps = {} } = {}) {
   const root = tmpDir('view-build');
   const run = path.join(root, '.planning', 'turbo', 'run');
   fs.mkdirSync(run, { recursive: true });
@@ -29,7 +29,7 @@ function buildLaneProject({ step = 'build', red = null, pendingRed = null, path:
   const slice = (st, fields = {}) => ({ state: st, plan: '', summary: '', base: null, sessions: [], pid: null, worktree: null, branch: null, links: [], merge: null, tests: null, question: null, ownerQuestion: null, reason: null, retries: 0, rebuilds: 0, salvage: [], leftover: null, at: {}, ...fields });
   if (state) {
     fs.writeFileSync(path.join(run, 'build-p5.json'), JSON.stringify({
-      v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, ...(settings ? { settings } : {}), edges, order: ['05-01', '05-02', '05-03', '05-04'], red, pendingRed, hold: null, ...(limitWaits ? { limitWaits } : {}), ...(limitUnread ? { limitUnread } : {}),
+      v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, ...(settings ? { settings } : {}), edges, order: ['05-01', '05-02', '05-03', '05-04'], red, pendingRed, hold: null, ...(limitWaits ? { limitWaits } : {}), ...(limitUnread ? { limitUnread } : {}), ...(limitSince ? { limitSince } : {}),
       slices: {
         '05-01': slice('merged', { tests: 'green', ...s1 }),
         '05-02': slice('running', { worktree: wt, pid: 777, sessions: [{ id: S2, role: 'builder', at: ago(6), transcript: t2 }], ...s2 }),
@@ -202,6 +202,13 @@ test('the text view and the pane print the same build lines', async () => {
   assert.match(buildRows(blind.lanes[0].build, 'ru')[0], /ждёт сброса лимита подписки \(когда именно, turbo прочитать не смог: пробует снова около \d\d:\d\d, дальше каждый час; если его обновили раньше: turbo-run limit-reset\)$/);
   for (const lang of ['ru', 'en']) assert.deepEqual(pane.buildRows(blind.lanes[0].build, lang)[0], buildRows(blind.lanes[0].build, lang)[0]);
   assert.equal('limitBlind' in viewOf(buildLaneProject({ limitWaits: waits, limitUnread: { 'step review': true } })).lanes[0].build, false, 'the latest wait is one with a reset');
+  // #68: a session that waits for the network says so, and since when
+  const net = viewOf(buildLaneProject({ limitWaits: waits, limitUnread: { 'slice 05-02': 'network' }, limitSince: { 'slice 05-02': new Date(NOW.getTime() - 20 * 60000).toISOString() } }));
+  const from = hhmm(NOW.getTime() - 20 * 60000);
+  assert.deepEqual([net.lanes[0].build.limitBlind, net.lanes[0].build.limitSince], ['network', from]);
+  assert.ok(formatView(net).split('\n').includes(`  waits for the network: the API cannot be reached since ${from} (goes on by itself once it can, tried again about ${hhmm(ahead)} at the latest; back already: turbo-run limit-reset)`), formatView(net));
+  assert.ok(buildRows(net.lanes[0].build, 'ru')[0].endsWith(` · ждёт сеть: API недоступен с ${from} (продолжит сам, как только связь появится, и не позже ${hhmm(ahead)} попробует снова; если она уже есть: turbo-run limit-reset)`), buildRows(net.lanes[0].build, 'ru')[0]);
+  for (const lang of ['ru', 'en']) assert.deepEqual(pane.buildRows(net.lanes[0].build, lang)[0], buildRows(net.lanes[0].build, lang)[0]);
   // #35: a build that no longer runs (its runner's record left by turbo-run stop twice) waits for nothing: the build
   // resumed later drops the waits of the run before
   const gone = buildLaneProject({ limitWaits: { 'slice 05-02': new Date(ahead).toISOString() } });

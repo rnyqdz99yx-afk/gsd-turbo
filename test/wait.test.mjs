@@ -674,6 +674,10 @@ test('--once: one look now, with what is new, the lanes and no claim on the plac
   saveSup(root, running({ lanes: { 3: lane('3', { limit: { id: 's1', until: iso(START + 3600000) } }) } }));
   await w.wait({ once: true });
   assert.match(w.said[1], /\n- nothing new\n[^]*\n {2}phase 3: waits for the account's usage limit until 2026-01-01T11:00:00\.000Z\n/);
+  // #68
+  saveSup(root, running({ lanes: { 3: lane('3', { limit: { id: 's1', kind: 'network', from: iso(START - 60000), until: iso(START + 3600000) } }) } }));
+  await w.wait({ once: true });
+  assert.match(w.said[2], /\n {2}phase 3: waits for the network, the API cannot be reached since 2026-01-01T09:59:00\.000Z\n/);
   assert.equal(JSON.parse(fs.readFileSync(runFile(root, 'wait-pid.json'), 'utf8')).token, 'the running one');
   assert.equal(w.sleeps, 0);
 });

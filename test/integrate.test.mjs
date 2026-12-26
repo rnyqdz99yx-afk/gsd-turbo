@@ -7,6 +7,7 @@ import { IntegrateRefused, SHARED_PLANNING, codeAhead, droppedLine, holdFile, hu
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { readJson } from '../lib/fsx.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
+import { oldGit } from './helpers/old-git.mjs';
 
 const read = (dir, rel) => fs.readFileSync(path.join(dir, ...rel.split('/')), 'utf8');
 const merging = (dir) => fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD'));
@@ -63,6 +64,28 @@ test('main moved: merged into the phase branch; a STATE.md both sides changed ta
   assert.equal(read(p.slot, 'src/other.js'), 'export const other = 2;\n');
   assert.equal(read(p.slot, 'src/feature.js'), 'export const feature = 1;\n');
   assert.equal(merging(p.slot), false);
+});
+
+// (an old git writes MERGE_HEAD before it finds the index held, and merges nothing: the next call took that for a merge with no
+// conflict, committed it, and the phase's branch said it held the main branch while every change of it was missing)
+test('an old git whose merge a held lock stopped: refused as with a new git, no merge is left, and the next call takes the main branch in', () => {
+  const p = laneProject();
+  finishPhase(p);
+  p.writeMain('src/other.js', 'export const other = 2;\n');
+  p.commitMain('feat: phase 2');
+  const was = p.inSlot('rev-parse', 'HEAD');
+  const lock = path.join(p.slot, '.git', 'index.lock');
+  // held from the merge on: what integrate writes before it found the index free
+  const git = oldGit((dir, args, o) => p.git(dir, args, o));
+  const held = (dir, args, o) => {
+    if (args[0] === 'merge' && args.includes('--no-ff')) fs.writeFileSync(lock, '');
+    return git(dir, args, o);
+  };
+  assert.throws(() => integrateMain(p.slot, '3', { git: held }), (e) => e instanceof IntegrateRefused && /did not start: .*Unable to write index/.test(e.message));
+  assert.deepEqual([merging(p.slot), p.inSlot('rev-parse', 'HEAD'), fs.existsSync(lock)], [false, was, true]);
+  fs.unlinkSync(lock);
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual([r.state, read(p.slot, 'src/other.js')], ['merged', 'export const other = 2;\n']);
 });
 
 test('a conflict in code stays for the lane; after it resolves and stages the file, a second run commits the merge', () => {

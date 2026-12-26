@@ -6,10 +6,11 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { buildRig, claudeHome, sliceFiles, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
+import { oldGit } from './helpers/old-git.mjs';
 import { adoptRound, haltQuestion, openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
 import { laneQuestion, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
-import { clearCutGit, loadBuildState, mergeSlice, setSlice } from '../lib/build-queue.mjs';
+import { buildGit, clearCutGit, loadBuildState, mergeSlice, setSlice } from '../lib/build-queue.mjs';
 import { runDir, slotRecordFile } from '../lib/paths.mjs';
 import { RUNNER_BEAT_MS, RUNNER_STALE_MS, runnerFile } from '../lib/build-lane.mjs';
 import { lintSlices } from '../lib/slice-lint.mjs';
@@ -225,6 +226,34 @@ test('a finished slice whose merge a held lock blocked is merged after Try again
   assert.match(out.cards[0].context, /not built again/);
   assert.ok(out.cards[0].details.some((l) => /index\.lock/.test(l)), JSON.stringify(out.cards[0].details));
   assert.deepEqual([slices(r)['05-01'].state, slices(r)['05-01'].tests, builders(r)], ['merged', 'green', 0]);
+});
+
+// An old git names no lock when a held one stops its merge, and leaves MERGE_HEAD, which its own `merge --abort` cannot take back under
+// that lock: the merge of a slice ended the build with an error there.
+test('an old git at a held lock: the merge waits for the lock as with a new one, names it, and leaves nothing of the merge behind', async () => {
+  for (const stash of [false, true]) {
+    const r = await rig();
+    const { branch, wt } = built(r, '05-01', sliceFiles('a'));
+    r.write('other.txt', 'the phase went on\n');
+    r.commit('docs: other');
+    const was = r.git('rev-parse', 'HEAD');
+    const lock = gitPath(r, 'index.lock');
+    fs.writeFileSync(lock, '');
+    const waits = [];
+    const merge = (free = Infinity) => mergeSlice(r.root, { phase: '5', id: '05-01', path: wt, branch }, { git: oldGit(buildGit(), { stash }), sleep: (ms) => {
+      waits.push(ms);
+      if (waits.length === free) fs.unlinkSync(lock);
+    } });
+    const m = merge();
+    assert.deepEqual([m.kind, waits], ['lock', [2000, 4000, 8000]], JSON.stringify(m));
+    assert.match(m.reason, /^git merge found a lock held after 14 s: (?:error: Unable to write index\.|fatal: stash failed) \(.*\/index\.lock\)$/);
+    assert.deepEqual([fs.existsSync(gitPath(r, 'MERGE_HEAD')), r.git('rev-parse', 'HEAD'), r.git('status', '--porcelain'), fs.existsSync(lock)], [false, was, '', true]);
+    waits.length = 0;
+    const later = merge(2);
+    assert.deepEqual([waits, later.blocked, r.git('log', '-1', '--format=%H %P', 'HEAD').split(' ').length], [[2000, 4000], undefined, 3], JSON.stringify(later));
+    assert.equal(fs.readFileSync(path.join(r.root, 'other.txt'), 'utf8'), 'the phase went on\n');
+    assert.ok(fs.existsSync(path.join(r.root, 'src', 'a.js')));
+  }
 });
 
 test('two finished slices whose merges the checkout blocks: one card for both, also after a Try again that came too early, and the build beats meanwhile', { timeout: 180000 }, async (t) => {

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { buildRig, claudeHome } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
-import { BuildFailed, HALT_KINDS, haltQuestion, openBuild, runStep } from '../lib/build.mjs';
+import { BuildFailed, HALT_KINDS, haltQuestion, openBuild, runStep, stepPrompt } from '../lib/build.mjs';
 import { autoChoice, autoTick } from '../lib/auto-answer.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
 import { gsdText } from '../lib/gates.mjs';
@@ -13,7 +13,7 @@ import { gsdCoreDir } from '../lib/paths.mjs';
 import { needsResearch, readPhaseInfo } from '../lib/phase-signals.mjs';
 import { rolePrompt } from '../lib/roles.mjs';
 import { formatProblems } from '../lib/slice-lint.mjs';
-import { LEAN_RESEARCH_RULE, ownerAnswersRule } from '../lib/lane-prompt.mjs';
+import { LEAN_RESEARCH_RULE, RESEARCH_TOPICS_RULE, ownerAnswersRule } from '../lib/lane-prompt.mjs';
 import { ownerAnswersFile, takeOwnerAnswers, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { askOwner, readQuestions } from '../lib/questions.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
@@ -147,6 +147,20 @@ test('discuss: decision bullets GSD cannot read get the colon in a commit of the
   assert.equal(await runStep(good.ctx, 'discuss'), 'done');
   assert.equal(good.git('log', '-1', '--format=%s'), 'docs(05): capture phase context');
   assert.equal(good.lines.some((l) => /decisions: \d+ bullet/.test(l)), false);
+});
+
+// v0.13.6 (a live run: five topics left to the research in one sentence, and the step was skipped)
+test('research: topics the discussion left in a sentence start the researcher, which is told them; the discussion is asked for a list', async (t) => {
+  const left = "Not done here. Left to the phase's research: what the printer answers with no ink, and how it names a paper size.";
+  const r = await rig(t, { script: { research: { path: `${REL}/05-RESEARCH.md`, text: '# Research\n' } } });
+  r.write(`${REL}/05-DISCUSSION-LOG.md`, `# Log\n\n## External Research\n\n${left}\n`);
+  r.commit('docs: log');
+  assert.equal(await runStep(r.ctx, 'research'), 'done');
+  const call = r.f.calls()[0];
+  assert.equal(call.argv[call.argv.indexOf('--agent') + 1], 'gsd-phase-researcher');
+  assert.ok(call.stdin.includes(`**Topics the discussion left to this research (MUST answer):**\n- ${left}\n</additional_context>`), call.stdin);
+  assert.ok(stepPrompt('discuss', { core: 'C:/gsd', phase: '5', lang: 'en' }).includes(RESEARCH_TOPICS_RULE));
+  assert.ok(fs.readFileSync('skills/turbo-phase/SKILL.md', 'utf8').includes(RESEARCH_TOPICS_RULE), 'the other path is told the same');
 });
 
 test('research: by the phase\'s signals', async (t) => {

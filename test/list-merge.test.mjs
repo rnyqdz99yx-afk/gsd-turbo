@@ -495,6 +495,34 @@ test('turbo-run integrate that was ended while a list\'s command ran: the next c
   }
 });
 
+test('turbo-run integrate by hand after a build that died while one side\'s version stood staged for a conflict: refused, for only the build knows that; a record of another merge refuses nothing', async (t) => {
+  const count = (n) => ({ [PIN]: `{ "app.js": ${n} }\n` });
+  const more = (n) => `${BASE_APP}${Array.from({ length: n }, (_, i) => `export const x${i} = ${i};\n`).join('')}`;
+  const r = await rig(t, { files: count(5), lane: { ...count(6), [APP]: more(1) }, main: { ...count(7), [APP]: `// two lines\n// at the top\n${BASE_APP}` } });
+  assert.deepEqual(integrateMain(r.p.slot, '5', { git: r.git }).conflicts, [PIN]);
+  const merging = r.merging();
+  // the build at that point: its record on the state, the command never ends
+  await new Promise((at) => {
+    const mark = (rec) => {
+      r.ctx.state.refreshing = rec;
+      r.ctx.save();
+    };
+    settleGenerated(r.p.slot, { git: r.git, lists: LISTS, files: [PIN], sides: ['HEAD', merging], conflict: true, keep: path.join(tmpDir('keep'), 'k'), phase: '5', mark, run: () => new Promise(() => { at(); }) });
+  });
+  assert.equal(r.p.inSlot('show', `:${PIN}`), '{ "app.js": 6 }');
+  const run = async () => {
+    const lines = [];
+    const code = await runPhaseCommand('integrate', ['5'], { root: r.p.slot, out: (l) => lines.push(l), deps: { slotGit: r.git } });
+    return { code, out: lines.join('\n') };
+  };
+  const no = await run();
+  assert.deepEqual([no.code, r.merging()], [1, merging], `${no.out}\n${r.p.inSlot('show', `HEAD:${PIN}`)}`);
+  assert.match(no.out, /^refused: the build of phase 5 stopped while `node tools\/pin\.cjs` ran in this merge, .*: turbo-run build 5 --resume /);
+  r.ctx.state.refreshing.merge.head = merging;
+  r.ctx.save();
+  assert.equal((await run()).code, 0);
+});
+
 test('turbo-run integrate settles a lost generated file itself; --keep-resolution keeps what the owner accepted beside it', async (t) => {
   const r = await rig(t, { lane: { [APP]: BASE_APP.replace('c = 3', 'c = 30') }, main: { [APP]: BASE_APP.replace('c = 3', 'c = 33') } });
   const run = async (...a) => {

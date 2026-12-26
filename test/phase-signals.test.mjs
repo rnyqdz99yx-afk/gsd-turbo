@@ -169,3 +169,55 @@ test('SIGNALS: frozen sets of regular expressions; a Cyrillic stem never matches
   assert.equal(SIGNALS.externalApi.some((re) => re.test('the REST API stays')), false);
   assert.equal(SIGNALS.externalApi.some((re) => re.test('call the Telegram Bot API')), true);
 });
+
+// v0.13.6 (a live run): the discussion had left five topics to the phase's research, in one paragraph under External Research; only list
+// items were read, the step said «no research topics», and the phase would have been planned without its research.
+const logWith = (body) => readPhaseInfo(project({ phases: [{ n: 5, goal: 'Tidy the page' }], files: { 'phases/05-tidy/05-DISCUSSION-LOG.md': `# Log\n\n## External Research\n\n${body}\n\n## Other\n\nNot a topic.\n` } }), 5);
+test('research topics written as a sentence count: a paragraph is one topic, a wrapped item is one, a lead-in to a list is none', () => {
+  const left = 'Not done here. Left to the phase\'s research: how the printer names a paper size, what it answers with no ink.';
+  const info = logWith(left);
+  assert.deepEqual(info.needsResearchItems, [left]);
+  assert.deepEqual(needsResearch(info), { yes: true, why: `the discussion log lists 1 research topic: ${left}` });
+  assert.deepEqual(logWith('Two things are open,\nboth about the quota.\n\nAnd the retry header.').needsResearchItems, ['Two things are open, both about the quota.', 'And the retry header.']);
+  assert.deepEqual(logWith('Left to the research:\n\n- the quota of the export,\n  per key and per day\n- the retry header\n\n1. what the export does with an empty name\n\n---\n<!-- end -->').needsResearchItems, ['the quota of the export, per key and per day', 'the retry header', 'what the export does with an empty name']);
+  assert.deepEqual(logWith('None done here; the topics stand in CONTEXT.md.').needsResearchItems, ['None done here; the topics stand in CONTEXT.md.']);
+  assert.deepEqual(logWith('Внешнее исследование не проводилось; темы оставлены исследованию фазы.').needsResearchItems.length, 1);
+});
+
+test('what says that there is nothing to research is no topic, a sentence or an item; what only begins that way is one', () => {
+  for (const none of ['None.', '_No external research performed._', '**None** — the code answers it.', 'n/a', '- None needed', 'None needed: the codebase answers it.', 'No external research was performed — all assumptions were answered from the codebase.', 'No research topics were flagged.', 'Not required.', 'Nothing to research.', 'Topics:\n\n- none', 'Не требуется.', 'Внешнее исследование не проводилось: всё видно по коду.', 'Нет.']) assert.deepEqual(logWith(none).needsResearchItems, [], none);
+  // (it says none, and then what nobody knows yet)
+  for (const topic of [
+    'No external research was performed. The limits of the export are unknown.', 'None done: what the tray answers when it is empty is unclear.', 'None. Which size does the tray take?', 'None performed here; find out how the tray is told.',
+    'None: the researcher looks at the tray.', 'No research was done, the phase has to look at the tray.', 'Не проводилось. Выяснить: какой у принтера лоток.', 'Не проводилось: предел неизвестен.', 'Нет. Какой у принтера лоток?',
+  ]) assert.equal(logWith(topic).needsResearchItems.length, 1, topic);
+  for (const topic of ['None of the documents says what the limit is.', '- Nothing says what the service answers past its limit', 'No external research was possible (the site was unavailable).', 'No research was needed, except for the retry header.', 'None yet.', 'Not done here.', '- No limit is documented for the export']) assert.equal(logWith(topic).needsResearchItems.length, 1, topic);
+});
+
+test('research a decision of CONTEXT.md hands to the phase\'s research counts; the word in any other use does not', () => {
+  const ask = (context) => needsResearch(readPhaseInfo(project({ phases: [{ n: 5, goal: 'Tidy the page' }], files: { 'phases/05-tidy/05-CONTEXT.md': `# Context\n\n<decisions>\n${context}\n</decisions>\n` } }), 5));
+  assert.deepEqual(ask('- **D-09:** Labels are printed two to a page. The means is research: whether the driver takes a page of\n  its own size.\n- **D-10:** One line.'), { yes: true, why: 'CONTEXT.md leaves 1 point to the phase\'s research: D-09: Labels are printed two to a page. The means is research: whether the driver takes a page of its own size.' });
+  for (const yes of [
+    'How a torn label is told from an empty roll is the phase\'s research.', 'How the roll behaves in the cold is checked in research.', 'Two copies, unless the research finds a better number.', 'The research looks for a smaller font.',
+    'Research settles the order of the columns.', 'Research says whether the old printer takes the new roll.', 'The limit is left to research.', 'The retry needs further research.', 'The header is to be researched.', 'Research must confirm the quota first.',
+    'Предел оставлен исследованию фазы.', 'Причину выяснит исследование.', 'Нужно исследование заголовков.',
+    'The size is left to the researcher.', 'The researcher picks the size, A4 or letter.', 'Размер оставлен исследователю.', 'Размер выберет исследователь.',
+  ]) assert.equal(ask(`- **D-01:** ${yes}`).yes, true, yes);
+  for (const no of [
+    'The measures stand in `.planning/research/PAPER.md`.', 'The research found that two copies are enough, so two it is.', 'The user opens the research tab and shares a research note.', 'Research notes must stay exportable.', 'As the research of the milestone showed, one key serves all.',
+    'Confirmed by research on 2026-01-05.', 'The researcher found that two copies are enough.', 'The page «Research» is renamed.', 'Исследование показало, что предела нет.', 'Экран «Исследования» получает поиск.',
+  ]) assert.equal(ask(`- **D-01:** ${no}`).yes, false, no);
+  // a section that hands topics over, a list or a sentence; what is deferred is another phase's
+  assert.match(ask('- **D-01:** One line.\n\n### For the phase\'s research\n\n- the quota\n- the header').why, /^CONTEXT\.md leaves 2 points to the phase's research: «For the phase's research»: the quota; «For the phase's research»: the header$/);
+  assert.equal(ask('### Research needed\n\nNone.').yes, false);
+  assert.equal(ask('### Research findings\n\n- the quota is 100').yes, false);
+  assert.equal(ask('</decisions>\n<deferred>\n- **D-20:** The export needs research.\n\n### Open for research\n\n- later things\n</deferred>\n<decisions>').yes, false);
+});
+
+test('one line of 200 KB takes no time, a rule with blanks behind it and a word without an end among them', () => {
+  const long = (x) => x.repeat(Math.ceil(2e5 / x.length));
+  const at = Date.now();
+  for (const line of [`---${long(' ')}x`, `${long('- ')}x`, `<${long('a')}`, `None${long(' ')}x`, `none ${long('to ')}x`]) assert.equal(logWith(line).needsResearchItems.length, 1);
+  for (const word of ['исследовани', 'исследование ', "phase's ", 'research ', 'left to the ', 'решит ']) assert.equal(needsResearch({ contextText: `- **D-01:** ${long(word)}` }).yes, false, word);
+  assert.ok(Date.now() - at < 5000, `${Date.now() - at} ms`);
+});

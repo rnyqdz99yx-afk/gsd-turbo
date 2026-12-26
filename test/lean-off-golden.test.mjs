@@ -97,6 +97,10 @@ const SINCE_STAGE5 = {
   ], [
     ', then `turbo-run uat retest N`, and commit the UAT file as in point 0: a gap plan\'s SUMMARY alone proves no fix, and only a `[pending]` row is checked again. Then repeat points 1–5;',
     ', then repeat points 1–5;',
+  ], [
+    // v0.13.6: research left in a sentence was read as none
+    " Under External Research in the discussion log, write each topic left to the phase's research as a list item of its own (`- <topic>`), never as a sentence; leave the section out when no research was made and none is left.",
+    '',
   ], [WINDOW_LINE, '']],
   'turbo-prep': [[WINDOW_LINE, ''], [
     // v0.11.20 (journal 2026-12-14 13:10Z): a stop for the owner ends owner-needed with its questions kept, never failed

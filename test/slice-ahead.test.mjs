@@ -99,6 +99,13 @@ test('with the installed GSD: its checks read the worktree\'s own planning files
   assert.deepEqual(Object.keys(p.ctx.state.slices), ['05-01', '05-02', '05-03']);
 });
 
+// #68
+test('an API that cannot be reached stops the slicer the same way, and the reason says so', async (t) => {
+  const h = await aheadRig(t, { script: { slicers: [{ answer: { result: 'API Error: Unable to connect to API (ENOTFOUND)', isError: true, exitCode: 1 } }] } });
+  h.start();
+  assert.deepEqual(await h.ahead(), { outcome: 'failed', why: 'its slicer could not reach the API: API Error: Unable to connect to API (ENOTFOUND)' });
+});
+
 test('the account\'s limit stops the slicer: it ends at once and never waits; what is left keeps a second try away until the phase begins', async (t) => {
   const h = await aheadRig(t, { script: { slicers: [{ answer: { result: "You've hit your 5-hour limit · resets 1:20am (Asia/Bangkok)", isError: true, exitCode: 1 } }] } });
   h.start();

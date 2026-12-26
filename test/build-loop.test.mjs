@@ -892,11 +892,25 @@ test('#35: limit-reset ends a builder\'s usage-limit wait: the same session goes
   assert.deepEqual(r.ctx.state.limitWaits, {});
 });
 
+// #68
+const REACH = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+test('#68: a builder that could not reach the API goes on in the same session once the host answers: no try, no card', async (t) => {
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a'), limit: 3, limitText: REACH } } });
+  let looks = 0;
+  Object.assign(r.ctx.deps, { limitLookMs: 5, networkLookMs: 20, limitRetryMs: 300, apiAnswers: async () => (looks += 1) > 2 });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const s = r.ctx.state.slices['05-01'];
+  assert.deepEqual([s.state, s.retries, s.salvage ?? []], ['merged', 0, []]);
+  assert.ok(!openCard(r.root));
+  assert.deepEqual(r.a.acts().filter((x) => x.role === 'builder').map((x) => Boolean(x.resume)), [false, true, true, true]);
+  assert.equal(r.lines.filter((l) => / slice 05-01: its session could not reach the API /.test(l)).length, 3, r.lines.join('\n'));
+});
+
 test('a usage limit that does not reset in the waits allowed, and an expired login, end in the card that names them', async (t) => {
   const plans = { '05-01': plan('05-01', 'a') };
   const cardOf = async (slice) => {
     const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a'), ...slice } } });
-    Object.assign(r.ctx.deps, { limitRetryMs: 20, limitMaxWaits: 2 });
+    Object.assign(r.ctx.deps, { limitRetryMs: 20, limitMaxWaits: 2, apiAnswers: async () => false });
     let seen = null;
     every(t, () => {
       const q = openCard(r.root);
@@ -914,8 +928,12 @@ test('a usage limit that does not reset in the waits allowed, and an expired log
   const auth = await cardOf({ limit: 99, limitText: 'Failed to authenticate: this login reached its time limit' });
   assert.match(auth.q.context, /`\/login`/);
   assert.match(auth.r.ctx.state.slices['05-01'].reason, /login of the account expired/);
+  // #68: nor does a wait for the network that ends: its card names the API error, never «exit 1»
+  const net = await cardOf({ limit: 99, limitText: REACH });
+  assert.match(net.q.context, /could not reach the API/);
+  assert.ok(net.q.details.includes(`reason: the API could not be reached in the waits allowed: ${REACH}`), net.q.details.join('\n'));
   // v0.13.2: no fresh try either: it was built again at once into the same stop
-  assert.deepEqual([auth, usage].map((x) => x.r.a.acts().filter((y) => y.role === 'builder' && !y.resume).length), [1, 1]);
+  assert.deepEqual([auth, usage, net].map((x) => x.r.a.acts().filter((y) => y.role === 'builder' && !y.resume).length), [1, 1, 1]);
   assert.ok(!auth.r.lines.some((l) => /usage limit stopped/.test(l)), 'an expired login waits for no reset');
 });
 

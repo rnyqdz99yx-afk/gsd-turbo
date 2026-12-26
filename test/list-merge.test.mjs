@@ -273,6 +273,33 @@ test('a file somebody writes after the command\'s end was looked at does not go 
   assert.equal(r.p.inSlot('diff', '--name-only', '--diff-filter=U'), PIN, 'the conflict stands');
 });
 
+test('a list with the commit of each of its hundreds of files: git is asked about all of them at once, never one by one on the build\'s own loop', async (t) => {
+  const r = await rig(t);
+  assert.equal(integrateMain(r.p.slot, '5', { git: r.git }).state, 'conflicts');
+  const n = 900;
+  r.git(r.p.slot, ['fast-import', '--quiet'], { input: Array.from({ length: n }, (_, i) => `commit refs/made/up\ncommitter t <t@example.invalid> ${1700000000 + i} +0000\ndata 1\nx\n`).join('\n') });
+  const ids = r.p.inSlot('rev-list', 'refs/made/up').split(/\s+/);
+  assert.equal(ids.length, n);
+  let calls = 0;
+  const git = (...a) => {
+    calls += 1;
+    return r.git(...a);
+  };
+  // from the phase's version every id is as it was, from the main branch's the command writes the commit it runs on
+  let runs = 0;
+  const texts = [ids, ids.map(() => r.lane0)].map((x) => `${x.join('\n')}\n`);
+  const run = () => {
+    r.p.writeSlot(PIN, texts[runs++]);
+    return null;
+  };
+  r.p.writeSlot(PIN, texts[0]);
+  r.p.inSlot('add', PIN);
+  const s = await settleGenerated(r.p.slot, { git, lists: LISTS, files: [PIN], sides: [r.p.inSlot('commit-tree', r.p.inSlot('write-tree'), '-m', 'a side'), r.merging()], keep: path.join(tmpDir('keep'), 'k'), phase: '5', run });
+  assert.deepEqual(s.failed, []);
+  assert.equal(slotText(r), texts[0]);
+  assert.ok(calls < 60, `${calls} calls of git`);
+});
+
 test('a command that fails on a conflict: the conflict is there again for the resolver, the command is not run again on the same code, and the card says why', async (t) => {
   const ran = path.join(tmpDir('ran'), 'n');
   const theirs = pinned('b'.repeat(40), { 'app.js': 6, 'main.js': 2 });

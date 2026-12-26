@@ -128,6 +128,33 @@ test('a test reads planning files through a script it starts, a search of the tr
   assert.equal(planningTests(r.root, { test: { full: 'jest' } }), null);
 });
 
+// v0.13.6 (a live run: a script beside the tests that the package's own command never runs could not run alone, so all tests ran twice)
+test('a file no command of test.full would run is no test that may read planning files; a real one stays, also one that cannot run alone', () => {
+  const r = buildRepo();
+  const READ = "const f = '.planning/STATE.md';\n";
+  for (const f of ['test/own.test.js', 'test/deep/own.test.js', 'test/tries/paper.try.js', 'test/plain.js', 'tests/run.js', 'test/helpers/state.js', 'api/test/x.test.js', 'api/test/tries/y.try.js', 'tools/z.test.js']) r.write(f, READ);
+  r.write('test/loads.test.js', "import './helpers/state.js';\n");
+  r.write('api/package.json', '{"scripts":{"test":"node --test test/*.test.js"}}\n');
+  const at = (script, full, o) => {
+    r.write('package.json', JSON.stringify({ scripts: { test: script } }));
+    r.commit('test: files');
+    return [...planningTests(r.root, { test: { full } }, o)].sort();
+  };
+  const API = { dir: 'api', command: 'npm test' };
+  assert.deepEqual(at('node --test test/*.test.js', ['npm test', API]), ['api/test/x.test.js', 'test/loads.test.js', 'test/own.test.js']);
+  assert.deepEqual(at('node --test test/*.test.js', [API]), ['api/test/x.test.js'], 'a folder no entry holds');
+  // node by itself runs whatever lies in a folder named test, and a path of a folder what is under it
+  assert.deepEqual(at('node --test', 'npm test'), ['api/test/tries/y.try.js', 'api/test/x.test.js', 'test/deep/own.test.js', 'test/helpers/state.js', 'test/loads.test.js', 'test/own.test.js', 'test/plain.js', 'test/tries/paper.try.js', 'tools/z.test.js']);
+  assert.ok(at('node --test tests', 'npm test').includes('tests/run.js'));
+  // a helper goes with the test that loads it; what nothing loads may be a test that uses no test module
+  assert.deepEqual(at('node --test', 'npm test', { alone: true }), ['api/test/tries/y.try.js', 'api/test/x.test.js', 'test/deep/own.test.js', 'test/loads.test.js', 'test/own.test.js', 'test/plain.js', 'test/tries/paper.try.js', 'tools/z.test.js']);
+  for (const runner of ['jest', 'vitest run']) assert.deepEqual(at(runner, 'npm test'), ['api/test/x.test.js', 'test/deep/own.test.js', 'test/loads.test.js', 'test/own.test.js', 'tools/z.test.js'], runner);
+  // arguments nobody can read here, a config that may name others: counted as run
+  assert.ok(at('node --test test/+(a|b).js', 'node --test ../x/test/*.js').includes('test/tries/paper.try.js'));
+  r.write('jest.config.js', "module.exports = { roots: ['<rootDir>/test'] };\n");
+  assert.ok(at('jest', 'npm test').includes('test/tries/paper.try.js'));
+});
+
 test('a line of one megabyte that never closes what it opens takes no time', () => {
   const r = buildRepo();
   const long = (s) => s.repeat(Math.ceil(1e6 / s.length));
@@ -261,6 +288,25 @@ test('close: the tests that may read a planning file changed since run alone; re
   await b.close();
   assert.equal(b.full(), 2);
   assert.match(b.log(), /are not green when run alone \(.*\): the full run goes as ever/);
+});
+
+// v0.13.6: the same at the close
+test('close: a script beside the tests, which no command of test.full runs, never makes the full run go again; a real test that cannot run alone does', async (t) => {
+  const TRY = "import fs from 'node:fs';\nconsole.log(fs.readFileSync('.planning/size.txt', 'utf8'));\n";
+  const own = (script, full) => ({ 'package.json': JSON.stringify({ type: 'module', scripts: { test: script } }), '.planning/turbo/config.json': JSON.stringify({ max_lanes: 1, test: { full } }), 'test/size.test.js': READS, 'test/tries/size.try.js': TRY, '.planning/size.txt': 'ok' });
+  const a = await closeSlot(t, { files: own('node --test test/*.test.js', 'npm test') });
+  a.p.writeMain('.planning/size.txt', 'fine');
+  a.p.commitMain('docs: size');
+  await a.close();
+  assert.equal(a.full(), 1, a.log());
+  assert.match(a.log(), /and the 1 test file\(s\) that may read them are green/);
+  // node alone starts that file as a test: whether it is one, nobody can say, so the run goes as ever, and the log names it
+  const b = await closeSlot(t, { files: own('node --test', 'npm test') });
+  b.p.writeMain('.planning/size.txt', 'fine');
+  b.p.commitMain('docs: size');
+  await b.close();
+  assert.equal(b.full(), 2, b.log());
+  assert.match(b.log(), /cannot run the files alone: \(root\): no related test for test\/tries\/size\.try\.js/);
 });
 
 test('close: a test that starts a script which reads the changed planning file is not left out', async (t) => {

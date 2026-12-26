@@ -256,6 +256,23 @@ test('a command that fails, hangs, changes another file, leaves marks or stages 
   assert.equal(fs.readFileSync(path.join(r.p.slot, ...APP.split('/')), 'utf8'), 'mine\n');
 });
 
+test('a file somebody writes after the command\'s end was looked at does not go into the merge', async (t) => {
+  const r = await rig(t);
+  assert.equal(integrateMain(r.p.slot, '5', { git: r.git }).state, 'conflicts');
+  const app = r.p.inSlot('rev-parse', `:${APP}`);
+  // what a child the command left behind does, at the worst moment: right after the look at the second run
+  let looks = 0;
+  const git = (dir, args, o) => {
+    const out = r.git(dir, args, o);
+    if (args.join(' ') === 'ls-files -u -z' && ++looks === 2) r.p.writeSlot(APP, 'broken\n');
+    return out;
+  };
+  const s = await settleGenerated(r.p.slot, { git, lists: LISTS, files: [PIN], sides: ['HEAD', r.merging()], conflict: true, keep: path.join(tmpDir('keep'), 'k'), phase: '5', run: (l, logFile) => runList(l, { root: r.p.slot, logFile }) });
+  assert.equal(r.p.inSlot('rev-parse', `:${APP}`), app);
+  assert.deepEqual([s.settled, s.failed.map((x) => x.why)], [[], ['changed files outside the list: src/app.js']]);
+  assert.equal(r.p.inSlot('diff', '--name-only', '--diff-filter=U'), PIN, 'the conflict stands');
+});
+
 test('a command that fails on a conflict: the conflict is there again for the resolver, the command is not run again on the same code, and the card says why', async (t) => {
   const ran = path.join(tmpDir('ran'), 'n');
   const theirs = pinned('b'.repeat(40), { 'app.js': 6, 'main.js': 2 });

@@ -125,8 +125,11 @@ test('#8: the probe reads the usage limit that ended a lane session\'s turn: Cla
   // the same words written by the session itself, another API error, or no transcript are no stop
   writeSession(dir, SID, [entry.assistant({ ts: at('10:20'), text: LIMIT })]);
   assert.equal(probe.limit(JOB, since), null);
-  writeSession(dir, SID, [synthetic(at('10:20'), 'API Error: Connection lost mid-response.')]);
+  writeSession(dir, SID, [synthetic(at('10:20'), 'API Error: 529 Overloaded')]);
   assert.equal(probe.limit(JOB, since), null);
+  // #68: a response that was cut is the network's
+  writeSession(dir, SID, [entry.assistant({ ts: at('10:19'), text: 'half an answer' }), { ...synthetic(at('10:20'), 'API Error: Connection lost mid-response.'), error: 'server_error', apiError: 'connection_failed' }]);
+  assert.deepEqual([probe.limit(JOB, since)?.kind, probe.limit(JOB, since)?.reached], ['network', true]);
   assert.equal(probe.limit('ffffffff', since), null);
 });
 

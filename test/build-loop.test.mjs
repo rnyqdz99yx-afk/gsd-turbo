@@ -906,6 +906,23 @@ test('#68: a builder that could not reach the API goes on in the same session on
   assert.equal(r.lines.filter((l) => / slice 05-01: its session could not reach the API /.test(l)).length, 3, r.lines.join('\n'));
 });
 
+test('#68: a line that cuts every answer: the session goes on after 8 of them, then the card names the API error', async (t) => {
+  const LOST = "API Error: Connection lost mid-response. The response above may be incomplete.";
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a'), limit: 99, limitText: LOST } } });
+  Object.assign(r.ctx.deps, { limitLookMs: 5, networkLookMs: 5, apiAnswers: async () => true });
+  let q = null;
+  every(t, () => {
+    q = openCard(r.root) ?? null;
+    if (!q) return false;
+    answer(r.root, q.id, 2);
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'stopped');
+  assert.deepEqual(r.a.acts().filter((x) => x.role === 'builder').map((x) => Boolean(x.resume)), [false, ...Array(8).fill(true)], 'one session, never a second try');
+  assert.ok(q.details.includes(`reason: the API could not be reached in the waits allowed: ${LOST}`), q.details.join('\n'));
+  assert.equal(r.lines.filter((l) => / slice 05-01: its session lost its connection to the API /.test(l)).length, 8, r.lines.join('\n'));
+});
+
 test('a usage limit that does not reset in the waits allowed, and an expired login, end in the card that names them', async (t) => {
   const plans = { '05-01': plan('05-01', 'a') };
   const cardOf = async (slice) => {

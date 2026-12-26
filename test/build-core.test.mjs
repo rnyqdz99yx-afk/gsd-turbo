@@ -195,9 +195,13 @@ test('#68: a look that was wrong is not believed twice in a row; a session that 
   assert.equal(lines.filter((l) => l.endsWith("it waits for the network since 2026-12-05T02:43:00.000Z and goes on in the same session after 2026-12-05T02:59:00.000Z (the API's host answers, but the session did not reach it); not counted as a try")).length, 1, lines.join('\n'));
   assert.deepEqual([...since], ['2026-12-05T02:43:00.000Z', '2026-12-05T03:00:00.000Z']);
   // not without end: each round of such a session uses tokens
-  const g = limitSessions(ctx, { results: Array(20).fill(WORKED) });
-  assert.deepEqual((await stepSession(ctx, review(root))).accountStop, NET);
-  assert.equal(g.resumes.length, 8);
+  // (so it is of a line that cuts every answer, whether or not the run counted what the half answers used)
+  const CUT = { ...DOWN, accountStop: { ...NET, reached: true } };
+  for (const each of [WORKED, CUT]) {
+    const g = limitSessions(ctx, { results: Array(20).fill(each) });
+    assert.deepEqual((await stepSession(ctx, review(root))).accountStop, each.accountStop);
+    assert.equal(g.resumes.length, 8);
+  }
 });
 
 test("#68: limit-reset ends a wait for the network as well, and a usage limit after it waits for its own reset", async (t) => {

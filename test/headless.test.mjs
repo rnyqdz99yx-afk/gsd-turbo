@@ -357,8 +357,8 @@ test('networkStop: Claude Code\'s own words for an API it cannot reach, by the w
   for (const t of [
     // a test that cannot reach its own service, in a run's output or in what a session says of it
     'Error: connect ECONNREFUSED 127.0.0.1:5432', 'The last run failed: API Error: connect ECONNREFUSED 127.0.0.1:4100', '✖ API Error: Unable to connect to API (ECONNREFUSED)',
-    // an answer of the API, or of what stands before it; a certificate nobody trusts; a response that was cut
-    'API Error: 500 {"message":"connect ECONNREFUSED 10.0.0.1:443"}', 'API Error: 529 Overloaded', 'API Error: Unable to connect to API: SSL certificate is not yet valid', 'API Error: Unable to connect to API (EPROTO)', 'API Error: Connection lost mid-response. The response above may be incomplete.',
+    // an answer of the API, or of what stands before it; a certificate nobody trusts
+    'API Error: 500 {"message":"connect ECONNREFUSED 10.0.0.1:443"}', 'API Error: 529 Overloaded', 'API Error: Unable to connect to API: SSL certificate is not yet valid', 'API Error: Unable to connect to API (EPROTO)',
     '', null, undefined,
   ]) assert.equal(networkStop(t), null, String(t));
   assert.equal(accountStop([`API Error: ${REACH}`], { error: 'server_error' }), null, 'nothing of the account');
@@ -369,6 +369,20 @@ test('networkStop: Claude Code\'s own words for an API it cannot reach, by the w
   assert.deepEqual(coded('ENOTFOUND'), { kind: 'network', limit: null, resets: null, error: 'API Error: words nobody has seen yet' });
   assert.equal(coded('ENOTFOUND', 'No connection').error, 'No connection (ENOTFOUND)');
   for (const code of ['CERT_NOT_YET_VALID', undefined, null]) assert.equal(coded(code), null, String(code));
+  // a response that was cut, as real entries have it: by Claude Code's fields (2.1.354), by its words (2.1.332 to 2.1.346 name no more)
+  const LOST = "API Error: Connection lost mid-response. The response above may be incomplete.";
+  const lost = { kind: 'network', limit: null, resets: null, error: LOST, reached: true };
+  const cut = { apiError: 'connection_failed', streamCutCause: 'stale_connection', truncatedAfterOutput: true };
+  assert.deepEqual(networkStop(LOST, { ...cut, apiErrorParams: { connection: 'network' } }), lost);
+  assert.deepEqual(networkStop('API Error: other words', { ...cut, apiErrorParams: { connection: 'network' } }), { ...lost, error: 'API Error: other words' });
+  assert.deepEqual([networkStop(LOST, cut), networkStop(LOST)], [lost, lost]);
+  // (2.1.358: a connection reset in the middle of an answer)
+  assert.equal(networkStop('API Error: Connection to the API was lost (ECONNRESET). This is usually temporary — try again.', { apiError: 'connection_failed', apiErrorParams: { connection_code: 'ECONNRESET' } })?.kind, 'network');
+  // an answer with an HTTP status and a certificate nobody trusts, by the fields of their entries (2.1.358), whatever else they hold
+  const net = { apiErrorParams: { connection: 'network', connection_code: 'ECONNREFUSED' } };
+  assert.equal(networkStop('API Error: other words', { ...net, apiError: 'connection_failed', apiErrorStatus: 502 }), null);
+  assert.equal(networkStop('API Error: other words', { ...net, apiError: 'tls_untrusted_ca' }), null);
+  assert.equal(networkStop('API Error: API returned an empty or malformed response (HTTP 200)', { apiError: 'unexpected_response' }), null);
 });
 
 test('apiAnswers: a connection to the API\'s host and nothing on it; another host by ANTHROPIC_BASE_URL; behind a proxy a look tells nothing', async (t) => {

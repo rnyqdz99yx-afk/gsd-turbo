@@ -439,6 +439,46 @@ test('#68: a lane whose session could not reach the API waits for the network: t
   assert.deepEqual([s.lane.limit.waits, s.lane.limit.from], [1, s.lane.limit.since]);
 });
 
+// a half answer is an answer of the session's own, which ends a run of waits: such a lane was resumed every minute, for its tokens, for good
+test('#68: a lane on a line that cuts every answer is resumed 8 times in a row, then it is left to the usual checks and the owner is told; one that worked in between counts anew', async () => {
+  const LOST = "API Error: Connection lost mid-response. The response above may be incomplete.";
+  const h = harness();
+  let stop = null;
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { kind: 'network', limit: null, resets: null, error: LOST, reached: true, atMs: stop.atMs } : null);
+  h.ctx.deps.apiAnswers = async () => true;
+  let s = await tick(fresh(), h.ctx);
+  const cut = async (after = 1) => {
+    h.advance(after);
+    h.replies.push(h.now().getTime());
+    stop = { atMs: h.now().getTime() };
+    h.agents[0].state = 'blocked';
+    h.activity = { lastMs: h.now().getTime(), active: 0 };
+    s = await tick(s, h.ctx);
+  };
+  const round = async (after) => {
+    await cut(after);
+    h.advance(1);
+    s = await tick(s, h.ctx);
+  };
+  for (let n = 0; n < 5; n++) await round();
+  // twenty minutes of work before the next cut: another outage, not the sixth in a row
+  await round(20);
+  assert.deepEqual([h.resumed.length, s.lane.outages.n], [6, 1]);
+  for (let n = 0; n < 7; n++) await round();
+  assert.deepEqual([h.resumed.length, h.notes], [13, []]);
+  await round();
+  assert.equal(h.resumed.length, 13, 'the ninth in a row');
+  assert.deepEqual([s.lane.limit.gaveUp, h.notes.map((x) => [x.key, x.vars.kind])], [true, [['accountWaits', 'network']]]);
+  assert.ok(h.logs.includes(`phase 2: session 1a2b3c4d lost its connection to the API again after 8 outages in a row (${LOST}); it is left to the usual checks`), h.logs.join('\n'));
+  // the usual checks wake it as any silent lane; cut again, it is no new outage to wait for
+  h.advance(16);
+  s = await tick(s, h.ctx);
+  assert.equal(h.resumed.length, 14);
+  assert.match(h.resumed[13].prompt, /^This session was interrupted: nothing was written for/);
+  await round();
+  assert.equal(h.resumed.length, 14);
+});
+
 test('a usage limit with no reset turbo can read is told to the owner once it lasts longer than an hour', async () => {
   const h = harness();
   let stop = null;

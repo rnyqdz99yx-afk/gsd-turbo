@@ -344,6 +344,14 @@ test('the resolver committed the merge itself: the file goes into a commit of th
   assert.deepEqual([r.merging(), r.dirty()], [null, '']);
 });
 
+const lib = (f) => pathToFileURL(path.resolve(import.meta.dirname, '..', 'lib', f)).href;
+// A process that runs this module's text and is killed as soon as until() holds
+async function killedWhen(script, until) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'ignore', windowsHide: true, env: { ...process.env, ...Object.fromEntries(Object.entries(ISOLATED).filter(([k]) => k.startsWith('GIT_') || k === 'XDG_CONFIG_HOME')) } });
+  for (let i = 0; i < 600 && !until(); i++) await new Promise((x) => { setTimeout(x, 50); });
+  await new Promise((x) => { child.once('exit', x); child.kill('SIGKILL'); });
+}
+
 // The build's process is killed while the command runs in the uncommitted merge: once in a conflict (the phase's side stands in the
 // index meanwhile), once in a resolution that lost changes.
 test('a build that died in the middle of it: the next start ends the command and puts the merge back as it was, then goes on', { timeout: 110000 }, async (t) => {
@@ -365,14 +373,11 @@ test('a build that died in the middle of it: the next start ends the command and
       r.p.writeSlot(PIN, theirs);
       r.p.inSlot('add', '-A');
     }
-    const lib = (f) => pathToFileURL(path.resolve(import.meta.dirname, '..', 'lib', f)).href;
     const script = `const m = await import(${JSON.stringify(lib('build.mjs'))}); const ctx = await m.openBuild(${JSON.stringify(r.p.slot)}, '5', { resume: true, deps: { log: () => {} } }); await m.runStep(ctx, 'close');`;
-    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'ignore', windowsHide: true, env: { ...process.env, ...Object.fromEntries(Object.entries(ISOLATED).filter(([k]) => k.startsWith('GIT_') || k === 'XDG_CONFIG_HOME')) } });
     const record = () => loadBuildState(runDir(r.p.slot), '5')?.refreshing ?? null;
     const now = () => fs.readFileSync(path.join(r.p.slot, ...PIN.split('/')), 'utf8');
-    for (let i = 0; i < 600 && !(record()?.pid && now() === '{ half'); i++) await new Promise((x) => { setTimeout(x, 50); });
+    await killedWhen(script, () => record()?.pid && now() === '{ half');
     const { pid } = record();
-    await new Promise((x) => { child.once('exit', x); child.kill('SIGKILL'); });
     assert.equal(now(), '{ half');
     fs.rmSync(hold);
     // what the next start finds after it put the merge back
@@ -459,6 +464,35 @@ test('a staged resolution that still holds the marks of the conflict is no resol
   r.p.inSlot('add', '-A');
   assert.equal(integrate().state, 'merged');
   assert.deepEqual([r.p.inSlot('show', `HEAD:${PIN}`), r.dirty()], [BOTH.trimEnd(), '']);
+});
+
+test('turbo-run integrate that was ended while a list\'s command ran: the next call settles the file, or keeps it as it is staged, with nothing half written left beside it', { timeout: 110000 }, async (t) => {
+  const hold = path.join(tmpDir('hold'), 'on');
+  const half = `if (require('fs').existsSync(${JSON.stringify(hold)})) {\n  require('fs').writeFileSync('${PIN}', '{ half');\n  setTimeout(() => {}, 60000);\n} else {\n${TOOL}}\n`;
+  for (const flag of [[], ['--keep-resolution']]) {
+    fs.writeFileSync(hold, '');
+    const r = await rig(t, { tool: half, lane: { [APP]: BASE_APP.replace('c = 3', 'c = 30') }, main: { [APP]: BASE_APP.replace('c = 3', 'c = 33') } });
+    const run = async (...a) => {
+      const lines = [];
+      const code = await runPhaseCommand('integrate', ['5', ...a], { root: r.p.slot, out: (l) => lines.push(l), deps: { slotGit: r.git } });
+      return { code, out: lines.join('\n') };
+    };
+    assert.equal((await run()).code, 4);
+    const theirs = pinned('b'.repeat(40), { 'main.js': 2 });
+    r.p.writeSlot(APP, BASE_APP.replace('c = 3', 'c = 33'));
+    r.p.writeSlot(PIN, theirs);
+    r.p.inSlot('add', '-A');
+    await killedWhen(`const m = await import(${JSON.stringify(lib('cli-phase.mjs'))}); await m.runPhaseCommand('integrate', ['5'], { root: ${JSON.stringify(r.p.slot)}, out: () => {}, deps: {} });`, () => slotText(r) === '{ half');
+    fs.rmSync(hold);
+    const next = await run(...flag);
+    assert.equal(next.code, flag.length ? 0 : 5, next.out);
+    if (!flag.length) assert.deepEqual([r.pin('').files, r.dirty().includes(`M ${PIN}`)], [{ 'app.js': 5, 'lane.js': 1, 'main.js': 2 }, false]);
+    else {
+      // the owner's word: the resolution as it is staged; half a file beside it would be the next thing to commit
+      assert.deepEqual([r.p.inSlot('show', `HEAD:${PIN}`), r.dirty()], [theirs.trimEnd(), '']);
+      assert.match(next.out, /^put back: test\/fixtures\/lines\.json: a call before this one was ended while `node tools\/pin\.cjs` ran; a copy: /);
+    }
+  }
 });
 
 test('turbo-run integrate settles a lost generated file itself; --keep-resolution keeps what the owner accepted beside it', async (t) => {

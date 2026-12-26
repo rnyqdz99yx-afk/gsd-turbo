@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import { maskOutput, forbiddenName, nameIsSoft, codeCredential, plainCredential, proseCredential, isCodeFile, isProseFile, entropy, ENTROPY_MIN, ENTROPY_MIN_HEX, CREDENTIAL_RULE } from '../lib/push-guard.mjs';
+import { maskOutput, forbiddenName, nameIsSoft, codeCredential, plainCredential, proseCredential, isCodeFile, isProseFile, entropy, ENTROPY_MIN, ENTROPY_MIN_HEX, CREDENTIAL_RULE, keyBlocks } from '../lib/push-guard.mjs';
 import { SECRET_RULES } from '../lib/secrets.mjs';
 
 test('the push and CI sources and tests hold no line the push scan would refuse, so turbo can push gsd-turbo itself', () => {
@@ -462,6 +462,51 @@ test('maskOutput masks a whole private key block, not only its first line, and a
   assert.equal(maskOutput(['before', begin, ...body, end, 'after'].join('\n')), ['before', '[secret]', 'after'].join('\n'));
   assert.equal(maskOutput(['before', begin, ...body].join('\n')), ['before', '[secret]'].join('\n'));
   for (const line of body) assert.ok(!maskOutput([begin, ...body].join('\n')).includes(line));
+});
+
+test('v0.13.5: keyBlocks: a private key reads the same whatever a file puts around its lines; a list of names, a placeholder or a certificate is none; PGP\'s header counts and is masked', () => {
+  const [begin, end] = ['BEGIN', 'END'].map((x) => `-----${x} ${'RSA PRIVATE'} KEY-----`);
+  const body = [64, 64, 64, 20].map((n, i) => createHash('sha512').update(String(i)).digest('base64').replace(/=+$/, '').slice(0, n));
+  const text = [begin, ...body, end];
+  const [{ key }] = keyBlocks(text.join('\n'));
+  assert.equal(key, [begin, ...body].join('\n'));
+  const dressed = {
+    crlf: text.join('\r\n'),
+    'cut off': [begin, ...body].join('\n'),
+    yaml: ['key: |', ...text.map((l) => `  ${l}`), 'port: 1'].join('\n'),
+    strings: text.map((l) => `  "${l}\\n" +`).join('\n'),
+    bytes: text.map((l) => `  b'${l}\\n'`).join('\n'),
+    list: text.map((l) => `  "${l}",`).join('\n'),
+    comment: text.map((l) => `// ${l}`).join('\n'),
+    numbered: text.slice(0, 4).concat(end).map((l, i) => `${i + 1}: ${l}`).join('\n'),
+    'utf-16': Buffer.from(`\ufeff${text.join('\r\n')}`, 'utf16le').toString('utf8'),
+  };
+  // (numbered lines count by their long runs, and stand in the key as they are)
+  for (const [what, t] of Object.entries(dressed)) assert.deepEqual(keyBlocks(t).map((b) => b.key), [what === 'numbered' ? [begin, ...body.slice(0, 3).map((l, i) => `${i + 2}: ${l}`)].join('\n') : key], what);
+  // what names the form of a key is no line of it; the line of the header is counted from 1
+  const [form] = keyBlocks(['x', begin, 'Proc-Type: 4,ENCRYPTED', 'DEK-Info: AES-128-CBC,00', '', ...body, end].join('\n'));
+  assert.deepEqual([form.head, [...form.body.keys()], form.key], [2, [6, 7, 8, 9], key]);
+  // every key of OpenSSH's form begins with the same line: what cannot be read after it still tells two keys apart
+  const cutShort = (x) => keyBlocks([begin, body[0], `${x} not one word`, 'the text goes on'].join('\n')).map((b) => b.key);
+  assert.equal(cutShort('one').length, 1);
+  assert.notDeepEqual(cutShort('one'), cutShort('two'));
+  const none = {
+    header: `A key starts with ${begin} on its own line.\n\ncontinue\n`,
+    placeholder: [begin, '<your key>', end].join('\n'),
+    dots: [begin, 'MIIEowIBAAKCAQEA...', '...', end].join('\n'),
+    names: [`  '${begin}',`, "  'something',", "  'aNameThatIsLongerThanFortyCharactersInAll12',", "  'other3',", '];'].join('\n'),
+    prose: [begin, 'and later in the text', `src/${'a/b/c/'.repeat(12)}file`, end].join('\n'),
+    certificate: text.join('\n').replace(/RSA PRIVATE KEY/g, 'CERTIFICATE'),
+    'one line': `KEY="${text.join('\\n')}"\n${body[0]}\n`,
+  };
+  for (const [what, t] of Object.entries(none)) assert.deepEqual(keyBlocks(t), [], what);
+  const pgp = text.join('\n').replace(/RSA PRIVATE KEY/g, 'PGP PRIVATE KEY BLOCK');
+  assert.equal(keyBlocks(pgp).length, 1);
+  assert.equal(maskOutput(`a\n${pgp}\nb`), 'a\n[secret]\nb');
+  // a long line costs no time
+  const started = Date.now();
+  keyBlocks([begin, ' '.repeat(200000) + 'x y', 'A'.repeat(200000) + ' -', `${'/'.repeat(200000)} z`, end].join('\n'));
+  assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
 });
 
 // 0.11.16: a template literal that code is put into is built at run time. Its own text, what is left when every ${…}

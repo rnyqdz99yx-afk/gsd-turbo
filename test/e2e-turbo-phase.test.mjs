@@ -10,7 +10,7 @@ import { UAT } from './fixtures/uat-sample.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
 import { STEPS, readProgress } from '../lib/phase-progress.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
-import { REAL_CORE, REAL_GSD } from './helpers/real-gsd.mjs';
+import { REAL_CORE, REAL_GSD, NO_REAL_GSD } from './helpers/real-gsd.mjs';
 
 const CONFIG = '{\n  "commit_docs": true,\n  "workflow": {\n    "research": true\n  }\n}\n';
 const HOOKS = {
@@ -144,7 +144,7 @@ test('a scripted /turbo-phase run drives every deterministic step and leaves GSD
     }
     assert.equal(res.passed, true, JSON.stringify(res.checks));
   } else {
-    t.diagnostic('GSD 1.16 not installed: skipped the real uat-passed check');
+    t.diagnostic(`${NO_REAL_GSD}: skipped the real uat-passed check`);
   }
   await done('uat');
 

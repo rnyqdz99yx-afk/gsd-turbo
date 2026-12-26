@@ -1,12 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { tmpDir } from './helpers/tmp.mjs';
 import { REAL_CORE, NO_REAL_GSD } from './helpers/real-gsd.mjs';
 import { FIELDS, STEPS, compare, issuePlan, makeProject, normalize, pick, pickVersions, reportText, runSteps } from '../scripts/gsd-compat.mjs';
 
+const execFileP = promisify(execFile);
 // scripts/gsd-compat.mjs: the nightly compatibility check's rule, without a GSD.
-const rec = (name, over = {}) => ({ name, kind: STEPS.find((s) => s.name === name)?.kind ?? null, write: false, status: 0, stdout: '', stderr: '', tree: null, ...over });
+const rec= (name, over = {}) => ({ name, kind: STEPS.find((s) => s.name === name)?.kind ?? null, write: false, status: 0, stdout: '', stderr: '', tree: null, ...over });
 
 test('the steps: every name once (the runs are paired by name), every kind a FIELDS entry', () => {
   const names = STEPS.map((s) => s.name);
@@ -90,6 +95,32 @@ test('pickVersions: the newest GSD of the tested range is the base; issuePlan: o
   // a pass closes the failure issue of that version; the "passes" issue of a newer version follows on the next pass
   assert.deepEqual(issuePlan({ verdict: 'pass', version: '1.26.0', cls: 'newer', open: [fail] }), { action: 'close', title: fail });
   assert.deepEqual(issuePlan({ verdict: 'pass', version: '1.25.0', cls: 'tested', open: ['GSD 1.25.0: the compatibility check fails', fail] }), { action: 'close', title: 'GSD 1.25.0: the compatibility check fails' });
+});
+
+// #66: real-gsd.mjs looks for the installed GSD when it is imported, and a helper imported before it may have moved the
+// Claude home to an empty folder by then: its tests were skipped on every machine, and only the nightly said so. Each
+// suite's own imports are run here in their order, in a process whose home holds a GSD; no GSD has to be installed for it.
+test('every suite that runs the installed GSD finds it whatever it imports before, and the nightly check runs each of them (#66)', async () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const read = (f) => fs.readFileSync(path.join(here, f), 'utf8').replace(/\r\n/g, '\n');
+  const suites = fs.readdirSync(here).filter((f) => f.endsWith('.test.mjs') && read(f).includes("from './helpers/real-gsd.mjs'"));
+  assert.ok(suites.length >= 9, suites.join(', '));
+  const nightly = read('../.github/workflows/gsd-compat.yml').match(/test\/[\w-]+\.test\.mjs/g).map((f) => f.slice('test/'.length));
+  assert.deepEqual(suites.filter((f) => !nightly.includes(f)), [], 'suites the nightly check leaves out');
+  // the home of a real run lies outside the temp directory, so the child's temp directory is another one
+  const home = tmpDir('gsd-home');
+  const temp = tmpDir('gsd-temp');
+  fs.mkdirSync(path.join(home, 'gsd-core'));
+  fs.writeFileSync(path.join(home, 'gsd-core', 'VERSION'), '1.25.0\n');
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: home, TEMP: temp, TMP: temp, TMPDIR: temp };
+  const found = await Promise.all(suites.map(async (f) => {
+    const imports = [...read(f).matchAll(/^import\s(?:[^;']*\sfrom\s)?'(\.[^']+)';/gm)].map((m) => pathToFileURL(path.join(here, m[1])).href);
+    const real = pathToFileURL(path.join(here, 'helpers', 'real-gsd.mjs')).href;
+    assert.ok(imports.includes(real), f);
+    const code = `${imports.map((u) => `import ${JSON.stringify(u)};\n`).join('')}import { REAL_GSD } from ${JSON.stringify(real)};\nprocess.stdout.write(String(REAL_GSD));\n`;
+    return [f, (await execFileP(process.execPath, ['--input-type=module', '-e', code], { env, encoding: 'utf8', windowsHide: true })).stdout];
+  }));
+  assert.deepEqual(found.filter(([, says]) => says !== 'true').map(([f]) => f), [], 'suites that skip their tests although GSD is there');
 });
 
 // The synthetic project is one the installed GSD accepts: every call of the list exits 0 on it. On the nightly

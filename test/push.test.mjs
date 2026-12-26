@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { createGit, scanRange, scanFingerprint, allowFile, allowRefusal, readAllowed, requestPush, requestFile, recordFile, pushTick, describeRecord, raisePushCard, hardHits, standingRefusals } from '../lib/push.mjs';
 import { lineRuleIsSoft } from '../lib/push-guard.mjs';
@@ -476,6 +476,171 @@ test('#44: a file version or a line the remote tip already holds is no finding, 
   assert.deepEqual(scanRange(r.git, tip, sha), [{ file: 'evidence/m2.sql.log', kind: 'forbidden name *.log' }, { file: 'src/other.mjs', kind: 'credential assignment' }]);
 });
 
+// #21: a merge is judged by what differs from every parent, since each parent is on the remote or a commit of the range that
+// is scanned itself. The first test holds what must still be refused under that rule, whatever git makes of the merge; the
+// second what a lane's own integrate merge may bring. Each history starts at the same remote tip.
+function mergeRig() {
+  const r = pushRepo();
+  const long = Array.from({ length: 40 }, (_, i) => `line ${i + 1}\n`).join('');
+  r.commit('src/shared.txt', long);
+  r.commit('art/f.bin', '\0one\ntwo\nthree\n');
+  r.commit('settings.txt', 'A=1\n');
+  r.sh('push', '-q', 'origin', 'main');
+  const tip = r.sh('rev-parse', 'HEAD');
+  let n = 0;
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(r.root, file)), { recursive: true });
+    fs.writeFileSync(path.join(r.root, file), text);
+  };
+  const save = (m = 'merge') => {
+    r.sh('add', '-A');
+    r.sh('commit', '-q', '-m', m);
+  };
+  // a merge up to its commit, a conflict or not
+  const open = (...a) => spawnSync('git', ['merge', '-q', '--no-ff', '--no-commit', ...a], { cwd: r.root, env: r.env });
+  const start = (branch, from = tip) => {
+    r.sh('checkout', '-q', '-f', '-B', branch, from);
+    return branch;
+  };
+  // a lane and the main branch, one commit each since the tip; the main branch is checked out
+  const sides = (lane = () => r.commit('lane.txt', 'l\n'), main = () => r.commit('main.txt', 'm\n')) => {
+    const name = start(`lane${++n}`);
+    lane();
+    start('main');
+    main();
+    return name;
+  };
+  return { ...r, tip, long, write, save, open, start, sides, scan: () => scanRange(r.git, tip, r.sh('rev-parse', 'HEAD')).map((x) => `${x.file}: ${x.kind}`) };
+}
+
+test('#21: a secret stays refused wherever a merge has it: typed into the resolution, in either side\'s commits, in an octopus, a rename, a binary file, behind a replace ref', () => {
+  const r = mergeRig();
+  const T = 'github token';
+  const octopus = (then) => {
+    for (const b of ['x', 'y', 'z']) {
+      r.start(b);
+      r.commit(`${b}.txt`, `${b}\n`);
+    }
+    r.start('main');
+    r.sh('merge', '-q', '--no-ff', '--no-commit', 'x', 'y', 'z');
+    then();
+    r.save('octopus');
+  };
+  const cases = {
+    'an octopus merge, typed into a file no branch touched': [() => octopus(() => r.write('src/shared.txt', `${r.long}${GH}\n`)), 'src/shared.txt'],
+    'an octopus merge, typed into a binary file': [() => octopus(() => r.write('art/f.bin', `\0one\n${GH}\nthree\n`)), 'art/f.bin'],
+    'one side taken whole, the token in an earlier commit of that side': [() => {
+      const lane = r.sides(() => {
+        r.commit('settings.txt', `A=${GH}\n`);
+        r.commit('settings.txt', 'A=2\n');
+      }, () => r.commit('settings.txt', 'A=3\n'));
+      r.open(lane);
+      r.sh('checkout', '--theirs', 'settings.txt');
+      r.save();
+    }, 'settings.txt'],
+    'the other side taken whole (-s ours): what the tree leaves out is sent too': [() => {
+      const lane = r.sides(() => r.commit('gone.txt', `${GH}\n`));
+      r.sh('merge', '-q', '--no-ff', '--no-edit', '-s', 'ours', lane);
+    }, 'gone.txt'],
+    'a file only the merge adds, gone in the next commit': [() => {
+      r.open(r.sides());
+      r.write('note.txt', `${GH}\n`);
+      r.save();
+      r.sh('rm', '-q', 'note.txt');
+      r.save('clean up');
+    }, 'note.txt'],
+    'a file the merge renames, the token added on the way': [() => {
+      r.open(r.sides());
+      r.sh('mv', 'src/shared.txt', 'src/moved.txt');
+      r.write('src/moved.txt', `${r.long}${GH}\n`);
+      r.save();
+    }, 'src/moved.txt'],
+    'a file the merge gives a name that is a secret\'s, its content unchanged': [() => {
+      r.open(r.sides());
+      r.sh('mv', 'settings.txt', '.env.production');
+      r.save();
+    }, '.env.production', 'forbidden name .env*'],
+    'a merge inside the merge: the outer one takes the other side': [() => {
+      const inner = r.sides(() => r.commit('settings.txt', 'A=2\n'), () => r.commit('settings.txt', 'A=3\n'));
+      r.open(inner);
+      r.write('settings.txt', `A=${GH}\n`);
+      r.save('inner');
+      r.sh('branch', '-f', 'inner');
+      r.start('main');
+      r.commit('settings.txt', 'A=4\n');
+      r.open('inner');
+      r.sh('checkout', '--ours', 'settings.txt');
+      r.save('outer');
+    }, 'settings.txt'],
+    'both parents on the remote already, the merge alone is new': [() => {
+      r.start('main');
+      r.write('settings.txt', `A=${GH}\n`);
+      r.sh('add', '-A');
+      r.sh('reset', '-q', '--hard', r.sh('commit-tree', r.sh('write-tree'), '-p', r.tip, '-p', `${r.tip}~2`, '-m', 'merge'));
+    }, 'settings.txt'],
+    // a cleaned history (git filter-repo writes such refs): every look at the old commits shows the clean ones, and a push
+    // sends the old ones as they are
+    'commits git replaces by clean ones when it shows them': [() => {
+      r.start('main');
+      const commit = (text) => [r.commit('conf.txt', text), r.commit('later.txt', 'x\n')];
+      const old = commit(`${GH}\n`);
+      r.sh('reset', '-q', '--hard', r.tip);
+      commit('cleaned\n').forEach((sha, i) => r.sh('replace', old[i], sha));
+      r.sh('reset', '-q', '--hard', old[1]);
+    }, 'conf.txt'],
+  };
+  const got = Object.entries(cases).map(([what, [make]]) => {
+    make();
+    return [what, r.scan()];
+  });
+  assert.deepEqual(got, Object.entries(cases).map(([what, [, file, kind = T]]) => [what, [`${file}: ${kind}`]]));
+});
+
+test('#21: what the remote\'s main branch holds is no finding when a lane\'s own merge brings it: a log, an environment file, a database, a credential line, renamed, deleted since or taken whole in a conflict', () => {
+  const r = mergeRig();
+  const push = () => r.sh('push', '-q', 'origin', 'main');
+  r.start('lane');
+  r.commit('lane.txt', 'l\n');
+  r.sh('rm', '-q', 'settings.txt');
+  r.save('the lane drops the settings');
+  r.start('stale');
+  r.commit('stale.txt', 's\n');
+  // main goes on and is pushed: names no push may add, and lines the scan stops
+  r.start('main');
+  r.commit('ev/a.log', '1\n');
+  r.commit('data/app.db', 'x\0y');
+  r.commit('src/db.mjs', `${PW_LINE}\n`);
+  r.commit('prod.env', 'A=1\n');
+  push();
+  r.sh('checkout', '-q', 'lane');
+  r.sh('merge', '-q', '--no-edit', 'main');
+  r.commit('lane2.txt', 'l\n');
+  r.sh('checkout', '-q', 'main');
+  r.sh('mv', 'prod.env', 'next.env');
+  r.save('a new name');
+  r.commit('ev/a.log', '1\n2\n');
+  r.sh('rm', '-q', 'src/db.mjs');
+  r.save('the credential goes');
+  r.commit('settings.txt', 'A=9\n');
+  push();
+  // the second integrate meets a conflict and takes main's side whole
+  r.sh('checkout', '-q', 'lane');
+  r.open('main');
+  r.sh('checkout', 'main', '--', 'settings.txt');
+  r.save('integrate');
+  r.sh('checkout', '-q', 'main');
+  const tip = r.sh('rev-parse', 'origin/main');
+  const scan = () => scanRange(r.git, tip, r.sh('rev-parse', 'HEAD'));
+  // git's own view of the last integrate merge from the lane's side: this is what was reported
+  assert.match(r.sh('diff', '--name-only', 'lane^1', 'lane'), /ev\/a\.log[\s\S]*next\.env/);
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'lane');
+  assert.deepEqual(scan(), []);
+  // the same with an octopus that takes in a branch which forked before all of it
+  r.sh('reset', '-q', '--hard', tip);
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'lane', 'stale');
+  assert.deepEqual(scan(), []);
+});
+
 // B2 of the read of 0.11.14: the private-key rule matches the header line only, the same for every key of a type, so a
 // header the tip's version of the file shows hid a new key added under it. What the tip holds is no finding for the
 // credential assignment only; a line in a secret's exact form is a finding whenever a commit of the range adds it.
@@ -499,6 +664,165 @@ test('#44, B2: a private key added under a header line the remote tip\'s version
   r.sh('checkout', '-q', '-b', 'lane', fork);
   const again = r.commit('src/conf.mjs', `export const t = '${GH}';\n`);
   assert.deepEqual(scanRange(r.git, tip, again), [{ file: 'src/conf.mjs', kind: 'github token' }]);
+});
+
+// v0.13.5: the private-key rule matches the header line, so a key replaced by another one under the same header went out
+// unseen: the diff holds its body alone. The keys are made at run time.
+const pemKey = (type, format, opts = {}) => generateKeyPairSync(type, type === 'rsa' ? { modulusLength: 1024 } : type === 'ec' ? { namedCurve: 'prime256v1' } : {}).privateKey.export({ type: format, format: 'pem', ...opts });
+const armored = (name, seed, width, ...before) => {
+  const body = Array.from({ length: 6 }, (_, i) => createHash('sha512').update(`${seed} ${i}`).digest('base64').replace(/=+$/, '')).join('');
+  return [`-----BEGIN ${name}-----`, ...before, ...body.match(new RegExp(`.{1,${width}}`, 'g')), `-----END ${name}-----`, ''].join('\n');
+};
+const KEY_FORMS = {
+  'rsa.txt': () => pemKey('rsa', 'pkcs1'),
+  'plain.txt': () => pemKey('rsa', 'pkcs8'),
+  'ed25519.txt': () => pemKey('ed25519', 'pkcs8'),
+  'ec.txt': () => pemKey('ec', 'sec1'),
+  'encrypted.txt': () => pemKey('rsa', 'pkcs8', { cipher: 'aes-256-cbc', passphrase: 'x' }),
+  // Proc-Type and DEK-Info between the header and the body
+  'proc-type.txt': () => pemKey('rsa', 'pkcs1', { cipher: 'aes-128-cbc', passphrase: 'x' }),
+  'openssh.txt': (n) => armored(`OPENSSH ${'PRIVATE'} KEY`, `openssh ${n}`, 70),
+  'pgp.txt': (n) => armored(`PGP ${'PRIVATE'} KEY BLOCK`, `pgp ${n}`, 64, 'Version: GnuPG v2', ''),
+  'crlf.txt': () => pemKey('rsa', 'pkcs1').replace(/\n/g, '\r\n'),
+  'no-footer.txt': () => pemKey('rsa', 'pkcs1').replace(/-----END.*\n/, ''),
+  'values.yaml': () => `tls:\n  key: |\n${pemKey('rsa', 'pkcs1').replace(/^(?=.)/gm, '    ')}  port: 8443\n`,
+  'key.mjs': () => `export const key = ${pemKey('rsa', 'pkcs1').trimEnd().split('\n').map((l) => `"${l}\\n"`).join(' +\n  ')};\n`,
+  'commented.py': () => `${pemKey('rsa', 'pkcs1').replace(/^(?=.)/gm, '# ')}x = 1\n`,
+  'numbered.txt': () => pemKey('rsa', 'pkcs1').split('\n').map((l, i) => (l ? `${i + 1}. ${l}` : l)).join('\n'),
+  'one-line.json': () => `${JSON.stringify({ key: pemKey('rsa', 'pkcs8') })}\n`,
+  'one-line.ini': () => `KEY="${pemKey('rsa', 'pkcs8').replace(/\n/g, '\\n')}"\n`,
+  'wide.txt': () => Buffer.from(`\ufeff${pemKey('rsa', 'pkcs1')}`, 'utf16le'),
+};
+
+test('v0.13.5: a private key replaced under the same header line is refused, in every form of a key and in a merge, each key with its own fingerprint', () => {
+  const r = mergeRig();
+  const files = Object.keys(KEY_FORMS);
+  const put = (n) => {
+    for (const [file, make] of Object.entries(KEY_FORMS)) r.write(`forms/${file}`, make(n));
+  };
+  put(1);
+  r.save('keys the remote holds');
+  r.sh('push', '-q', '-f', 'origin', 'main');
+  const tip = r.sh('rev-parse', 'HEAD');
+  const scan = (opts) => scanRange(r.git, tip, r.sh('rev-parse', 'HEAD'), opts).map((x) => `${x.file}: ${x.kind}`);
+  const back = () => r.sh('reset', '-q', '--hard', tip);
+  put(2);
+  r.save('other keys');
+  // git's diff holds the header line of the two that have the key on one line, and of no other
+  assert.deepEqual(r.sh('diff', '--text', '-U0', tip, 'HEAD').split('\n').filter((l) => /^\+.*BEGIN/.test(l)).length, 2);
+  const fps = new Map();
+  assert.deepEqual(scan({ fingerprints: fps }), files.map((x) => `forms/${x}: private key`).sort());
+  assert.deepEqual([...fps.values()].filter((w) => ['forms/rsa.txt', 'forms/proc-type.txt', 'forms/values.yaml'].includes(w.file)).map((w) => [w.file, w.line]).sort(), [['forms/proc-type.txt', 5], ['forms/rsa.txt', 2], ['forms/values.yaml', 4]]);
+  // the same from a project in a subfolder, where git names what it finds by the way from there
+  fs.mkdirSync(path.join(r.root, 'app'), { recursive: true });
+  assert.equal(scanRange(createGit(path.join(r.root, 'app'), { env: r.env }), tip, r.sh('rev-parse', 'HEAD')).length, files.length);
+  // an allow of these keys covers these keys: the next ones under the same headers are refused
+  const allowed = new Set(fps.keys());
+  assert.deepEqual(scan({ allowed }), []);
+  put(3);
+  r.save('keys nobody looked at');
+  assert.deepEqual(scan({ allowed }), files.map((x) => `forms/${x}: private key`).sort());
+
+  // one line of the body, the last and short one too
+  back();
+  const text = fs.readFileSync(path.join(r.root, 'forms', 'rsa.txt'), 'utf8');
+  r.commit('forms/rsa.txt', text.replace(/[A-Za-z0-9+/=]{4}(?=\n-----END)/, 'Ab1='));
+  assert.deepEqual(scan(), ['forms/rsa.txt: private key']);
+  // a file renamed on the way
+  back();
+  r.sh('mv', 'forms/rsa.txt', 'forms/box.txt');
+  r.commit('forms/box.txt', KEY_FORMS['rsa.txt']());
+  assert.deepEqual(scan(), ['forms/box.txt: private key']);
+  // typed into the resolution of a merge, in a text file and in one git calls binary
+  for (const attributes of [null, 'forms/rsa.txt -diff\n']) {
+    back();
+    if (attributes) r.commit('.gitattributes', attributes);
+    r.sh('checkout', '-q', '-B', 'side');
+    r.commit('side.txt', 's\n');
+    r.sh('checkout', '-q', 'main');
+    r.commit('main.txt', 'm\n');
+    r.open('side');
+    r.write('forms/rsa.txt', KEY_FORMS['rsa.txt']());
+    r.save();
+    assert.deepEqual(scan(), ['forms/rsa.txt: private key'], String(attributes));
+  }
+});
+
+test('v0.13.5: lines around a private key the remote holds, another certificate or public key, a mention of the header and a removed key are no findings', () => {
+  const r = mergeRig();
+  const [a, b, c] = [1, 2, 3].map(() => pemKey('rsa', 'pkcs1'));
+  const long = (n) => armored('CERTIFICATE', `certificate ${n}`, 64);
+  const pub = (n) => armored('PUBLIC KEY', `public ${n}`, 64);
+  const list = (x) => x.map((l) => `${l}\n`).join('');
+  const above = Array.from({ length: 6 }, (_, i) => `setting_${i} = ${i}`);
+  const header = a.split('\n')[0];
+  const doc = (...more) => list(['# Keys', '', `A key starts with ${header} on a line of its own.`, '', ...more, 'Never commit one.']);
+  const names = (...more) => list(['const HEADERS = [', `  '${header}',`, "  'somethingElse',", "  'anotherHeaderName1',", ...more, '];']);
+  // a certificate in the file of a key, before and after it
+  r.write('mixed.txt', long(1) + a + long(2));
+  r.write('around.txt', list(above) + a + list(['last = 1']));
+  r.write('two.txt', a + b);
+  r.write('pub.txt', pub(1));
+  r.write('doc.md', doc());
+  r.write('test/names.test.mjs', names());
+  r.write('gone.txt', a);
+  r.write('header-gone.txt', a);
+  r.save('what the remote holds');
+  r.sh('push', '-q', '-f', 'origin', 'main');
+  const tip = r.sh('rev-parse', 'HEAD');
+  const scan = () => scanRange(r.git, tip, r.sh('rev-parse', 'HEAD')).map((x) => `${x.file}: ${x.kind}`);
+  r.write('mixed.txt', long(3) + a + long(4));
+  r.write('around.txt', list([...above.slice(3), 'new = 7']) + a + list([...above.slice(0, 3), 'last = 2']));
+  r.write('two.txt', b + a);
+  r.write('pub.txt', pub(2));
+  r.write('doc.md', doc('One word on a line:', '', 'continue', '', `The checksum is ${createHash('sha256').update('doc').digest('hex')}.`, ''));
+  r.write('test/names.test.mjs', names("  'aThirdHeaderNameThatIsLongerThanFortyCharactersInAll',", "  'yetAnother2',"));
+  r.sh('rm', '-q', '--cached', 'gone.txt');
+  fs.renameSync(path.join(r.root, 'gone.txt'), path.join(tmpDir('gone'), 'gone.txt'));
+  r.write('header-gone.txt', a.split('\n').slice(1).join('\n'));
+  r.save('changes around them');
+  // (two.txt: the keys changed places, so git shows one as added, its header with it; the parent holds the same key)
+  assert.deepEqual(scan(), []);
+  // a new key that main got and the remote holds, taken in by a lane's own merge
+  r.sh('checkout', '-q', '-B', 'lane', tip);
+  r.commit('lane.txt', 'l\n');
+  r.sh('checkout', '-q', '-B', 'main', tip);
+  r.commit('around.txt', list(above) + c + list(['last = 1']));
+  r.sh('push', '-q', '-f', 'origin', 'main');
+  const now = r.sh('rev-parse', 'HEAD');
+  r.sh('checkout', '-q', 'lane');
+  r.sh('merge', '-q', '--no-edit', 'main');
+  r.sh('checkout', '-q', 'main');
+  r.sh('merge', '-q', '--no-ff', '--no-edit', 'lane');
+  assert.deepEqual(scanRange(r.git, now, r.sh('rev-parse', 'HEAD')), []);
+});
+
+test('v0.13.5: an allow of one private key never covers another one in the same file, its header line added again or not; a refusal of an older turbo is scanned again', async () => {
+  const r = pushRepo();
+  const { ctx, notes } = supervisorCtx(r);
+  const first = pemKey('rsa', 'pkcs1');
+  const header = first.split('\n')[0];
+  const sha = r.commit('conf/box.txt', first);
+  const req = ask(r, ctx.config.push).request;
+  // 0.13.4 refused it by the header line, and the owner allowed that line right before the update
+  const old = scanFingerprint('conf/box.txt', 'private key', header);
+  writeJsonAtomic(recordFile(r.root, '3'), { requestId: req.id, phase: '3', remote: 'origin', at: NOW.toISOString(), outcome: 'refused', branch: 'main', sha, findings: [{ file: 'conf/box.txt', kind: 'private key' }], refusal: 'aaaaaaaa', allowable: [old], lines: [{ fp: old, commit: sha, file: 'conf/box.txt', line: 1, kind: 'private key' }], allowSeen: '', scan: 4 });
+  allowRefusal(r.root, '3', readJson(recordFile(r.root, '3')), { now: NOW });
+  await pushTick(ctx, NOW);
+  const rec = readJson(recordFile(r.root, '3'));
+  assert.deepEqual([rec.outcome, rec.findings, rec.lines.map((l) => [l.file, l.line, l.kind]), notes.map((n) => n.key)], ['refused', [{ file: 'conf/box.txt', kind: 'private key' }], [['conf/box.txt', 1, 'private key']], ['pushRefused']]);
+  assert.ok(!rec.allowable.includes(old), 'the key is named, not its header line');
+  // the owner looks at this one and allows it
+  allowRefusal(r.root, '3', rec, { now: later(1) });
+  await pushTick(ctx, later(1));
+  assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, r.remoteHead()], ['pushed', sha]);
+  // two more in the same file: under the header that stands there, and with everything written anew
+  for (const [n, text] of [[2, pemKey('rsa', 'pkcs1')], [3, `other: 1\n${pemKey('rsa', 'pkcs1').replace(/^(?=.)/gm, '  ')}`]]) {
+    r.commit('conf/box.txt', text);
+    ask(r, ctx.config.push);
+    await pushTick(ctx, later(n));
+    assert.deepEqual([readJson(recordFile(r.root, '3')).outcome, r.remoteHead()], ['refused', sha], String(n));
+  }
 });
 
 // #44: the shared credential rule matched code; in a code file the push scan asks for a quoted literal or a long
@@ -757,8 +1081,8 @@ test('the supervisor pushes the requested head once: fetch, ancestor check, scan
   const rec = readJson(recordFile(r.root, '3'));
   assert.deepEqual([rec.outcome, rec.sha, rec.branch, rec.remote, rec.at, rec.lastPush.ci], ['pushed', sha, 'main', 'origin', NOW.toISOString(), { state: 'none', reason: 'push.ci is none' }]);
   // #44: the remote tip is read once after the fetch (rev-parse) and the scan starts from that commit; the tree diff
-  // between it and the head is what the mask-widened check reads
-  assert.deepEqual(calls.map(sub), ['symbolic-ref', 'merge-base', 'config', 'fetch', 'rev-parse', 'merge-base', 'merge-base', 'log', 'diff', 'log', 'log', 'push']);
+  // between it and the head is what the mask-widened check reads; v0.13.5: grep looks for a private key's header in the files it changes
+  assert.deepEqual(calls.map(sub), ['symbolic-ref', 'merge-base', 'config', 'fetch', 'rev-parse', 'merge-base', 'merge-base', 'log', 'diff', 'log', 'grep', 'log', 'push']);
   const tip = calls[5].at(-1);
   assert.match(tip, /^[0-9a-f]{40}$/);
   assert.equal(calls.find((a) => sub(a) === 'log' && a.includes('-p')).at(-1), `${tip}..${sha}`);
@@ -1115,7 +1439,7 @@ for (const [what, make, findings] of heldCases) {
     assert.ok(logs.includes(`push p3: the refusal of ${sha.slice(0, 7)} was made under older scan rules; scanning it again`), logs.join('\n'));
     const rec = readJson(recordFile(r.root, '3'));
     // (v0.13.4: SendGrid's token is found by a rule of its own beside the credential rule)
-    assert.deepEqual([rec.outcome, rec.scan, rec.findings.filter((x) => x.kind !== 'sendgrid key'), r.remoteHead()], ['refused', 4, findings, before]);
+    assert.deepEqual([rec.outcome, rec.scan, rec.findings.filter((x) => x.kind !== 'sendgrid key'), r.remoteHead()], ['refused', 5, findings, before]);
     assert.deepEqual(notes.map((n) => n.key), ['pushRefused']);
   });
 }
@@ -1142,6 +1466,34 @@ test('a failing pre-push hook runs (no --no-verify) and fails the push: recorded
   ask(r, ctx.config.push);
   await pushTick(ctx, NOW);
   assert.equal(r.remoteHead(), sha);
+});
+
+// A live run: the owner allowed the finding and pushed by hand at the same moment. The remote refused turbo's push of the
+// commit it was taking in, and the owner got a notice of a failed push that had nothing to say to them.
+test('a push the remote refuses because the same commit just arrived is already pushed: no failure, no notice; refused for anything else it stays one', async () => {
+  const r = pushRepo();
+  const { ctx, notes, logs } = supervisorCtx(r);
+  let byHand = false;
+  ctx.deps.git = (args, opts) => {
+    if (sub(args) !== 'push') return r.git(args, opts);
+    // the other push names the remote by its path, as one from another clone: this checkout's remote-tracking branch
+    // knows nothing of it
+    if (byHand) r.sh('push', '-q', r.bare, 'main');
+    throw Object.assign(new Error("! [remote rejected] main -> main (cannot lock ref 'refs/heads/main')"), { status: 1 });
+  };
+  const request = async (file, seconds) => {
+    const sha = r.commit(file, 'export const a = 1;\n');
+    ask(r, ctx.config.push);
+    await pushTick(ctx, new Date(NOW.getTime() + seconds * 1000));
+    return [sha, readJson(recordFile(r.root, '3'))];
+  };
+  const [, no] = await request('src/a.mjs', 0);
+  assert.deepEqual([no.outcome, no.already, notes.splice(0).map((n) => n.key)], ['failed', undefined, ['pushFailed']], logs.join('\n'));
+  // (the look at the remote after that refusal was 20 s ago: this refusal gets its own all the same)
+  byHand = true;
+  const [sha, yes] = await request('src/b.mjs', 20);
+  assert.deepEqual([yes.outcome, yes.already, yes.sha, notes], ['pushed', true, sha, []], logs.join('\n'));
+  assert.equal(describeRecord(yes).code, 0);
 });
 
 test('a detached HEAD, or a branch the remote does not have yet: failed with the reason, nothing pushed', async () => {

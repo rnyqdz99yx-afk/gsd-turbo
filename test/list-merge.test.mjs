@@ -300,6 +300,15 @@ test('a list with the commit of each of its hundreds of files: git is asked abou
   assert.ok(calls < 60, `${calls} calls of git`);
 });
 
+test('a line somebody wrote into a generated file and its command drops: the file is settled, and the log names that line, no number and no id', async (t) => {
+  const why = 'the vendor file is pasted into it — см. заметку';
+  const r = await rig(t, { lane: { [PIN]: `${JSON.stringify({ measuredAt: 'a'.repeat(40), why, files: { 'app.js': 6, 'lane.js': 1 } }, null, 2)}\n` } });
+  const cards = answerAll(t, r.p.slot, STOP);
+  assert.equal(await runStep(r.ctx, 'close'), 'done', r.log());
+  assert.deepEqual([cards.length, r.pin()], [0, TRUTH(r)]);
+  assert.ok(r.log().split('\n').some((l) => l.endsWith(`integrate: ${PIN} as its command wrote it is without: «"why": "${why}",»`)), r.log());
+});
+
 test('a command that fails on a conflict: the conflict is there again for the resolver, the command is not run again on the same code, and the card says why', async (t) => {
   const ran = path.join(tmpDir('ran'), 'n');
   const theirs = pinned('b'.repeat(40), { 'app.js': 6, 'main.js': 2 });

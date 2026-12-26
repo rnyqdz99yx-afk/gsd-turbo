@@ -290,3 +290,30 @@ test('runSession names an account stop of a failed run (usage limit, expired log
   r = await runSession({ cwd, prompt: 'x', env }, deps);
   assert.equal(r.accountStop, null, 'a successful run is never an account stop');
 });
+
+// #68: the stop is the session's own API error, from the entry Claude Code wrote itself or its result event, never what the
+// session or a test said last
+test('runSession names an API it could not reach, by the session\'s own API error only; any API error is kept for the card', async (t) => {
+  const { cwd, f, env, deps } = setup(t);
+  const REACH = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+  const NET = { kind: 'network', limit: null, resets: null, error: REACH };
+  f.set({ isError: true, exitCode: 1, result: REACH, own: { error: 'server_error' } });
+  let r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.deepEqual([r.accountStop, r.apiError], [NET, REACH]);
+  // without that entry the result of the failed run says it; a login the session spoke of before is not what ended it
+  f.set({ own: null, texts: ['The hub said: Failed to authenticate, run /login.'] });
+  r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.deepEqual([r.accountStop, r.apiError], [NET, REACH]);
+  // the session's last words quote it, or a test's connection to this machine: a fault as any other
+  f.set({ texts: [REACH, 'API Error: Unable to connect to API (ECONNREFUSED)'], result: 'Error: connect ECONNREFUSED 127.0.0.1:5432' });
+  r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.deepEqual([r.accountStop, r.apiError], [null, null]);
+  // another API error is no stop, and its words are kept
+  f.set({ texts: null, result: 'API Error: 529 Overloaded\nmore' });
+  r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.deepEqual([r.accountStop, r.apiError], [null, 'API Error: 529 Overloaded']);
+  // a finished answer that speaks of it is an answer
+  f.set({ isError: false, exitCode: 0, result: REACH });
+  r = await runSession({ cwd, prompt: 'x', env }, deps);
+  assert.deepEqual([r.accountStop, r.apiError], [null, null]);
+});

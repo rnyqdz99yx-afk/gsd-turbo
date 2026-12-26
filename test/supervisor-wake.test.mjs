@@ -11,7 +11,7 @@ import { askOwner, markDelivered, readQuestions, stopQuestion, writeQuestions } 
 import { answerQuestion } from '../lib/answers.mjs';
 import { attendFile, clearAttend, writeAttend } from '../lib/attend.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
-import { ACCOUNT_RESUME_TEXT, LIMIT_NOTE_RESUME_TEXT } from '../lib/headless.mjs';
+import { ACCOUNT_RESUME_TEXT, NETWORK_RESUME_TEXT, LIMIT_NOTE_RESUME_TEXT } from '../lib/headless.mjs';
 import { msg } from '../lib/messages.mjs';
 import { COMMANDS_ENDED, stallWakePrompt } from '../lib/wake.mjs';
 
@@ -374,6 +374,69 @@ test('a lane the expired login stopped waits for it: the owner is told once to l
   h.advance(1);
   s = await tick(s, h.ctx);
   assert.equal(h.resumed.length, 7);
+});
+
+// #68: a lane's session that lost the network was silent for stall_minutes, was woken twice into the same error, and the owner heard
+// that waking did not help
+test('#68: a lane whose session could not reach the API waits for the network: the host is looked for every minute, and the same session goes on; told once, never as a silent lane', async () => {
+  const REACH = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+  const RESUME = `${NETWORK_RESUME_TEXT} ${COMMANDS_ENDED}`;
+  const h = harness();
+  let stop = null;
+  const looks = [];
+  let answers = false;
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { kind: 'network', limit: null, resets: null, error: REACH, atMs: stop.atMs } : null);
+  h.ctx.deps.apiAnswers = async () => {
+    looks.push(h.now().toISOString().slice(11, 16));
+    return answers;
+  };
+  let s = await tick(fresh(), h.ctx);
+  const hit = async () => {
+    h.advance(1);
+    stop = { atMs: h.now().getTime() };
+    h.agents[0].state = 'blocked';
+    h.activity = { lastMs: h.now().getTime(), active: 0 };
+    s = await tick(s, h.ctx);
+  };
+  const pass = async (minutes) => {
+    for (let i = 0; i < minutes * 2; i++) {
+      h.advance(0.5);
+      s = await tick(s, h.ctx);
+    }
+  };
+  await hit();
+  assert.deepEqual([s.lane.limit.kind, s.lane.limit.from, s.lane.limit.until], ['network', '2026-01-01T00:01:00.000Z', '2026-01-01T00:16:00.000Z']);
+  assert.ok(h.logs.includes(`phase 2: session 1a2b3c4d could not reach the API (${REACH}); it waits for the network since 2026-01-01T00:01:00.000Z and goes on in the same session once the API's host answers (looked for every minute), after 2026-01-01T00:16:00.000Z at the latest; nothing wakes it until then`), h.logs.join('\n'));
+  await pass(3);
+  assert.deepEqual([looks, h.resumed.length], [['00:02', '00:03', '00:04'], 0]);
+  answers = true;
+  await pass(1);
+  assert.deepEqual(h.resumed.map((r) => [r.target, r.prompt]), [[LANE_TARGET, RESUME]]);
+  assert.ok(h.logs.includes("phase 2: the API's host answers again; session 1a2b3c4d goes on"), h.logs.join('\n'));
+  // the session did not reach it all the same: the next wait has no look, and is the same outage
+  const before = looks.length;
+  await hit();
+  assert.deepEqual([s.lane.limit.from, s.lane.limit.waits], ['2026-01-01T00:01:00.000Z', 2]);
+  await pass(14);
+  assert.deepEqual([looks.length, h.resumed.length], [before, 1]);
+  await pass(1);
+  assert.equal(h.resumed.length, 2);
+  assert.ok(h.logs.includes('phase 2: session 1a2b3c4d is tried again'), h.logs.join('\n'));
+  // tried for longer than an hour: told once, by its own name
+  answers = false;
+  for (let n = 0; n < 5; n++) {
+    await hit();
+    h.advance(61);
+    s = await tick(s, h.ctx);
+  }
+  assert.deepEqual(h.notes, [{ key: 'accountWaits', vars: { phase: '2', kind: 'network' } }]);
+  assert.match(msg('en', 'accountWaits', h.notes[0].vars).body, /cannot reach the API.*goes on by itself once it can; at once: turbo-run limit-reset$/);
+  assert.match(msg('ru', 'accountWaits', h.notes[0].vars).body, /не может связаться с API.*продолжит сам, как только связь появится; сразу: turbo-run limit-reset$/);
+  // the session worked again, and the network went once more: a new wait
+  h.advance(1);
+  h.replies.push(h.now().getTime());
+  await hit();
+  assert.deepEqual([s.lane.limit.waits, s.lane.limit.from], [1, s.lane.limit.since]);
 });
 
 test('a usage limit with no reset turbo can read is told to the owner once it lasts longer than an hour', async () => {

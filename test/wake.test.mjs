@@ -111,6 +111,14 @@ test('#8: the probe reads the usage limit that ended a lane session\'s turn: Cla
   // v0.13.2: a stop of the account that is no usage limit says what it is
   writeSession(dir, SID, [{ ...synthetic(at('10:20'), 'Login reached its time limit · Please run /login'), error: 'authentication_failed' }]);
   assert.deepEqual(probe.limit(JOB, since), { kind: 'auth', limit: null, resets: null, atMs: Date.parse(at('10:20')) });
+  // #68: nor is an API it could not reach, by Claude Code's own error; the same words of the session itself are none
+  const REACH = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+  writeSession(dir, SID, [{ ...synthetic(at('10:20'), REACH), error: 'server_error' }]);
+  assert.deepEqual(probe.limit(JOB, since), { kind: 'network', limit: null, resets: null, error: REACH, atMs: Date.parse(at('10:20')) });
+  writeSession(dir, SID, [{ ...synthetic(at('10:20'), 'API Error: No connection'), error: 'server_error', apiErrorParams: { connection_code: 'EAI_AGAIN' } }]);
+  assert.equal(probe.limit(JOB, since)?.kind, 'network');
+  writeSession(dir, SID, [entry.assistant({ ts: at('10:20'), text: REACH })]);
+  assert.equal(probe.limit(JOB, since), null);
   // the session goes on after the reset: its own answer is the last word
   writeSession(dir, SID, [synthetic(at('10:20'), LIMIT), entry.user('The account usage limit that stopped you has reset.', at('10:40')), entry.assistant({ ts: at('10:41'), text: 'Resuming' })]);
   assert.equal(probe.limit(JOB, since), null);

@@ -38,6 +38,7 @@ import { measureContext } from '../lib/context.mjs';
 import { buildView, clean, formatView, openQuestions, runLineFor, withRunLine } from '../lib/view.mjs';
 import { quietOnClosedPipe, useColor, watch } from '../lib/watch.mjs';
 import { noCwdLookup, programInTheWay } from '../lib/which.mjs';
+import { apiAnswers } from '../lib/headless.mjs';
 import { createLaneProbe } from '../lib/wake.mjs';
 import { ANSWERS_IGNORE_REL, answersRel, deliveryState, readQuestions } from '../lib/questions.mjs';
 import { commitAnswerPaths } from '../lib/answers.mjs';
@@ -632,6 +633,7 @@ async function makeCtx(root, mode = 'safe') {
       gh: createGh(root),
       // the lanes' transcripts, read-only: the session id a wake resumes, and a lane's activity (spec §5.5)
       lanes: createLaneProbe(root),
+      apiAnswers: () => apiAnswers(),
       fingerprint: fingerprint(root),
       // Stage 4 (D11): while two or more lanes run, every notification ends with the run's summary line
       // (a phaseDone tells of a lane still in supervisor.json: its line leaves that lane out, review I5)

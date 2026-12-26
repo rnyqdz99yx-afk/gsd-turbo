@@ -209,6 +209,21 @@ fs.writeFileSync('${PIN}', JSON.stringify({ reviewed: Object.fromEntries(fs.read
   assert.ok(slotText(r).includes(mine) && slotText(r).includes(theirs), 'the conflict stands with both');
 });
 
+test('a list file in the phase\'s own directory, where GSD writes too: what the command wrote is what the merge commits, not one side\'s version', async (t) => {
+  const F = `${REL}/inventory.json`;
+  const inventory = (...names) => `${JSON.stringify(names)}\n`;
+  const same = { [PIN]: pinned('0'.repeat(40), { 'app.js': 5 }) };
+  const r = await rig(t, {
+    lists: [{ ...LISTS[0], files: [F] }], tool: `const fs = require('fs');\nfs.writeFileSync('${F}', JSON.stringify(fs.readdirSync('src').sort()) + '\\n');\n`, files: { [F]: inventory('app.js') },
+    lane: { ...same, [F]: inventory('app.js', 'lane.js') }, main: { ...same, [F]: inventory('app.js', 'main.js') },
+  });
+  const cards = answerAll(t, r.p.slot, STOP);
+  assert.equal(await runStep(r.ctx, 'close'), 'done', r.log());
+  assert.deepEqual([cards.length, r.sessions().length], [0, 0], r.log());
+  assert.equal(r.p.inSlot('show', `HEAD:${F}`), inventory('app.js', 'lane.js', 'main.js').trimEnd());
+  assert.equal(r.p.inSlot('status', '--porcelain', '--', F), '');
+});
+
 test('a command that fails, hangs, changes another file, leaves marks or stages a conflict settles nothing: the merge stands as the resolver left it', { timeout: 110000 }, async (t) => {
   const r = await rig(t);
   assert.equal(integrateMain(r.p.slot, '5', { git: r.git }).state, 'conflicts');

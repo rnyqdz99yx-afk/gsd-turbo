@@ -2545,6 +2545,28 @@ test('v0.13.6: a red that stays red alone beside the builders has one run alone 
   assert.deepEqual(Object.values(r.ctx.state.slices).map((s) => [s.state, s.tests]), [['merged', 'green'], ['merged', 'green']]);
 });
 
+test('v0.13.6: an error nothing expected while a red runs alone beside the builders ends the build once that run is over, never before it: the next run tests in the same checkout', { timeout: 110000 }, async (t) => {
+  const dir = tmpDir('beside');
+  const [go, runs, end] = ['go', 'runs', 'end'].map((x) => path.join(dir, x));
+  // red under load, and green alone, where it takes three seconds
+  const slow = `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('a', async () => {\n  const alone = fs.existsSync(${JSON.stringify(runs)});\n  fs.appendFileSync(${JSON.stringify(runs)}, 'x');\n  assert.ok(alone, 'a connection timed out');\n  await new Promise((ok) => setTimeout(ok, 3000));\n  fs.writeFileSync(${JSON.stringify(end)}, '');\n});\n`;
+  const r = await loopRig(t, { plans: { '05-01': THREE['05-01'], '05-02': THREE['05-02'] }, slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': slow } }, '05-02': { files: files('b'), waitFor: go, waitCapMs: 60000 } } });
+  every(t, () => {
+    if (!r.ctx.state.red?.runsAlone || fs.readFileSync(runs, 'utf8').length < 2) return false;
+    fs.writeFileSync(go, '');
+    return true;
+  });
+  const { save } = r.ctx;
+  r.ctx.save = () => {
+    if (r.ctx.state.slices['05-02'].built) throw new Error('EPERM: the state cannot be written');
+    save();
+  };
+  await assert.rejects(runStep(r.ctx, 'build'), /EPERM: the state cannot be written/);
+  assert.equal(fs.existsSync(`${go}.capped`), false);
+  assert.equal(fs.existsSync(end), true, 'the tests at work were waited for');
+  assert.ok(r.lines.some((l) => l.endsWith('build: warn: a builder that ended beside the run alone after 05-01 could not be taken (EPERM: the state cannot be written): the build ends with that error once the tests are over')), r.lines.join('\n'));
+});
+
 test('v0.11.7: the rerun alone off (build.flake_rerun: false), or a red that stays red alone: the fixer as before', async (t) => {
   const flag = path.join(tmpDir('flake'), 'ran-once');
   const off = await loopRig(t, {

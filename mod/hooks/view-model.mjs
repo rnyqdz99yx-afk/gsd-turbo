@@ -135,6 +135,7 @@ const VIEW_WORDS = {
     slicesUntested: (ids) => `no new one starts until the tests after ${ids} are done`,
     slicesYours: (k) => `${k} ${k === 1 ? 'waits' : 'wait'} for you`,
     slicesRed: 'tests red, fixing',
+    slicesRedNow: { alone: 'tests red, running them again alone', waits: 'tests red, the fix waits for the slices being built' },
     // v0.8.1: a red put off (tests a later part of the work updates): said, so a build that goes on with red tests is no surprise
     slicesRedOff: (n, loose = 0) => [n - loose ? `${n - loose} test${n - loose === 1 ? '' : 's'} red on purpose until a later part updates ${n - loose === 1 ? 'it' : 'them'}` : '', loose ? `${loose} red test${loose === 1 ? '' : 's'} put off until the later parts are built` : ''].filter(Boolean).join(', '),
     // #35: and the owner's command for a limit renewed before that time
@@ -272,6 +273,7 @@ const VIEW_WORDS = {
     slicesUntested: (ids) => `новые не запускаются, пока не закончатся тесты после ${ids}`,
     slicesYours: (k) => `ждут вас ${k}`,
     slicesRed: 'тесты красные, чиню',
+    slicesRedNow: { alone: 'тесты красные, прогоняю их ещё раз отдельно', waits: 'тесты красные, починка ждёт, пока соберутся начатые куски' },
     slicesRedOff: (n, loose = 0) => [n - loose ? `красных по плану тестов: ${n - loose} (их обновит одна из следующих частей)` : '', loose ? `красных тестов отложено: ${loose} (до сборки следующих частей)` : ''].filter(Boolean).join(', '),
     slicesLimit: (at, blind) => `${LIMIT_WAIT.ru(at, blind)}: turbo-run limit-reset)`,
     permission: (what, d) => `команда ждёт разрешения, которого никто не видит${d ? `, уже ${d}` : ''}${what ? `: ${what}` : ''}`,
@@ -882,7 +884,7 @@ export function buildRows(build, lang, { lead = false } = {}) {
     count(build.waiting) ? t.slicesWaiting(build.waiting) : null,
     list(build.untested).length ? t.slicesUntested(build.untested.join(', ')) : null,
     yours ? t.slicesYours(yours) : null,
-    build.red ? t.slicesRed : null,
+    build.red ? t.slicesRedNow[build.redNow] ?? t.slicesRed : null,
     !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff, build.redOffLoose) : null,
     typeof build.limitAt === 'string' && build.limitAt ? t.slicesLimit(build.limitAt, build.limitBlind) : null,
     count(build.round) ? t.gapRound(build.round) : null,
@@ -947,7 +949,7 @@ export function buildBlock(build, lang, { columns = null, lead = false } = {}) {
       count(build.waiting) ? t.slicesWaiting(build.waiting) : null,
       list(build.untested).length ? t.slicesUntested(build.untested.join(', ')) : null,
       yours ? t.slicesYours(yours) : null,
-      build.red ? t.slicesRed : null,
+      build.red ? t.slicesRedNow[build.redNow] ?? t.slicesRed : null,
       !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff, build.redOffLoose) : null,
     ].filter(Boolean);
     const merged = count(build.merged);

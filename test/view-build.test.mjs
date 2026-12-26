@@ -227,6 +227,25 @@ test('the text view and the pane print the same build lines', async () => {
   for (const v of [base, ru, red, review, fixing, gap, early]) assert.equal(formatView(v), pane.paneLines(pane.render(v)).join('\n'), v.ui.lang);
 });
 
+// v0.13.6 (a live run: «tests red, fixing» for 9.5 minutes in which nobody fixed anything)
+test('red tests say what is done about them now: run again alone, a fix that waits for the slices being built, a fixer at work', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const words = (o) => {
+    const v = viewOf(buildLaneProject(o));
+    for (const lang of ['en', 'ru']) {
+      const x = { ...v, ui: { ...v.ui, lang } };
+      assert.equal(formatView(x), pane.paneLines(pane.render(x)).join('\n'), lang);
+      assert.deepEqual(pane.buildRows(v.lanes[0].build, lang), buildRows(v.lanes[0].build, lang));
+    }
+    return ['en', 'ru'].map((lang) => / · ((?:tests red|тесты красные)[^·]*?)(?: ·|$)/.exec(buildRows(v.lanes[0].build, lang)[0])[1]);
+  };
+  const red = { after: '05-01' };
+  assert.deepEqual(words({ red: { ...red, aloneBeside: true, runsAlone: true } }), ['tests red, running them again alone', 'тесты красные, прогоняю их ещё раз отдельно']);
+  assert.deepEqual(words({ red: { ...red, aloneBeside: true } }), ['tests red, the fix waits for the slices being built', 'тесты красные, починка ждёт, пока соберутся начатые куски']);
+  assert.deepEqual(words({ red: { ...red, tries: 1, fixing: true } }), ['tests red, fixing', 'тесты красные, чиню']);
+  assert.deepEqual(words({ red, s2: { pid: null, built: ago(4) } }), ['tests red, fixing', 'тесты красные, чиню'], 'no slice is being built: the fixer is next');
+});
+
 test('#34 (v0.11.9): a slice whose builder finished and whose merge waits reads as built, with the time since; red tests are its reason', async () => {
   const pane = await import('../mod/hooks/view-model.mjs');
   const inRu = (v) => ({ ...v, ui: { ...v.ui, lang: 'ru' } });

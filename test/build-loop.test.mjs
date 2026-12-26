@@ -2499,6 +2499,52 @@ test('v0.11.7: red tests that pass when run again alone before the first fixer: 
   assert.ok(r.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone (test/a.test.js > a): that red was not the code's, no fixer")), r.lines.join('\n'));
 });
 
+// v0.13.6 (a live run: a merge red in four tests under load; run alone they took 4 s and were green, but that run waited 9.5 minutes
+// for three builders to end, and up to seven finished slices with it). failing: how many of its first runs fail
+const loadedSpec = (count, failing) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('a', () => {\n  const n = fs.existsSync(${JSON.stringify(count)}) ? fs.readFileSync(${JSON.stringify(count)}, 'utf8').length : 0;\n  fs.writeFileSync(${JSON.stringify(count)}, 'x'.repeat(n + 1));\n  assert.ok(n >= ${failing}, 'a connection timed out');\n  assert.equal(require('../src/a.js')(), 1);\n});\n`;
+const THREE = { '05-01': plan('05-01', 'a'), '05-02': plan('05-02', 'b', { reqs: ['DEMO-02'] }), '05-03': plan('05-03', 'c') };
+test('v0.13.6: a red that passes when run again alone is cleared beside the builders at work: the merges go on, nobody waits for them to end', { timeout: 110000 }, async (t) => {
+  const dir = tmpDir('beside');
+  const go = path.join(dir, 'go');
+  const r = await loopRig(t, { plans: THREE, slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': loadedSpec(path.join(dir, 'runs'), 1) } }, '05-02': { files: files('b'), waitFor: go, waitCapMs: 60000 }, '05-03': { files: files('c') } } });
+  // 05-02 is at work until the slices beside it are merged and green
+  every(t, () => {
+    const s = r.ctx.state.slices;
+    if (s['05-01'].tests !== 'green' || s['05-03'].tests !== 'green') return false;
+    fs.writeFileSync(go, '');
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.equal(fs.existsSync(`${go}.capped`), false, r.lines.join('\n'));
+  assert.deepEqual([fixerActs(r), readQuestions(r.root, '5'), r.ctx.state.red], [0, [], null]);
+  assert.deepEqual(r.ctx.state.flakes.map((f) => [f.after, f.tests]), [['05-01', ['test/a.test.js > a']]]);
+  assert.equal(fs.readFileSync(path.join(dir, 'runs'), 'utf8').length >= 2, true);
+});
+
+test('v0.13.6: a red that stays red alone beside the builders has one run alone more when they have ended, before any fixer; what the status shows meanwhile', { timeout: 110000 }, async (t) => {
+  const dir = tmpDir('beside');
+  const [go, runs] = [path.join(dir, 'go'), path.join(dir, 'runs')];
+  const r = await loopRig(t, { plans: { '05-01': THREE['05-01'], '05-02': THREE['05-02'] }, slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': loadedSpec(runs, 2) } }, '05-02': { files: files('b'), waitFor: go, waitCapMs: 60000 } } });
+  const seen = new Set();
+  every(t, () => {
+    const red = r.ctx.state.red;
+    if (red) seen.add(red.runsAlone ? 'alone' : red.aloneBeside ? 'waits' : 'found');
+    if (!fs.existsSync(go) && red?.aloneBeside && !red.runsAlone) {
+      seen.add(`runs ${fs.readFileSync(runs, 'utf8').length}`);
+      fs.writeFileSync(go, '');
+    }
+    return false;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.equal(fs.existsSync(`${go}.capped`), false);
+  assert.ok(['alone', 'waits', 'runs 2'].every((x) => seen.has(x)), [...seen].join(' '));
+  assert.deepEqual([fixerActs(r), readQuestions(r.root, '5')], [0, []], r.lines.join('\n'));
+  const at = (re) => r.lines.findIndex((l) => re.test(l));
+  const [first, waits, flake] = [at(/the 1 red test after 05-01 stays red when run again alone/), at(/the red after 05-01 was run alone beside 1 builder\(s\), whose load may be the cause: once they have ended it runs alone once more, before any fixer/), at(/flake: 1 red test passes when run again alone/)];
+  assert.ok(first >= 0 && first < waits && waits < flake, r.lines.join('\n'));
+  assert.deepEqual(Object.values(r.ctx.state.slices).map((s) => [s.state, s.tests]), [['merged', 'green'], ['merged', 'green']]);
+});
+
 test('v0.11.7: the rerun alone off (build.flake_rerun: false), or a red that stays red alone: the fixer as before', async (t) => {
   const flag = path.join(tmpDir('flake'), 'ran-once');
   const off = await loopRig(t, {

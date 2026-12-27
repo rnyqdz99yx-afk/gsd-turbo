@@ -474,7 +474,7 @@ test('#69 a program that cannot be started, or that is ended before it has begun
 test('a session lost before its first word starts again once, and only when nothing of its first start is left', { timeout: 60000 }, async () => {
   const dir = tmpDir('again');
   // pid: the program had begun, and had said nothing or (word) its first line
-  const run = (left, { pid = 0, lost = true, word = '' } = {}) => {
+  const run = (left, { pid = 0, lost = true, word = '', code = 1 } = {}) => {
     const seen = [];
     const hold = async () => {
       const held = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), release: async (whole) => { seen.push(`release ${whole}`); await sleep(50); seen.push('released'); return left; } });
@@ -485,7 +485,7 @@ test('a session lost before its first word starts again once, and only when noth
         setTimeout(() => {
           held.lost = lost;
           if (!pid) return held.emit('error', new Error('it was ended before it had begun'));
-          held.emit('exit', 1);
+          held.emit('exit', code);
           return held.emit('close');
         }, 30);
       }, 10);
@@ -512,6 +512,9 @@ test('a session lost before its first word starts again once, and only when noth
   assert.deepEqual([(await worked.done).sessionId, worked.seen], [SESSION, once]);
   const own = run([], { pid: 4711, lost: false });
   assert.deepEqual([(await own.done).exitCode, own.seen], [1, once]);
+  // the machine goes down: a start into that ends in another way, and the build counts no try for this one (endedByShutdown)
+  const down = run([], { pid: 4711, code: 0xC000013A });
+  assert.deepEqual([(await down.done).exitCode, down.seen], [0xC000013A, once]);
 });
 
 test('#69 the exit code of a session is its own: with a busy build, and when a shutdown takes its holder first', { skip: windowsOnly, timeout: 60000 }, async (t) => {

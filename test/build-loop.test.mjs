@@ -2552,7 +2552,7 @@ test('v0.13.6: a red that passes when run again alone is cleared beside the buil
   assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
   assert.equal(fs.existsSync(`${go}.capped`), false, r.lines.join('\n'));
   assert.deepEqual([fixerActs(r), readQuestions(r.root, '5'), r.ctx.state.red], [0, [], null]);
-  assert.deepEqual(r.ctx.state.flakes.map((f) => [f.after, f.tests]), [['05-01', ['test/a.test.js > a']]]);
+  assert.deepEqual(r.ctx.state.flakes.map((f) => [f.after, f.tests, f.aloneRed]), [['05-01', ['test/a.test.js > a'], undefined]]);
   assert.equal(fs.readFileSync(path.join(dir, 'runs'), 'utf8').length >= 2, true);
 });
 
@@ -2577,6 +2577,10 @@ test('v0.13.6: a red that stays red alone beside the builders has one run alone 
   const at = (re) => r.lines.findIndex((l) => re.test(l));
   const [first, waits, flake] = [at(/the 1 red test after 05-01 stays red when run again alone/), at(/the red after 05-01 was run alone beside 1 builder\(s\), whose load may be the cause: once they have ended it runs alone once more, before any fixer/), at(/flake: 1 red test passes when run again alone/)];
   assert.ok(first >= 0 && first < waits && waits < flake, r.lines.join('\n'));
+  // (0.13.7: the record tells such a flake from one that was green alone at once)
+  const [f] = r.ctx.state.flakes;
+  assert.match(String(f.aloneRed), /tests-rerun-\d+\.log$/);
+  assert.ok(f.aloneRed !== f.rerun && fs.readFileSync(f.aloneRed, 'utf8').includes('a connection timed out'), JSON.stringify(f));
   assert.deepEqual(Object.values(r.ctx.state.slices).map((s) => [s.state, s.tests]), [['merged', 'green'], ['merged', 'green']]);
 });
 

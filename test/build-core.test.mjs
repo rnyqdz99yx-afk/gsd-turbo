@@ -126,6 +126,14 @@ test('each session is told its time limit; the one after a session turbo ended i
     await fixer(about);
     assert.equal(prompts.at(-1).includes('An earlier session'), told, about);
   }
+  // a builder's record says it too, for the row of its slice (0.13.10)
+  const slice = ctx.state.slices['05-01'] = { state: 'dispatched', sessions: [], at: {} };
+  for (const why of [undefined, 'limit']) {
+    slice.state = 'dispatched';
+    ends.push({ timedOut: true });
+    await again({ step: 'build', role: 'builder', effortKey: 'builder', key: '5-05-01', slice: '05-01' });
+    assert.equal(slice.sessions.at(-1).after, why);
+  }
   // what a verifier did not run belongs into its report: nobody reads its last message
   assert.match(prompts[0], /write what was not run, as not verified, into what you hand in \(your report, your SUMMARY, your verdict\)/);
 });

@@ -160,6 +160,8 @@ const VIEW_WORDS = {
     sessionRuns: (d) => `session running ${d}`,
     // #69: what the one before it with the same job was ended for (lib/build.mjs endedPid)
     sessionAfter: { limit: 'started anew: the session before it reached its time limit', silence: 'started anew: the session before it had gone silent', stop: 'started anew: the session before it was ended with the build' },
+    // (v0.13.10: in the row of a slice, which names no session)
+    sliceAfter: (w) => `session ${w}`,
     // #01122 look: one build lane's parts row (buildBlock): its label and the count beside the bar
     partsHead: 'Slices',
     partsCount: (m, n) => `${m} of ${n}`,
@@ -294,6 +296,7 @@ const VIEW_WORDS = {
     fixRound: (k) => `круг исправлений ${k}`,
     sessionRuns: (d) => `сессия идёт ${d}`,
     sessionAfter: { limit: 'начата заново: прошлая сессия упёрлась в свой лимит времени', silence: 'начата заново: прошлая сессия замолчала', stop: 'начата заново: прошлую остановили вместе со сборкой' },
+    sliceAfter: (w) => `сессия ${w}`,
     partsHead: 'Части',
     partsCount: (m, n) => `${m} из ${n}`,
     helpersDone: (n, more) => `${more ? 'ещё ' : ''}${n} ${ruPlural(n, 'помощник закончил', 'помощника закончили', 'помощников закончили')}`,
@@ -923,7 +926,7 @@ function sliceRows(t, build, over) {
     const time = Number.isFinite(s.elapsedMs) ? fmtDuration(t, s.elapsedMs) : null;
     // (#34) built: «<id> · built, waits for its merge», why when the phase tests are red, the time since it was built
     if (s.built === true) rows.push(`  ${[cut(s.id, 20), t.sliceBuilt, build.red ? t.sliceBuiltRed : null, time].filter(Boolean).join(' · ')}`);
-    else rows.push(`  ${[cut(s.id, 20), t.sliceState[s.state] ?? s.state, s.action ? doingWords(t, s.action) : null, time].filter(Boolean).join(' · ')}`);
+    else rows.push(`  ${[cut(s.id, 20), t.sliceState[s.state] ?? s.state, s.action ? doingWords(t, s.action) : null, time, t.sessionAfter[s.after] ? t.sliceAfter(t.sessionAfter[s.after]) : null].filter(Boolean).join(' · ')}`);
   }
   return rows;
 }

@@ -69,6 +69,11 @@ const AGAIN = {
     en: ' That is the short limit, for a run of chosen tests. Try again gives them the long one, 45 min (`build.timeout_min`; a change of it holds from the next run on).',
     ru: ' Это короткий лимит, для прогона выбранных тестов. «Ещё раз» даст им длинный, 45 мин (`build.timeout_min`; изменённое значение действует уже со следующего прогона).',
   },
+  // (0.13.7) and both runs had gone silent: more time helps no test that hangs
+  silent: {
+    en: ' The run before it had gone silent too, so a test most likely hangs, and a longer limit does not help that. If these tests are only slow and quiet, Try again gives them the long limit, 45 min (`build.timeout_min`; a change of it holds from the next run on).',
+    ru: ' Предыдущий прогон замолчал так же, поэтому, скорее всего, какой-то тест завис, и длинный лимит тут не поможет. Если тесты просто долгие и молчат, «Ещё раз» даст им длинный лимит, 45 мин (`build.timeout_min`; изменённое значение действует уже со следующего прогона).',
+  },
   hung: {
     en: ' It printed nothing in its last 12 min, as a test that hangs does.',
     ru: ' В последние 12 мин он ничего не выводил: так бывает, когда тест завис.',
@@ -110,10 +115,11 @@ test('the card of a test run the time limit ended twice: plain words in both lan
     }
     // (#67) while the long limit was not tried, Try again is what helps, ended twice or not; the card names both limits and the
     // setting, and tells of a run that had gone silent
-    for (const [more, words] of [[{}, AGAIN.chosen[lang]], [{ again: true, idle: '12' }, AGAIN.hung[lang] + AGAIN.chosen[lang]]]) {
+    // (0.13.7: silent both times, Stop here comes first)
+    for (const [more, words, stop] of [[{}, AGAIN.chosen[lang]], [{ again: true, idle: '12' }, AGAIN.hung[lang] + AGAIN.chosen[lang]], [{ again: 'silent' }, AGAIN.chosen[lang]], [{ again: 'silent', idle: '12' }, AGAIN.hung[lang] + AGAIN.silent[lang], true]]) {
       const short = haltQuestion('red', { phase: '5', lang, facts: { ...facts, timedOut: { min: 30, longer: 45, ...more } } });
       assert.equal(short.context, TIMEOUT_CONTEXT[lang] + words);
-      assert.equal(short.recommended, 1, 'Try again');
+      assert.equal(short.recommended, stop ? short.options.length : 1, stop ? 'Stop here' : 'Try again');
       assert.ok(short.details.includes('time limit: 30 min (a run of chosen tests; Try again gives it build.timeout_min, 45 min)'), short.details.join('\n'));
       assert.doesNotThrow(() => laneQuestion({ ...short, phase: '5', id: 'ask-1', lang }));
     }
@@ -325,7 +331,7 @@ test('#67 a run of chosen tests that had gone silent keeps its 30 minutes at the
   const seen = answerAll(t, r.root, 1);
   assert.equal(await runStep(ctx, 'build'), 'done', r.lines.join('\n'));
   assert.deepEqual(limits(), [30, 30, 45]);
-  assert.deepEqual(seen.map((q) => [q.context, recommends(q)]), [[TIMEOUT_CONTEXT.en + AGAIN.hung.en + AGAIN.chosen.en, 'Try again']]);
+  assert.deepEqual(seen.map((q) => [q.context, recommends(q)]), [[TIMEOUT_CONTEXT.en + AGAIN.hung.en + AGAIN.silent.en, 'Stop here']]);
   assert.equal(limitLine(seen[0]), 'time limit: 30 min (a run of chosen tests; Try again gives it build.timeout_min, 45 min)');
   const text = r.lines.join('\n');
   assert.match(text, /: the tests ran again and ran out of time: turbo-run test-changed was ended at its limit of 30 min, silent for its last 12 min; it names no red test$/m);
@@ -337,7 +343,9 @@ test('#67 a run of chosen tests that had gone silent keeps its 30 minutes at the
 test('#67 the retest after the review fixes, a run of chosen tests: ended at work, the next has build.timeout_min; ended silent, only Try again gives it that', LIMIT, async (t) => {
   for (const [ends, want, cards] of [
     [[TREE_MARK], [30, 45], []],
-    [[HUNG, HUNG], [30, 30, 45], [['time limit: 30 min (a run of chosen tests; Try again gives it build.timeout_min, 45 min)', 'Try again']]],
+    [[HUNG, HUNG], [30, 30, 45], [['time limit: 30 min (a run of chosen tests; Try again gives it build.timeout_min, 45 min)', 'Stop here']]],
+    // (the run before it had asked for too much memory: silent once)
+    [[HUNGRY, HUNG], [30, 30, 45], [['time limit: 30 min (a run of chosen tests; Try again gives it build.timeout_min, 45 min)', 'Try again']]],
     // (a guard says what ended the run: its next one keeps the short limit, after the card too)
     [[SILENT, SILENT], [30, 30, 30], [[undefined, 'Try again']]],
   ]) {

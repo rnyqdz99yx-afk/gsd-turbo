@@ -344,9 +344,10 @@ require('child_process').spawn(process.execPath, [__dirname + '/shell.cjs'], { s
     if (!fs.existsSync(__dirname + '/left.pid')) return;
     clearInterval(look);
     out({ type: 'system', subtype: 'init', session_id: '${SESSION}' });
-    if (process.argv[2] === 'ends') {
-      out({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: '${SESSION}', usage: {} });
-      process.exit(0);
+    if (process.argv[2] !== 'works') {
+      const limit = process.argv[2] === 'limit';
+      out({ type: 'result', subtype: 'success', is_error: limit, result: limit ? "You've hit your 5-hour limit \\u00b7 resets 1:20am (UTC)" : 'done', session_id: '${SESSION}', usage: {} });
+      process.exit(limit ? 1 : 0);
     }
     setInterval(() => out({ type: 'assistant', session_id: '${SESSION}', message: { id: 'm', usage: {} } }), 100);
   }, 20);
@@ -395,6 +396,54 @@ await runSession({ cwd: ${JSON.stringify(a.dir)}, prompt: 'x', env: { ...process
     end(build.pid);
     for (const p of pids) assert.ok(await gone(p));
   }
+});
+
+test('#69 a session that stops for its owner or its account keeps what it left running; ended when it goes on, that goes too', { skip: windowsOnly, timeout: 60000 }, async (t) => {
+  const a = leaver(t);
+  const first = await a.run('limit');
+  assert.equal(first.accountStop?.kind, 'usage');
+  const left = a.pid('left');
+  assert.equal(pidAlive(left), true, 'it may be done when the session goes on');
+  for (const n of ['left', 'claude']) fs.rmSync(path.join(a.dir, n + '.pid'));
+  const r = await a.run('works', { resume: SESSION, timeoutMin: 0.05 });
+  assert.deepEqual([r.timedOut, r.left, pidAlive(a.pid('left')), pidAlive(left)], [true, [], false, false]);
+});
+
+// The read of 0.13.8 before its release: such a session never ended, its time limit included
+test('#69 a program that cannot be started, or that is ended before it has begun, is an error at once', { skip: windowsOnly, timeout: 60000 }, async (t) => {
+  const a = leaver(t);
+  const half = path.join(a.dir, 'half.exe');
+  fs.writeFileSync(half, '');
+  await assert.rejects(a.run('works', {}, { bin: { cmd: half, prefix: [], shell: false } }), /failed to start: EFTYPE/);
+  const early = (end) => {
+    let holder;
+    return (cmd, args, opts) => holdSession(cmd, args, opts, {
+      note: path.join(a.dir, 'early'),
+      open: (o) => openJob({ ...o, spawn: (...x) => (holder = spawn(...x)) }),
+      spawn: (...x) => {
+        const relay = spawn(...x);
+        const send = relay.send.bind(relay);
+        relay.send = () => (end === 'relay' ? relay.kill() : holder.kill()) && send({ cmd: 'x' }, () => {});
+        return relay;
+      },
+    });
+  };
+  for (const end of ['relay', 'holder']) await assert.rejects(a.run('works', {}, { hold: early(end) }), /failed to start: /, end);
+});
+
+test('#69 the exit code of a session is its own: with a busy build, and when a shutdown takes its holder first', { skip: windowsOnly, timeout: 60000 }, async (t) => {
+  const a = leaver(t);
+  const h = await holdSession(process.execPath, ['-e', 'process.exit(3)'], { cwd: a.dir, env: process.env });
+  const code = new Promise((resolve) => { h.on('exit', resolve); });
+  h.on('spawn', () => { for (const until = Date.now() + 600; Date.now() < until;); });
+  assert.equal(await code, 3);
+  await h.release(true);
+  // Windows ends every process with this code when it goes down; the session's is then the one of its job, 0
+  let holder;
+  const down = (cmd, args) => (holder = spawn(cmd, [...args.slice(0, -1), args.at(-1).replace('$what, $id =', "if ($line -eq 'down') { [Environment]::Exit(-1073741510) }\n$what, $id =")], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }));
+  const hold = (cmd, args, opts) => holdSession(cmd, args, opts, { note: path.join(a.dir, 'down'), open: (o) => openJob({ ...o, spawn: down }) });
+  const r = await a.run('works', { onStart: () => holder.stdin.write('down\n') }, { hold });
+  assert.deepEqual([r.exitCode, r.isError], [0xC000013A, true]);
 });
 
 test('#69 what held a session together is ended under it: no session that ended well, and the next one goes without', { skip: windowsOnly, timeout: 60000 }, async (t) => {

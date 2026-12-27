@@ -316,7 +316,7 @@ test('#64 a PowerShell that never answers costs its time once: the note it leave
   assert.equal(next.out(), 'not asked\n');
   // v0.13.4: what the build says about it, once
   const note = path.join(dir, 'no-job');
-  assert.match(noJobLine(note), /^warn: PowerShell did not answer within 20 s: the test runs and sessions of this build go on without a Windows job object\. Their results count as before; /);
+  assert.match(noJobLine(note), /^warn: PowerShell did not answer in time: the test runs and sessions of this build go on without a Windows job object\. Their results count as before; /);
   assert.equal(noJobLine(note), null);
   assert.equal(noJobLine(path.join(dir, 'no-note')), null);
 });

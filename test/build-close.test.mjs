@@ -578,7 +578,7 @@ test('the full run after its fixer is red in another test: that test runs again 
   assert.deepEqual([fullFixers(real).length, full(real), real.ctx.state.flakes], [1, 2, undefined]);
   assert.match(seen[0].question, /the tests stay red after one fix/);
   assert.equal(real.lines.filter((l) => l.endsWith('build: the 1 red test of the full run stays red when run again alone')).length, 2, real.lines.join('\n'));
-  assert.ok(real.lines.some((l) => l.endsWith('build: the full test run after the fix is red in what was not red before it (test/a.test.js > a): its red tests run again alone before the owner is asked')), real.lines.join('\n'));
+  assert.ok(real.lines.some((l) => l.endsWith('build: the full test run after the fix is red in tests its fixer did not get (test/a.test.js > a): its red tests run again alone before the owner is asked')), real.lines.join('\n'));
 });
 
 test('the full run after its fixer is red in the test it was red in before: the card at once, no second run alone; a flake beside it is no red of the card (0.13.7)', async (t) => {

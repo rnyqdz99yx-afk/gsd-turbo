@@ -70,14 +70,19 @@ export const WORDS = {
 // the band, toasts) follow in TEXT.
 // v0.13.2: what a wait for the account waits for, and when it ends. blind: Claude Code named no reset turbo could read, so the
 // time is only the next try's (lib/headless.mjs limitWait), or 'auth' | 'payment': no usage limit at all (accountStop).
-// #68: or 'network': the API could not be reached, since when (networkStop).
+// #68: or 'network': the API could not be reached, since when (networkStop); outage { n, of }: from the second one on with no progress
+// between them, at: when the session goes on.
 const LIMIT_WAIT = {
-  en: (at, blind, since) => (blind === 'network'
+  en: (at, blind, since, outage) => (blind === 'network' && outage
+    ? `waits for the network: the connection to the API broke off, outage ${outage.n} of ${outage.of} with no progress between them (goes on by itself about ${at}; at once`
+    : blind === 'network'
     ? `waits for the network: the API cannot be reached${since ? ` since ${since}` : ''} (goes on by itself once it can, tried again about ${at} at the latest; back already`
     : blind === 'auth' || blind === 'payment'
     ? `${blind === 'auth' ? 'waits for your login: Claude Code is signed out, run /login' : 'waits for your account: its payment or credit has to be settled'} (it tries again about ${at}, then every hour; done already`
     : `waits for the account's usage limit to reset (${blind ? `turbo could not read when: it tries again about ${at}, then every hour` : `about ${at}`}; renewed sooner`),
-  ru: (at, blind, since) => (blind === 'network'
+  ru: (at, blind, since, outage) => (blind === 'network' && outage
+    ? `ждёт сеть: связь с API оборвалась, обрыв ${outage.n} из ${outage.of} без продвижения между ними (продолжит сам около ${at}; чтобы сразу`
+    : blind === 'network'
     ? `ждёт сеть: API недоступен${since ? ` с ${since}` : ''} (продолжит сам, как только связь появится, и не позже ${at} попробует снова; если она уже есть`
     : blind === 'auth' || blind === 'payment'
     ? `${blind === 'auth' ? 'ждёт входа: Claude Code вышел из аккаунта, выполните /login' : 'ждёт аккаунт: нужно уладить вопрос с оплатой или пополнить счёт'} (пробует снова около ${at}, дальше каждый час; если уже сделано`
@@ -144,7 +149,7 @@ const VIEW_WORDS = {
     // v0.8.1: a red put off (tests a later part of the work updates): said, so a build that goes on with red tests is no surprise
     slicesRedOff: (n, loose = 0) => [n - loose ? `${n - loose} test${n - loose === 1 ? '' : 's'} red on purpose until a later part updates ${n - loose === 1 ? 'it' : 'them'}` : '', loose ? `${loose} red test${loose === 1 ? '' : 's'} put off until the later parts are built` : ''].filter(Boolean).join(', '),
     // #35: and the owner's command for a limit renewed before that time
-    slicesLimit: (at, blind, since) => `${LIMIT_WAIT.en(at, blind, since)}: turbo-run limit-reset)`,
+    slicesLimit: (at, blind, since, outage) => `${LIMIT_WAIT.en(at, blind, since, outage)}: turbo-run limit-reset)`,
     // #55: with the command that asks, when the transcripts show it
     permission: (what, d) => `a command ${d ? `has waited ${d}` : 'waits'} for a permission nobody can see${what ? `: ${what}` : ''}`,
     // prep.slice_ahead: the plans of the next phase written while this one is checked (view.ahead)
@@ -280,7 +285,7 @@ const VIEW_WORDS = {
     slicesRed: 'тесты красные, чиню',
     slicesRedNow: { alone: 'тесты красные, прогоняю их ещё раз отдельно', waits: 'тесты красные, починка ждёт, пока соберутся начатые куски' },
     slicesRedOff: (n, loose = 0) => [n - loose ? `красных по плану тестов: ${n - loose} (их обновит одна из следующих частей)` : '', loose ? `красных тестов отложено: ${loose} (до сборки следующих частей)` : ''].filter(Boolean).join(', '),
-    slicesLimit: (at, blind, since) => `${LIMIT_WAIT.ru(at, blind, since)}: turbo-run limit-reset)`,
+    slicesLimit: (at, blind, since, outage) => `${LIMIT_WAIT.ru(at, blind, since, outage)}: turbo-run limit-reset)`,
     permission: (what, d) => `команда ждёт разрешения, которого никто не видит${d ? `, уже ${d}` : ''}${what ? `: ${what}` : ''}`,
     planAhead: (p, asked) => `Фаза ${p}: план работ уже составляется заранее${asked ? ' — ждёт вашего ответа' : ''}`,
     gapRound: (k) => `круг доработки ${k}`,
@@ -432,7 +437,7 @@ export const TEXT = {
 const LEAD_WORDS = {
   en: {
     verdict: { damaged: "supervisor state damaged (likely a machine crash) — Claude rebuilds it in the project's chat", fullMode: "waits: its final checks need full mode — Claude deals with it in the project's chat" },
-    slicesLimit: (at, blind, since) => `${LIMIT_WAIT.en(at, blind, since)}: tell Claude in the project's chat)`,
+    slicesLimit: (at, blind, since, outage) => `${LIMIT_WAIT.en(at, blind, since, outage)}: tell Claude in the project's chat)`,
     awayOn: "Away mode — turbo takes the safe questions itself; when you are back, write in the project's chat",
     undoHow: "say so in the project's chat with Claude",
     sittingAsks: (n) => `${n} ${n === 1 ? 'question' : 'questions'} of the phase in its sitting · it goes on in the project's chat with Claude`,
@@ -445,7 +450,7 @@ const LEAD_WORDS = {
   },
   ru: {
     verdict: { damaged: 'состояние супервизора повреждено (вероятно, сбой машины) — Claude восстановит его в чате проекта', fullMode: 'ждёт: для финальных проверок нужен полный режим — этим займётся Claude в чате проекта' },
-    slicesLimit: (at, blind, since) => `${LIMIT_WAIT.ru(at, blind, since)}, скажите Claude в чате проекта)`,
+    slicesLimit: (at, blind, since, outage) => `${LIMIT_WAIT.ru(at, blind, since, outage)}, скажите Claude в чате проекта)`,
     awayOn: 'Режим «ушёл» — безопасные вопросы turbo решает сам; когда вернётесь, напишите в чат проекта',
     undoHow: 'скажите об этом в чате проекта с Claude',
     sittingAsks: (n) => `${n} ${ruPlural(n, 'вопрос', 'вопроса', 'вопросов')} фазы — в её сеансе · он продолжается в чате проекта с Claude`,
@@ -891,7 +896,7 @@ export function buildRows(build, lang, { lead = false } = {}) {
     yours ? t.slicesYours(yours) : null,
     build.red ? t.slicesRedNow[build.redNow] ?? t.slicesRed : null,
     !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff, build.redOffLoose) : null,
-    typeof build.limitAt === 'string' && build.limitAt ? t.slicesLimit(build.limitAt, build.limitBlind, build.limitSince) : null,
+    typeof build.limitAt === 'string' && build.limitAt ? t.slicesLimit(build.limitAt, build.limitBlind, build.limitSince, build.limitOutage) : null,
     count(build.round) ? t.gapRound(build.round) : null,
     count(build.fixRound) ? t.fixRound(build.fixRound) : null,
   ].filter(Boolean).join(' · ')];
@@ -970,7 +975,7 @@ export function buildBlock(build, lang, { columns = null, lead = false } = {}) {
     rows.push({ label: label(t.nowHead), body: [s0.fixing === 'review' ? t.now.agent['gsd-code-fixer'] : null, doingWords(t, s0.action ?? null), runs ? t.sessionRuns(runs) : null].filter(Boolean).join(' · '), tone: null });
   }
   besideRows(t, build).forEach((body, i) => rows.push({ label: label(!s0 && i === 0 ? t.nowHead : ''), body, tone: null }));
-  if (typeof build.limitAt === 'string' && build.limitAt) rows.push({ label: '', body: t.slicesLimit(build.limitAt, build.limitBlind, build.limitSince), tone: 'warn' });
+  if (typeof build.limitAt === 'string' && build.limitAt) rows.push({ label: '', body: t.slicesLimit(build.limitAt, build.limitBlind, build.limitSince, build.limitOutage), tone: 'warn' });
   for (const r of sliceRows(t, build, null)) rows.push({ label: '', body: r, tone: null });
   return rows;
 }
@@ -993,7 +998,7 @@ function runSection(t, view, v, columns) {
     rows.push(laneLine(t, view, lane, first ? v : null, asked, look));
     if (!full) rows.push(stepsLine(t, view, lane));
     // #8: a lane session that waits for the account's usage limit to reset, with its time (calm lanes too)
-    if (typeof lane.limitAt === 'string' && lane.limitAt) rows.push(box({ paddingLeft: 2 }, [text(toned('warn', { wrap: 'wrap' }), t.slicesLimit(lane.limitAt, lane.limitBlind, lane.limitSince))]));
+    if (typeof lane.limitAt === 'string' && lane.limitAt) rows.push(box({ paddingLeft: 2 }, [text(toned('warn', { wrap: 'wrap' }), t.slicesLimit(lane.limitAt, lane.limitBlind, lane.limitSince, lane.limitOutage))]));
     // #55: and a command that waits for a permission
     if (lane.prompt) rows.push(box({ paddingLeft: 2 }, [text(toned(lane.prompt.stands ? 'bad' : 'warn', { wrap: 'wrap' }), t.permission(lane.prompt.what, since(t, lane.prompt.since, view.at)))]));
     if (!open) return;

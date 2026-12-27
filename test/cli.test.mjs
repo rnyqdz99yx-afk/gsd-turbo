@@ -1718,6 +1718,10 @@ test('#8: status names a lane that waits for the account\'s usage limit to reset
   writeSup(p.root, sup);
   const net = run(['status'], p.root, env);
   assert.ok(net.includes(`  waits for the network: the API cannot be reached since ${from}: the supervisor goes on with session abc333 once it can, and tries it again after ${until} at the latest; back already: turbo-run limit-reset`), net);
+  sup.lanes['prep-6'].limit = { ...sup.lanes['prep-6'].limit, outage: 5, goesOn: until };
+  writeSup(p.root, sup);
+  const fifth = run(['status'], p.root, env);
+  assert.ok(fifth.includes(`  waits for the network: the connection to the API broke off, outage 5 of 8 with no progress between them: the supervisor goes on with session abc333 at ${until}; at once: turbo-run limit-reset`), fifth);
   sup.lanes['prep-6'].limit = { id: 'abc333', waits: 1, resets: 'Dec 5, 5am (Asia/Bangkok)', until, at: ago(1) };
   // #35: no supervisor runs: nothing waits (a start relaunches a session the stop ended)
   writeSup(p.root, { ...sup, pid: DEAD_PID });

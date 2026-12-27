@@ -892,11 +892,42 @@ test('#35: limit-reset ends a builder\'s usage-limit wait: the same session goes
   assert.deepEqual(r.ctx.state.limitWaits, {});
 });
 
+// #68
+const REACH = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+test('#68: a builder that could not reach the API goes on in the same session once the host answers: no try, no card', async (t) => {
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a'), limit: 3, limitText: REACH } } });
+  let looks = 0;
+  Object.assign(r.ctx.deps, { limitLookMs: 5, networkLookMs: 20, limitRetryMs: 300, apiAnswers: async () => (looks += 1) > 2 });
+  assert.equal(await runStep(r.ctx, 'build'), 'done');
+  const s = r.ctx.state.slices['05-01'];
+  assert.deepEqual([s.state, s.retries, s.salvage ?? []], ['merged', 0, []]);
+  assert.ok(!openCard(r.root));
+  assert.deepEqual(r.a.acts().filter((x) => x.role === 'builder').map((x) => Boolean(x.resume)), [false, true, true, true]);
+  assert.equal(r.lines.filter((l) => / slice 05-01: its session could not reach the API /.test(l)).length, 3, r.lines.join('\n'));
+});
+
+test('#68: a line that cuts every answer: the session goes on after 8 of them, then the card names the API error', async (t) => {
+  const LOST = "API Error: Connection lost mid-response. The response above may be incomplete.";
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a'), limit: 99, limitText: LOST } } });
+  Object.assign(r.ctx.deps, { limitLookMs: 5, networkLookMs: 5, limitRetryMs: 30, apiAnswers: async () => true });
+  let q = null;
+  every(t, () => {
+    q = openCard(r.root) ?? null;
+    if (!q) return false;
+    answer(r.root, q.id, 2);
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'stopped');
+  assert.deepEqual(r.a.acts().filter((x) => x.role === 'builder').map((x) => Boolean(x.resume)), [false, ...Array(8).fill(true)], 'one session, never a second try');
+  assert.ok(q.details.includes(`reason: the API could not be reached in the waits allowed: ${LOST}`), q.details.join('\n'));
+  assert.equal(r.lines.filter((l) => / slice 05-01: its session lost its connection to the API /.test(l)).length, 8, r.lines.join('\n'));
+});
+
 test('a usage limit that does not reset in the waits allowed, and an expired login, end in the card that names them', async (t) => {
   const plans = { '05-01': plan('05-01', 'a') };
   const cardOf = async (slice) => {
     const r = await loopRig(t, { plans, slices: { '05-01': { files: files('a'), ...slice } } });
-    Object.assign(r.ctx.deps, { limitRetryMs: 20, limitMaxWaits: 2 });
+    Object.assign(r.ctx.deps, { limitRetryMs: 20, limitMaxWaits: 2, apiAnswers: async () => false });
     let seen = null;
     every(t, () => {
       const q = openCard(r.root);
@@ -914,8 +945,12 @@ test('a usage limit that does not reset in the waits allowed, and an expired log
   const auth = await cardOf({ limit: 99, limitText: 'Failed to authenticate: this login reached its time limit' });
   assert.match(auth.q.context, /`\/login`/);
   assert.match(auth.r.ctx.state.slices['05-01'].reason, /login of the account expired/);
+  // #68: nor does a wait for the network that ends: its card names the API error, never «exit 1»
+  const net = await cardOf({ limit: 99, limitText: REACH });
+  assert.match(net.q.context, /could not reach the API/);
+  assert.ok(net.q.details.includes(`reason: the API could not be reached in the waits allowed: ${REACH}`), net.q.details.join('\n'));
   // v0.13.2: no fresh try either: it was built again at once into the same stop
-  assert.deepEqual([auth, usage].map((x) => x.r.a.acts().filter((y) => y.role === 'builder' && !y.resume).length), [1, 1]);
+  assert.deepEqual([auth, usage, net].map((x) => x.r.a.acts().filter((y) => y.role === 'builder' && !y.resume).length), [1, 1, 1]);
   assert.ok(!auth.r.lines.some((l) => /usage limit stopped/.test(l)), 'an expired login waits for no reset');
 });
 
@@ -2517,7 +2552,7 @@ test('v0.13.6: a red that passes when run again alone is cleared beside the buil
   assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
   assert.equal(fs.existsSync(`${go}.capped`), false, r.lines.join('\n'));
   assert.deepEqual([fixerActs(r), readQuestions(r.root, '5'), r.ctx.state.red], [0, [], null]);
-  assert.deepEqual(r.ctx.state.flakes.map((f) => [f.after, f.tests]), [['05-01', ['test/a.test.js > a']]]);
+  assert.deepEqual(r.ctx.state.flakes.map((f) => [f.after, f.tests, f.aloneRed]), [['05-01', ['test/a.test.js > a'], undefined]]);
   assert.equal(fs.readFileSync(path.join(dir, 'runs'), 'utf8').length >= 2, true);
 });
 
@@ -2542,6 +2577,10 @@ test('v0.13.6: a red that stays red alone beside the builders has one run alone 
   const at = (re) => r.lines.findIndex((l) => re.test(l));
   const [first, waits, flake] = [at(/the 1 red test after 05-01 stays red when run again alone/), at(/the red after 05-01 was run alone beside 1 builder\(s\), whose load may be the cause: once they have ended it runs alone once more, before any fixer/), at(/flake: 1 red test passes when run again alone/)];
   assert.ok(first >= 0 && first < waits && waits < flake, r.lines.join('\n'));
+  // (0.13.7: the record tells such a flake from one that was green alone at once)
+  const [f] = r.ctx.state.flakes;
+  assert.match(String(f.aloneRed), /tests-rerun-\d+\.log$/);
+  assert.ok(f.aloneRed !== f.rerun && fs.readFileSync(f.aloneRed, 'utf8').includes('a connection timed out'), JSON.stringify(f));
   assert.deepEqual(Object.values(r.ctx.state.slices).map((s) => [s.state, s.tests]), [['merged', 'green'], ['merged', 'green']]);
 });
 

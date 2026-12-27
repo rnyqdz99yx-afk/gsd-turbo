@@ -144,6 +144,23 @@ test('#39 the silence guard leaves a run that writes now and then alone, and one
   assert.deepEqual([none.code, none.out], [4, '']);
 });
 
+// #67 (a run of chosen tests was ended at 30 minutes twice while its test files were still finishing): what the build gives the next
+// try depends on whether the run was at work when its time was over, so the time limit's line says how long it had been silent
+test('#67 the time limit\'s line says for how long the run had written nothing; one that was still writing has the plain line', () => {
+  const plain = 'turbo: timed out, process tree ended\n';
+  const quiet = runGuarded(['--log=<log>'], "process.stdout.write('....'); setTimeout(() => {}, 90000);", { limit: 4000 });
+  assert.equal(quiet.code, 124, quiet.out);
+  assert.match(quiet.out, /^\.{4}turbo: timed out \(no output in its last 0\.0\d min\), process tree ended\n$/);
+  const { idle, ...late } = treeTimedOut(quiet.out, 124);
+  assert.ok(Number(idle) >= 0.01 && Number(idle) <= 0.07, idle);
+  assert.deepEqual(late, { started: null, mark: quiet.out.slice(4, -1) });
+  const busy = runGuarded(['--log=<log>'], "setInterval(() => process.stdout.write('.'), 20);", { limit: 4000 });
+  assert.equal(busy.code, 124, busy.out);
+  assert.match(busy.out, /^\.+turbo: timed out(?: \(no output in its last 0\.0[12] min\))?, process tree ended\n$/, 'a few looks at most');
+  // without a log nothing is known of it
+  assert.equal(runGuarded([], 'setTimeout(() => {}, 90000);', { limit: 1500 }).out, plain);
+});
+
 const canRead = process.platform === 'win32' || process.platform === 'linux';
 const noRead = !canRead && 'the memory of a tree is read on Windows and Linux only';
 test('#39 the memory guard ends a run that asked for more than the machine has while the machine is short of memory', { skip: noRead }, () => {

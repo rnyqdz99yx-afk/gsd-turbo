@@ -38,6 +38,7 @@ import { measureContext } from '../lib/context.mjs';
 import { buildView, clean, formatView, openQuestions, runLineFor, withRunLine } from '../lib/view.mjs';
 import { quietOnClosedPipe, useColor, watch } from '../lib/watch.mjs';
 import { noCwdLookup, programInTheWay } from '../lib/which.mjs';
+import { apiAnswers } from '../lib/headless.mjs';
 import { createLaneProbe } from '../lib/wake.mjs';
 import { ANSWERS_IGNORE_REL, answersRel, deliveryState, readQuestions } from '../lib/questions.mjs';
 import { commitAnswerPaths } from '../lib/answers.mjs';
@@ -513,7 +514,7 @@ function printLanes(sup, { root = null, attended, questions, lang, lead = false,
     // F5: a resume handed to the running supervisor that it has not taken yet
     else if (l.job === 'phase' && asked.has(l.phase)) out(`  resume asked: ${running ? 'the running supervisor relaunches it at its next check' : w.whenStarted}`);
     else if (l.job === 'phase' && held.has(l.phase)) out(`  ${w.attendedLane(l.phase, l.slotPath)}`);
-    else if (l.halted) out(`  ${w.halted(l.phase, l.halted.why)}`);
+    else if (l.halted) out(`  ${w.halted(l.phase, l.halted.why, l.halted.error)}`);
     else if (l.forceRelaunch) out('  relaunch pending (resume)');
     else if (l.installing) out(`  installing dependencies (${(l.installing.dirs || []).map((d) => d || 'the project root').join(', ')}; pid ${l.installing.pid}) since ${l.installing.since}; the session starts after it`);
     else if (!l.sessionId) out('  launch pending');
@@ -632,6 +633,7 @@ async function makeCtx(root, mode = 'safe') {
       gh: createGh(root),
       // the lanes' transcripts, read-only: the session id a wake resumes, and a lane's activity (spec §5.5)
       lanes: createLaneProbe(root),
+      apiAnswers: () => apiAnswers(),
       fingerprint: fingerprint(root),
       // Stage 4 (D11): while two or more lanes run, every notification ends with the run's summary line
       // (a phaseDone tells of a lane still in supervisor.json: its line leaves that lane out, review I5)

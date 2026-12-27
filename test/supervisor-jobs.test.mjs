@@ -557,6 +557,65 @@ function limitProbes(h, id) {
   return t;
 }
 
+// #68 (the hostile read of 0.13.7): a line that cuts every answer, in a slot
+const LOST = "API Error: Connection lost mid-response. The response above may be incomplete.";
+// The lane of session id on such a line for the given minutes: whenever it is started or woken it is cut at once. idOf: the session's id by then
+async function onCutLine(h, s, key, minutes) {
+  let stop = null;
+  let answered = 0;
+  let seen = -1;
+  const mine = (sid) => h.agentOf(key)?.id === sid;
+  h.ctx.deps.lanes.limit = (sid, sinceMs) => (mine(sid) && stop > sinceMs ? { kind: 'network', limit: null, resets: null, error: LOST, reached: true, atMs: stop } : null);
+  h.ctx.deps.lanes.replied = (sid, sinceMs) => mine(sid) && answered > sinceMs;
+  h.ctx.deps.lanes.activity = (sid) => ({ lastMs: mine(sid) ? stop : Date.parse(h.at()), active: 0 });
+  h.ctx.deps.apiAnswers = async () => true;
+  for (let i = 0; i < minutes * 2; i++) {
+    h.advance(0.5);
+    const starts = h.resumed.length + h.launched.length;
+    if (starts > seen && h.agentOf(key)) {
+      seen = starts;
+      stop = answered = Date.parse(h.at());
+      h.agentOf(key).state = 'blocked';
+    }
+    s = await tick(s, h.ctx);
+    if (!s.lanes[key]) break; // a job that ended
+  }
+  return s;
+}
+
+test('#68: a phase lane on a line that cuts every answer stops alone after 8 outages, by a reason of its own; nothing wakes it for a day, the other lane goes on, and the owner\'s resume clears the count', async () => {
+  const h = lanesHarness({ phases: [P('1'), P('2')], lanes: annotated({ 1: A('a/**'), 2: A('b/**') }) });
+  let s = await tick(freshLanes(), h.ctx);
+  const id = s.lanes['1'].sessionId;
+  s = await onCutLine(h, s, '1', 24 * 60);
+  assert.equal(h.resumed.length, 8);
+  assert.ok(h.resumed.every((r) => r.id === id));
+  assert.deepEqual([s.lanes['1'].halted.why, s.lanes['1'].halted.error, s.lanes['2'].halted, s.halted, h.slots[0].job.state], ['network', LOST, undefined, false, 'active']);
+  assert.deepEqual(h.notes, [{ key: 'accountWaits', vars: { phase: '1', kind: 'network' } }, { key: 'laneNetwork', vars: { phase: '1', slot: h.slots[0].path, error: LOST } }]);
+  assert.match(msg('en', 'laneNetwork', h.notes[1].vars).body, /The other lanes go on\./);
+  assert.match(msg('ru', 'laneNetwork', h.notes[1].vars).body, /Остальные полосы продолжают работу\./);
+  // turbo-run wait names a halted lane so
+  assert.equal(msg('en', 'laneStopped', { phase: '1', why: 'network' }).title, 'Phase 1 stopped: Claude Code keeps losing its connection to the API');
+  assert.equal(msg('ru', 'laneStopped', { phase: '1', why: 'network' }).title, 'Фаза 1 остановлена: Claude Code всё время теряет связь с API');
+  requestResume(h.root, '1', { now: new Date(h.at()) });
+  h.advance(1);
+  s = await tick(s, h.ctx);
+  assert.deepEqual([s.lanes['1'].halted, s.lanes['1'].sessionId === id, s.lanes['1'].outages], [undefined, false, undefined], h.logs.slice(-5).join('\n'));
+  const before = h.resumed.length;
+  s = await onCutLine(h, s, '1', 300);
+  assert.deepEqual([h.resumed.length - before, s.lanes['1'].halted.why], [8, 'network']);
+});
+
+test('#68: a prep job on such a line ends failed after 8 outages, its record names the API error, its slot is free', async () => {
+  const h = prepLane();
+  let s = await tick(freshLanes(), h.ctx);
+  const { slot } = s.lanes['prep-2'];
+  s = await onCutLine(h, s, 'prep-2', 300);
+  assert.equal(h.resumed.length, 8);
+  assert.deepEqual([s.lanes['prep-2'], s.jobsFailed['prep-2'].why, h.released], [undefined, 'network', [[slot, 'failed']]]);
+  assert.deepEqual([readJobStatus(h.root, { kind: 'prep', phase: '2' }).status, readJobStatus(h.root, { kind: 'prep', phase: '2' }).reason], ['failed', `network: ${LOST}`]);
+});
+
 test('#40: a wrap-up note check that fails does not cancel Claude Code\'s stop read beside it: the wait goes by the stop, one line logged', async () => {
   const h = prepLane();
   let s = await tick(freshLanes(), h.ctx);

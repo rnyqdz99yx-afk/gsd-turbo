@@ -6,10 +6,11 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { buildRig, claudeHome, sliceFiles, summaryText } from './helpers/build-fake.mjs';
 import { compactPlan } from './helpers/slices.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
+import { oldGit } from './helpers/old-git.mjs';
 import { adoptRound, haltQuestion, openBuild, runBuild, runStep, setStep } from '../lib/build.mjs';
 import { laneQuestion, readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
-import { clearCutGit, loadBuildState, mergeSlice, setSlice } from '../lib/build-queue.mjs';
+import { buildGit, clearCutGit, loadBuildState, mergeSlice, setSlice } from '../lib/build-queue.mjs';
 import { runDir, slotRecordFile } from '../lib/paths.mjs';
 import { RUNNER_BEAT_MS, RUNNER_STALE_MS, runnerFile } from '../lib/build-lane.mjs';
 import { lintSlices } from '../lib/slice-lint.mjs';
@@ -227,6 +228,34 @@ test('a finished slice whose merge a held lock blocked is merged after Try again
   assert.deepEqual([slices(r)['05-01'].state, slices(r)['05-01'].tests, builders(r)], ['merged', 'green', 0]);
 });
 
+// An old git names no lock when a held one stops its merge, and leaves MERGE_HEAD, which its own `merge --abort` cannot take back under
+// that lock: the merge of a slice ended the build with an error there.
+test('an old git at a held lock: the merge waits for the lock as with a new one, names it, and leaves nothing of the merge behind', async () => {
+  for (const stash of [false, true]) {
+    const r = await rig();
+    const { branch, wt } = built(r, '05-01', sliceFiles('a'));
+    r.write('other.txt', 'the phase went on\n');
+    r.commit('docs: other');
+    const was = r.git('rev-parse', 'HEAD');
+    const lock = gitPath(r, 'index.lock');
+    fs.writeFileSync(lock, '');
+    const waits = [];
+    const merge = (free = Infinity) => mergeSlice(r.root, { phase: '5', id: '05-01', path: wt, branch }, { git: oldGit(buildGit(), { stash }), sleep: (ms) => {
+      waits.push(ms);
+      if (waits.length === free) fs.unlinkSync(lock);
+    } });
+    const m = merge();
+    assert.deepEqual([m.kind, waits], ['lock', [2000, 4000, 8000]], JSON.stringify(m));
+    assert.match(m.reason, /^git merge found a lock held after 14 s: (?:error: Unable to write index\.|fatal: stash failed) \(.*\/index\.lock\)$/);
+    assert.deepEqual([fs.existsSync(gitPath(r, 'MERGE_HEAD')), r.git('rev-parse', 'HEAD'), r.git('status', '--porcelain'), fs.existsSync(lock)], [false, was, '', true]);
+    waits.length = 0;
+    const later = merge(2);
+    assert.deepEqual([waits, later.blocked, r.git('log', '-1', '--format=%H %P', 'HEAD').split(' ').length], [[2000, 4000], undefined, 3], JSON.stringify(later));
+    assert.equal(fs.readFileSync(path.join(r.root, 'other.txt'), 'utf8'), 'the phase went on\n');
+    assert.ok(fs.existsSync(path.join(r.root, 'src', 'a.js')));
+  }
+});
+
 test('two finished slices whose merges the checkout blocks: one card for both, also after a Try again that came too early, and the build beats meanwhile', { timeout: 180000 }, async (t) => {
   const r = await rig({ plans: { ...ONE, '05-02': plan('05-02', 'b') } });
   built(r, '05-01', sliceFiles('a'));
@@ -323,6 +352,23 @@ test('the card of several finished slices in both languages, for each of its cau
       assert.ok(q.details.includes('slices 05-01, 05-02, 05-03'));
     }
   }
+  // (0.13.7: the cards that close by themselves)
+  const file = 'D:/a/.git/index.lock';
+  for (const [kind, facts] of [['slice', { reason: lock, slice: '05-01', slices: ['05-01', '05-02'], tries: 1, closes: true }], ['slice', { reason: lock, slice: '05-01', tries: 1, closes: true }], ['commit', { reason: 'staging_failed', files: ['a.md'], root: 'D:/a', lock: file, closes: true }], ['integrate', { variant: 'refused', refused: 'git merge abc did not start: fatal: no', closes: file }]]) {
+    for (const lang of ['en', 'ru']) {
+      const q = laneQuestion({ ...haltQuestion(kind, { phase: '5', lang, facts }), phase: '5', id: 'ask-1', lang, planIds: ['05-01', '05-02'] });
+      assert.ok(q.context.includes(lang === 'ru' ? 'Когда папка освободится, карточка закроется сама и работа пойдёт дальше.' : 'This card closes by itself, and the work goes on, once the folder is free.'), q.context);
+      assert.ok(q.details.some((l) => l.includes(file)), q.details.join('\n'));
+    }
+  }
+  // (a time limit ended git: its lock is a trace, and nothing closes by itself)
+  for (const [kind, facts] of [['commit', { reason: 'commit_timeout', files: ['a.md'], root: 'D:/a', trace: file }], ['integrate', { variant: 'refused', refused: 'git commit in D:/a failed: timed out after 120 s', slow: true }]]) {
+    for (const lang of ['en', 'ru']) {
+      const q = laneQuestion({ ...haltQuestion(kind, { phase: '5', lang, facts }), phase: '5', id: 'ask-1', lang });
+      assert.match(q.context, lang === 'ru' ? /проверка, которую проект запускает при каждом коммите, идёт слишком долго/ : /a check the project runs at each commit takes too long/);
+      assert.doesNotMatch(q.context, /закроется сама|closes by itself|другая команда git|Another git command/);
+    }
+  }
 });
 
 // A live run of 2026-12-24: GSD's time limit ended the `git add` of a progress commit on a machine whose disk could not keep up; its
@@ -382,6 +428,33 @@ test('the lock of a git that still runs stays: the card says why, and Try again 
   assert.equal(out.cards.length, 1);
   assert.match(out.cards[0].details.join('\n'), /turbo left the lock where it is: a git that may hold it still runs: git add \(pid 4242\)/);
   assert.deepEqual([slices(r)['05-01'].state, builders(r), fs.existsSync(lock)], ['merged', 0, false]);
+});
+
+// the card stood until somebody answered it, however long ago that git had ended
+test('the card about a held lock closes by itself once the folder is free, for all its slices: the lock is gone, or its git was ended and turbo removes it (0.13.7)', { timeout: 120000 }, async (t) => {
+  for (const [slot, left] of [[true, true], [false, false]]) {
+    const r = await rig({ plans: TWO, slot });
+    built(r, '05-01', sliceFiles('a'));
+    built(r, '05-02', sliceFiles('b'));
+    const lock = gitPath(r, 'index.lock');
+    let runs = true;
+    const table = () => (runs ? { rows: [...NOGIT.rows, { pid: 4242, cmd: 'git commit -m x' }], text: '' } : NOGIT);
+    fs.writeFileSync(lock, '');
+    // nobody answers
+    const out = await resume(t, { ...r, deps: { ...r.deps, gitLock: { limitMs: 100, lookMs: 50, table, sleep() {}, againMs: 0, patienceMs: 0 } } }, { onCard: (q) => {
+      assert.ok(fs.existsSync(lock));
+      // (a git that lives lets go of its lock by itself)
+      if (left) runs = false;
+      else setTimeout(() => fs.unlinkSync(lock), 200);
+    } });
+    const log = r.lines.join('\n');
+    assert.equal(out.outcome, 'done', log);
+    assert.equal(out.cards.length, 1, log);
+    assert.match(out.cards[0].context, /This card closes by itself, and the work goes on, once the folder is free\./);
+    assert.equal(openCard(r.root), undefined);
+    assert.deepEqual([Object.values(slices(r)).map((s) => [s.state, s.tests, s.ownerRetries ?? 0]), builders(r), fs.existsSync(lock)], [[['merged', 'green', 0], ['merged', 'green', 0]], 0, false], log);
+    assert.equal(r.lines.filter((l) => l.endsWith(`build: card ${out.cards[0].id} withdrawn: the git command in the way has ended: it goes on by itself`)).length, 1, log);
+  }
 });
 
 // a builder's commit whose hooks take their time is a git too, and nobody can tell in which folder it works

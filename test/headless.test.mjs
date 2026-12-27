@@ -2,11 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { SESSION, entry } from './helpers/transcripts.mjs';
-import { accountStop, limitWait, resetTime, LIMIT_BLIND_MAX_WAITS, waitingOf, buildHeadlessArgs, headlessEnv, sessionSettings, removeSessionSettings, killTree, parseStreamLine, newStreamState, foldEvent, usageOf, messagesOf, transcriptPath, parseOwnerQuestion, OWNER_CONTEXT_MAX, OWNER_OPTIONS_MAX } from '../lib/headless.mjs';
+import { accountStop, apiAnswers, networkStop, networkWait, LIMIT_MAX_WAITS, limitWait, resetTime, LIMIT_BLIND_MAX_WAITS, waitingOf, buildHeadlessArgs, headlessEnv, sessionSettings, removeSessionSettings, killTree, parseStreamLine, newStreamState, foldEvent, usageOf, messagesOf, transcriptPath, parseOwnerQuestion, OWNER_CONTEXT_MAX, OWNER_OPTIONS_MAX } from '../lib/headless.mjs';
 import { projectKey } from '../lib/transcripts.mjs';
 import { BROWSER_MATCHER, decodeGuardArg, GUARD_MATCHER } from '../lib/lane-guard.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
@@ -340,4 +341,87 @@ test('waitingOf: its background commands still running, else its tool call in fl
   const answered = { ...entry.toolResult('toolu_1', 'ok', ts) };
   assert.equal(waitingOf({ entries: [call, answered, entry.assistant({ ts, id: 'msg_2', text: 'Done.' })] }), 'nothing: no tool call in flight and no background command running');
   assert.equal(waitingOf(), 'nothing: no tool call in flight and no background command running');
+});
+
+// #68 (a night without internet for 25 minutes: the fixer's session ended on it after 1 h 50 min of work, the one started in its
+// place too, and a card said that the step failed twice): Claude Code's own API error names a connection that could not be made.
+test('networkStop: Claude Code\'s own words for an API it cannot reach, by the words or the code; no other API error, no words of a test or a session', () => {
+  const REACH = "Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+  assert.deepEqual(networkStop(`API Error: ${REACH}`), { kind: 'network', limit: null, resets: null, error: `API Error: ${REACH}` });
+  for (const t of [
+    "API Error: Can't reach the API server, check your internet or DNS (ENOTFOUND)",
+    'API Error: Can’t reach the API server',
+    ...['EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'ConnectionRefused', 'FailedToOpenSocket'].map((c) => `API Error: Unable to connect to API (${c})`),
+    'API Error: Unable to connect to API. Check your internet connection',
+  ]) assert.equal(networkStop(t)?.kind, 'network', t);
+  for (const t of [
+    // a test that cannot reach its own service, in a run's output or in what a session says of it
+    'Error: connect ECONNREFUSED 127.0.0.1:5432', 'The last run failed: API Error: connect ECONNREFUSED 127.0.0.1:4100', '✖ API Error: Unable to connect to API (ECONNREFUSED)',
+    // an answer of the API, or of what stands before it; a certificate nobody trusts
+    'API Error: 500 {"message":"connect ECONNREFUSED 10.0.0.1:443"}', 'API Error: 529 Overloaded', 'API Error: Unable to connect to API: SSL certificate is not yet valid', 'API Error: Unable to connect to API (EPROTO)',
+    '', null, undefined,
+  ]) assert.equal(networkStop(t), null, String(t));
+  assert.equal(accountStop([`API Error: ${REACH}`], { error: 'server_error' }), null, 'nothing of the account');
+  // (as the real Claude Code 2.1.358 wrote it against an address nobody listens on)
+  assert.equal(networkStop('API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)')?.kind, 'network');
+  // its transcript entry names the code in a field of its own: no other wording hides it, and no other code counts
+  const coded = (code, text = 'API Error: words nobody has seen yet') => networkStop(text, { apiErrorParams: { connection: 'network', connection_code: code } });
+  assert.deepEqual(coded('ENOTFOUND'), { kind: 'network', limit: null, resets: null, error: 'API Error: words nobody has seen yet' });
+  assert.equal(coded('ENOTFOUND', 'No connection').error, 'No connection (ENOTFOUND)');
+  for (const code of ['CERT_NOT_YET_VALID', undefined, null]) assert.equal(coded(code), null, String(code));
+  // a response that was cut, as real entries have it: by Claude Code's fields (2.1.354), by its words (2.1.332 to 2.1.346 name no more)
+  const LOST = "API Error: Connection lost mid-response. The response above may be incomplete.";
+  const lost = { kind: 'network', limit: null, resets: null, error: LOST, reached: true };
+  const cut = { apiError: 'connection_failed', streamCutCause: 'stale_connection', truncatedAfterOutput: true };
+  assert.deepEqual(networkStop(LOST, { ...cut, apiErrorParams: { connection: 'network' } }), lost);
+  assert.deepEqual(networkStop('API Error: other words', { ...cut, apiErrorParams: { connection: 'network' } }), { ...lost, error: 'API Error: other words' });
+  assert.deepEqual([networkStop(LOST, cut), networkStop(LOST)], [lost, lost]);
+  // (2.1.358: a connection reset in the middle of an answer)
+  assert.equal(networkStop('API Error: Connection to the API was lost (ECONNRESET). This is usually temporary — try again.', { apiError: 'connection_failed', apiErrorParams: { connection_code: 'ECONNRESET' } })?.kind, 'network');
+  // an answer with an HTTP status and a certificate nobody trusts, by the fields of their entries (2.1.358), whatever else they hold
+  const net = { apiErrorParams: { connection: 'network', connection_code: 'ECONNREFUSED' } };
+  assert.equal(networkStop('API Error: other words', { ...net, apiError: 'connection_failed', apiErrorStatus: 502 }), null);
+  assert.equal(networkStop('API Error: other words', { ...net, apiError: 'tls_untrusted_ca' }), null);
+  assert.equal(networkStop('API Error: API returned an empty or malformed response (HTTP 200)', { apiError: 'unexpected_response' }), null);
+});
+
+test('apiAnswers: a connection to the API\'s host and nothing on it; another host by ANTHROPIC_BASE_URL; behind a proxy a look tells nothing', async (t) => {
+  const got = [];
+  const server = net.createServer((s) => {
+    got.push('');
+    s.on('data', (d) => { got[got.length - 1] += d; });
+    s.on('error', () => {});
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const at = (p) => ({ ANTHROPIC_BASE_URL: `http://127.0.0.1:${p}/v1` });
+  assert.equal(await apiAnswers({ env: at(port) }), true);
+  await sleep(100);
+  assert.deepEqual(got, [''], 'one connection, not a byte on it');
+  await new Promise((resolve) => server.close(resolve));
+  assert.equal(await apiAnswers({ env: at(port) }), false, 'nobody listens');
+  // the host and the port without a base URL, and one that never answers
+  const asked = [];
+  const silent = (o) => { asked.push(o); return new net.Socket(); };
+  assert.equal(await apiAnswers({ env: {}, connect: silent, timeoutMs: 30 }), false);
+  assert.deepEqual(asked, [{ host: 'api.anthropic.com', port: 443 }]);
+  // a proxy answers for itself: no look at all; a base URL that is none
+  for (const env of [{ HTTPS_PROXY: 'http://127.0.0.1:1' }, { https_proxy: 'http://127.0.0.1:1' }, { ALL_PROXY: 'socks5://127.0.0.1:1' }, { ANTHROPIC_BASE_URL: 'no url' }]) assert.equal(await apiAnswers({ env, connect: () => assert.fail('no look') }), false, JSON.stringify(env));
+});
+
+test('networkWait: the first outage goes on as soon as the host answers, each one after it with no progress between waits longer; 8 of them take four to five hours', () => {
+  const T = Date.parse('2026-12-27T01:00:00Z');
+  const at = (n, more = {}) => {
+    const w = networkWait({ n, sinceMs: T, nowMs: T, ...more });
+    return [w.goesOn, w.until].map((ms) => Math.round((ms - T) / 60000));
+  };
+  const gaps = Array.from({ length: LIMIT_MAX_WAITS }, (_, i) => at(i + 1));
+  // [not before, at the latest]: a try into an outage costs nothing, so it comes after a quarter of an hour at the latest, or at the gap's end
+  assert.deepEqual(gaps, [[0, 15], [5, 15], [15, 15], [30, 30], [45, 45], [60, 60], [60, 60], [60, 60]]);
+  const hours = gaps.reduce((sum, [from]) => sum + from, 0) / 60;
+  assert.ok(hours >= 4 && hours <= 5, String(hours));
+  // a later wait of one outage: its gap counts from its start, and an hour between the tries from the fifth on
+  assert.deepEqual(at(3, { nowMs: T + 15 * 60000, blind: 1 }), [15, 30]);
+  assert.deepEqual(at(3, { nowMs: T + 60 * 60000, blind: 4 }), [15, 120]);
+  assert.deepEqual(at(99), [60, 60], 'never longer');
 });

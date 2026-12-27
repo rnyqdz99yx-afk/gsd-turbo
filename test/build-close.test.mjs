@@ -253,6 +253,60 @@ test('uat: a git that lives holds the lock: the step waits, then asks with a car
   assert.deepEqual(subjects(r).slice(0, 2), ['docs(phase-5): verification passed after UAT', 'test(5): complete UAT']);
 });
 
+test('uat: that card closes by itself once the git in the way has ended: the commit is made, nobody answers (0.13.7)', { timeout: 60000 }, async (t) => {
+  let lives = true;
+  const r = await cutCommit(t, { table: () => ({ rows: lives ? [{ pid: 4242, cmd: 'git commit -m x' }] : [{ pid: 1, cmd: 'node x' }], text: '' }) });
+  const seen = [];
+  every(t, () => {
+    const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+    if (!q) return false;
+    seen.push(q);
+    lives = false;
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'uat'), 'done', r.lines.join('\n'));
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].context, /This card closes by itself/);
+  assert.deepEqual([readQuestions(r.root, '5'), r.ctx.state.steps.uat.owed ?? null], [[], null]);
+  assert.deepEqual(subjects(r).slice(0, 2), ['docs(phase-5): verification passed after UAT', 'test(5): complete UAT']);
+});
+
+// turbo looks at the lock for seconds, and nothing else runs in its process then: an answer given meanwhile was never read
+test('uat: Stop here given while turbo looks at the lock, or at the moment the card goes, is taken: an answer that was accepted is never lost (0.13.7)', { timeout: 60000 }, async (t) => {
+  const gits = (alive) => ({ rows: alive ? [{ pid: 4242, cmd: 'git commit -m x' }] : [{ pid: 1, cmd: 'node x' }], text: '' });
+  const stop = (r, id) => answerQuestion({ root: r.root, phase: '5', id, option: 2, by: 'pane', laneRunning: true });
+  const box = {};
+  const r = await cutCommit(t, { table: () => {
+    const q = box.r && readQuestions(box.r.root, '5').find((x) => x.state === 'open');
+    if (q) stop(box.r, box.id = q.id);
+    return gits(!box.id);
+  } });
+  box.r = r;
+  assert.equal(await runStep(r.ctx, 'uat'), 'stopped', r.lines.join('\n'));
+  assert.ok(!subjects(r).includes('docs(phase-5): verification passed after UAT'), 'nothing went on');
+  assert.ok(!r.lines.some((l) => /withdrawn/.test(l)), r.lines.join('\n'));
+
+  // as the log says that the card is gone: refused, or taken, and never both given and lost
+  let lives = true;
+  const w = await cutCommit(t, { table: () => gits(lives) });
+  let given = null;
+  const { log } = w.ctx;
+  w.ctx.log = (l) => {
+    const id = /^card (ask-\d+) withdrawn: /.exec(l)?.[1];
+    if (id) {
+      try {
+        given = stop(w, id).status;
+      } catch {
+        given = 'refused';
+      }
+    }
+    log(l);
+  };
+  every(t, () => { if (readQuestions(w.root, '5').some((x) => x.state === 'open')) lives = false; return !lives; });
+  const out = await runStep(w.ctx, 'uat');
+  assert.deepEqual([given, out], ['refused', 'done'], w.lines.join('\n'));
+});
+
 test('uat: a build that ends while that card waits makes the commit first when it goes on, withdraws the card and runs no session again', { timeout: 60000 }, async (t) => {
   let lives = true;
   const r = await cutCommit(t, { table: () => ({ rows: lives ? [{ pid: 4242, cmd: 'git commit -m x' }] : [{ pid: 1, cmd: 'node x' }], text: '' }) });
@@ -278,6 +332,49 @@ test('uat: a commit GSD ended at its time limit, with no lock left, is made agai
   assert.equal(readQuestions(r.root, '5').length, 0);
   const o = await cutCommit(t, { table: none, busy: Array.from({ length: 9 }, () => ['commit_failed', 'husky: no']) });
   await assert.rejects(runStep(o.ctx, 'uat'), /^Error: gsd-tools commit "test\(phase-5\): owner-ruled UAT rows as deferred follow-ups": commit_failed$/);
+});
+
+// A check the project runs at each commit takes longer than GSD gives a commit: the ended git leaves its lock, which is the trace of that end and
+// not its cause. The card closed itself as soon as the lock was gone, the commit was ended again, the next card came, without end.
+const oldLock = (root) => {
+  const lock = path.join(root, '.git', 'index.lock');
+  fs.writeFileSync(lock, 'DIRC');
+  fs.utimesSync(lock, new Date(Date.now() - 300000), new Date(Date.now() - 300000));
+};
+const TOO_SLOW = /this computer is too busy, or a check the project runs at each commit takes too long\. Try again saves them once more\.$/;
+// (two seconds after the first card, many times what turbo waits here before it looks at a lock again: what is open then is answered)
+function answerLater(t, root, lines, before) {
+  const seen = [];
+  every(t, () => {
+    if (!lines.some((l) => /asked ask-\d+ \(halt: /.test(l))) return false;
+    setTimeout(() => {
+      before();
+      const q = readQuestions(root, '5').find((x) => x.state === 'open');
+      if (!q) return;
+      seen.push(q);
+      answerQuestion({ root, phase: '5', id: q.id, option: 1, by: 'pane', laneRunning: true });
+    }, 2000);
+    return true;
+  });
+  return seen;
+}
+test('uat: a commit that is ended at its time limit each time and leaves its lock: one card, which stands until it is answered and blames no other git (0.13.7)', { timeout: 60000 }, async (t) => {
+  let slow = true;
+  const r = await cutCommit(t, { table: () => ({ rows: [{ pid: 1, cmd: 'node x' }], text: '' }) });
+  const { gsd } = r.ctx.deps;
+  r.ctx.deps.gsd = (args, o) => {
+    if (args[0] !== 'commit' || !slow || fs.existsSync(path.join(r.root, '.git', 'index.lock'))) return gsd(args, o);
+    oldLock(r.root);
+    return JSON.stringify({ committed: false, hash: null, reason: 'commit_timeout', error: 'git commit timed out after 30000 ms' });
+  };
+  const seen = answerLater(t, r.root, r.lines, () => { slow = false; });
+  assert.equal(await runStep(r.ctx, 'uat'), 'done', r.lines.join('\n'));
+  assert.equal(r.lines.filter((l) => /asked ask-\d+ \(halt: commit\)/.test(l)).length, 1, r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => /card ask-\d+ withdrawn/.test(l)), r.lines.join('\n'));
+  assert.match(seen[0].context, TOO_SLOW);
+  assert.doesNotMatch(seen[0].context, /Another git command|closes by itself/);
+  assert.ok(seen[0].details.some((l) => /commit_timeout$/.test(l)), seen[0].details.join('\n'));
+  assert.deepEqual(subjects(r).slice(0, 2), ['docs(phase-5): verification passed after UAT', 'test(5): complete UAT']);
 });
 
 test('uat at the gap-round limit: an issue asks the owner; Try again is one more gap round (B5 A/B: the same UAT again and again)', async (t) => {
@@ -531,6 +628,115 @@ test('a part of the full run\'s red tests passes when run again alone: the fixer
   assert.ok(seen[0].details.includes('red now (1): test/b.test.js > b'), seen[0].details.join('\n'));
   assert.deepEqual(r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['full', 'tests', ['test/a.test.js > a']]]);
   assert.match(r.lines.join('\n'), /: of the 2 red tests of the full run, 1 stays red when run again alone: test\/b\.test\.js > b; the fixer goes on$/m);
+});
+
+// A live run: the first red got its fixer; the full run after it was red in ONE other test, a flake of a busy machine, and a card came
+// at once. The rule a red merge has: a red that was not there before the fixer runs again alone first. Green there is not enough after a
+// fixer (below): the full run runs once more, here for real.
+test('the full run after its fixer is red in another test: that test runs again alone first, green there no card, red there the card (0.13.7)', async (t) => {
+  const passes = (name) => `const test = require('node:test');\ntest('${name}', () => {});\n`;
+  const rig = (a) => closeRig(t, {
+    turbo: { 'test-changed': [dbRed([B_NEW]), dbRed([A_DB])] },
+    setup: (x) => {
+      x.write('test/a.test.js', a);
+      x.write('test/b.test.js', redSpec('b', 'expected 2, got 1'));
+      x.commit('test: a and b');
+    },
+    script: { fixes: [{ files: { 'test/b.test.js': passes('b') }, result: 'mended' }] },
+  });
+  const full = (r) => r.turbo.calls.filter((c) => c.args[0] === 'test-changed').length;
+  const flake = await rig(passes('a'));
+  const none = answerNext(t, flake.root, '5', 2);
+  assert.equal(await runStep(flake.ctx, 'tests'), 'done', flake.lines.join('\n'));
+  assert.deepEqual([fullFixers(flake).length, full(flake), none.length], [1, 2, 0]);
+  assert.deepEqual(flake.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['full', 'tests', ['test/a.test.js > a']]]);
+  assert.match(fs.readFileSync(String(flake.ctx.state.flakes[0].full), 'utf8'), /^\[turbo-test\] full: TURBO_FULL=1$/m);
+  assert.ok(flake.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone, and the full run again is green (test/a.test.js > a): that red was not the code's, the full run counts green")), flake.lines.join('\n'));
+
+  const real = await rig(redSpec('a', 'needs the database'));
+  const seen = answerNext(t, real.root, '5', 2);
+  assert.equal(await runStep(real.ctx, 'tests'), 'stopped', real.lines.join('\n'));
+  assert.deepEqual([fullFixers(real).length, full(real), real.ctx.state.flakes], [1, 2, undefined]);
+  assert.match(seen[0].question, /the tests stay red after one fix/);
+  assert.equal(real.lines.filter((l) => l.endsWith('build: the 1 red test of the full run stays red when run again alone')).length, 2, real.lines.join('\n'));
+  assert.ok(real.lines.some((l) => l.endsWith('build: the full test run after the fix is red in tests its fixer did not get (test/a.test.js > a): its red tests run again alone before the owner is asked')), real.lines.join('\n'));
+});
+
+test('the full run after its fixer is red in the test it was red in before: the card at once, no second run alone; another test beside it that passes alone stays on the card (0.13.7)', async (t) => {
+  const rig = (second) => closeRig(t, {
+    turbo: { 'test-changed': [dbRed([B_NEW]), dbRed(second)] },
+    setup: (x) => {
+      x.write('test/a.test.js', "const test = require('node:test');\ntest('a', () => {});\n");
+      x.write('test/b.test.js', redSpec('b', 'expected 2, got 1'));
+      x.commit('test: a and b');
+    },
+    script: { fixes: [{ files: { 'src/fix.js': 'export const fixed = 1;\n' }, result: 'x' }] },
+  });
+  const reruns = (r) => fs.readdirSync(path.join(runDir(r.root), 'build-p5')).filter((f) => /^tests-rerun-/.test(f)).length;
+  const same = await rig([B_NEW]);
+  const seen = answerNext(t, same.root, '5', 2);
+  assert.equal(await runStep(same.ctx, 'tests'), 'stopped', same.lines.join('\n'));
+  assert.deepEqual([reruns(same), same.ctx.state.flakes], [1, undefined]);
+  assert.ok(seen[0].details.includes('red now (1): test/b.test.js > b'), seen[0].details.join('\n'));
+
+  const both = await rig([A_DB, B_NEW]);
+  const cards = answerNext(t, both.root, '5', 2);
+  assert.equal(await runStep(both.ctx, 'tests'), 'stopped', both.lines.join('\n'));
+  assert.equal(reruns(both), 2);
+  assert.match(cards[0].context, /^Red tests now: 2\./);
+  assert.ok(cards[0].details.some((l) => /^red now \(2\): .*test\/a\.test\.js > a/.test(l)), cards[0].details.join('\n'));
+  assert.equal(both.ctx.state.flakes, undefined);
+  assert.match(both.lines.join('\n'), /: the 2 red tests of the full run stay red when run again alone \(test\/a\.test\.js > a passed alone, which clears nothing after a fixer\)$/m);
+});
+
+// A fixer mended one test with a server on the port another one uses: that one was red in every full run from then on and passed alone, so
+// it was called a flake, and the step went on to the push with no full run ever green on that code. fullOnly: such a test.
+const fullOnly = (name) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('${name}', () => { assert.notEqual(process.env.TURBO_FULL, '1', 'its port is taken'); });\n`;
+const mended = (name) => `const test = require('node:test');\ntest('${name}', () => {});\n`;
+test('after a fixer of the full run a red test that passes alone is cleared by a green full run only: red there too it is the card, and no later run of the phase excuses it (0.13.7)', { timeout: 120000 }, async (t) => {
+  const rig = (second, files, fixes) => closeRig(t, {
+    turbo: { 'test-changed': second.map((x) => dbRed(x)) },
+    setup: (x) => {
+      x.write('test/a.test.js', files.a);
+      x.write('test/b.test.js', redSpec('b', 'expected 2, got 1'));
+      x.commit('test: a and b');
+    },
+    script: { fixes },
+  });
+  // the fixer broke another test: the card; Try again runs the full run, which the same test turns red: a fixer, never «green»
+  const other = await rig([[B_NEW], [A_DB], [A_DB]], { a: fullOnly('a') }, [{ files: { 'test/b.test.js': mended('b') }, result: 'mended' }, { files: {}, result: 'nothing' }]);
+  const cards = answerInTurn(t, other.root, [1, 2]);
+  assert.equal(await runStep(other.ctx, 'tests'), 'stopped', other.lines.join('\n'));
+  assert.deepEqual([cards.length, fullFixers(other).length, other.ctx.state.flakes], [2, 2, undefined], other.lines.join('\n'));
+  assert.ok(cards.every((q) => q.details.includes('red now (1): test/a.test.js > a')), cards[0].details.join('\n'));
+  assert.equal(other.lines.filter((l) => /: the 1 red test of the full run passes when run again alone, but not in the full run again \(red: test\/a\.test\.js > a\): after a fixer only a green full run clears such a test; /.test(l)).length, 2, other.lines.join('\n'));
+  // (what comes next is a card, and no fixer, right after the first one)
+  assert.match(other.lines.find((l) => /only a green full run clears/.test(l)), /; the red stands$/);
+
+  // the fixer's own test, red as before in a full run, and a flake beside it: both pass alone
+  const own = await rig([[B_NEW], [B_NEW, A_DB]], { a: mended('a') }, [{ files: { 'test/b.test.js': fullOnly('b') }, result: 'mended' }]);
+  const seen = answerInTurn(t, own.root, [2]);
+  assert.equal(await runStep(own.ctx, 'tests'), 'stopped', own.lines.join('\n'));
+  assert.deepEqual([seen.length, fullFixers(own).length, own.ctx.state.flakes], [1, 1, undefined], own.lines.join('\n'));
+  assert.ok(seen[0].details.some((l) => /^red now \(2\): .*test\/b\.test\.js > b/.test(l)), seen[0].details.join('\n'));
+});
+
+test('the full run of the close after a fixer of the tests step holds a red test that passes alone to a green full run too; a fixer that changed nothing leaves the first run\'s rule (0.13.7)', { timeout: 120000 }, async (t) => {
+  const close = async (fix) => {
+    const a = await slotRig(t, {
+      files: { 'package.json': `${JSON.stringify({ name: 'app', scripts: { test: 'node --test' } })}\n`, 'test/a.test.js': fullOnly('a'), 'test/b.test.js': redSpec('b', 'expected 2, got 1'), '.planning/turbo/config.json': `${JSON.stringify({ lang: 'en', max_lanes: 1, test: { full: 'node --test' } })}\n` },
+      turbo: { 'test-changed': [dbRed([B_NEW]), { code: 0, out: '' }, dbRed([A_DB])] },
+      script: { fixes: [{ files: fix ? { 'test/b.test.js': mended('b') } : {}, result: 'x' }, { files: {}, result: 'nothing' }] },
+    });
+    const cards = answerInTurn(t, a.p.slot, fix ? [2] : [1, 2]);
+    assert.equal(await runStep(a.ctx, 'tests'), 'done', a.r.lines.join('\n'));
+    return { a, cards, out: await runStep(a.ctx, 'close') };
+  };
+  const after = await close(true);
+  assert.deepEqual([after.out, after.cards.length, after.a.ctx.state.flakes], ['stopped', 1, undefined], after.a.r.lines.join('\n'));
+  assert.ok(after.cards[0].details.includes('red now (1): test/a.test.js > a'), after.cards[0].details.join('\n'));
+  const idle = await close(false);
+  assert.deepEqual([idle.out, idle.cards.length, idle.a.ctx.state.flakes?.map((f) => [f.step, f.tests])], ['done', 1, [['close', ['test/a.test.js > a']]]], idle.a.r.lines.join('\n'));
 });
 
 test('a full run red in a test red at the phase base and in one that passes when run again alone: nothing of this phase is red, so the base card, no fixer', async (t) => {
@@ -1528,6 +1734,61 @@ test('close in a slot: a lock that holds up a commit of integrate is waited for;
     if (cards) assert.match(seen[0].question, /^Phase 5: taking in the main branch was refused/);
     assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
   }
+});
+
+// (a merge a lock kept from starting was a refusal like any other: a card at once, which told of changes no step had saved)
+test('close in a slot: the merge of the main branch meets a held lock: it is waited for, then the card names it and closes by itself when it is gone (0.13.7)', { timeout: 60000 }, async (t) => {
+  for (const patienceMs of [60000, 30]) {
+    const holder = {};
+    const integrate = (root, phase) => integrateMain(root, phase, { git: holder.git });
+    const table = () => ({ rows: [{ pid: 4242, cmd: 'git commit -m x' }], text: '' });
+    const a = await slotRig(t, { integrate, deps: { gitLock: { table, lookMs: 5, limitMs: 100, againMs: 10, patienceMs }, sleep: () => new Promise((r) => setTimeout(r, 5)) } });
+    a.p.writeMain('src/other.js', 'export const other = 2;\n');
+    a.p.commitMain('feat: other');
+    const lock = path.join(a.p.slot, '.git', 'index.lock');
+    let merges = 0;
+    holder.git = (dir, args, o) => {
+      if (args[0] === 'merge' && args.includes('--no-ff') && ++merges === 1) fs.writeFileSync(lock, '');
+      return a.git(dir, args, o);
+    };
+    const seen = [];
+    every(t, () => {
+      const q = readQuestions(a.p.slot, '5').find((x) => x.state === 'open');
+      if (q && !seen.length) seen.push(q);
+      if (patienceMs < 1000 ? !q : merges < 3) return false;
+      fs.unlinkSync(lock);
+      return true;
+    });
+    assert.equal(await runStep(a.ctx, 'close'), 'done', a.r.lines.join('\n'));
+    assert.equal(seen.length, patienceMs < 1000 ? 1 : 0, a.r.lines.join('\n'));
+    if (seen.length) {
+      assert.match(seen[0].context, /^Another git command holds the phase's working folder.*This card closes by itself/);
+      assert.ok(seen[0].details.some((l) => /^lock: .*\/index\.lock$/.test(l)), seen[0].details.join('\n'));
+    }
+    assert.deepEqual(readQuestions(a.p.slot, '5'), []);
+    assert.equal(fs.readFileSync(path.join(a.p.slot, 'src', 'other.js'), 'utf8'), 'export const other = 2;\n');
+    assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
+  }
+});
+
+test('close in a slot: a commit of integrate that is ended at its time limit each time and leaves its lock: one card, which stands until it is answered (0.13.7)', { timeout: 60000 }, async (t) => {
+  const holder = {};
+  let slow = true;
+  const integrate = (root, phase) => {
+    if (!slow) return integrateMain(root, phase, { git: holder.git });
+    oldLock(root);
+    throw Object.assign(new Error(`git commit in ${root} failed: timed out after 120 s`), { stderr: '' });
+  };
+  const a = await slotRig(t, { integrate, deps: { gitLock: { table: () => ({ rows: [{ pid: 1, cmd: 'node x' }], text: '' }), lookMs: 5, limitMs: 100, againMs: 10, patienceMs: 30, sleep() {} }, sleep: () => new Promise((r) => setTimeout(r, 5)) } });
+  holder.git = a.git;
+  const seen = answerLater(t, a.p.slot, a.r.lines, () => {
+    slow = false;
+    fs.rmSync(path.join(a.p.slot, '.git', 'index.lock'), { force: true });
+  });
+  assert.equal(await runStep(a.ctx, 'close'), 'done', a.r.lines.join('\n'));
+  assert.equal(a.r.lines.filter((l) => /asked ask-\d+ \(halt: integrate\)/.test(l)).length, 1, a.r.lines.slice(0, 40).join('\n'));
+  assert.match(seen[0].context, TOO_SLOW);
+  assert.doesNotMatch(seen[0].context, /Another git command|closes by itself/);
 });
 
 // Issue #50 (b): integrate said lost (the resolution staged left out hunks of the phase; nothing committed): the owner's
@@ -2574,6 +2835,48 @@ test('close in a slot: a relaunch that finds another report withdraws the waitin
   assert.deepEqual([again.state.steps.verify.accepted, again.state.steps.verify.acceptedGaps.map((g) => g.truth)], [seen[0].id, ['the keys are rotated', 'the logs are kept']]);
   assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
   assert.match(fs.readFileSync(path.join(logsDir(a.p.slot), 'supervisor.log'), 'utf8'), new RegExp(`card ${first.id} was asked on another verification report: withdrawn`));
+});
+
+test('close in a slot: Stop here on a card about the report, given while no build ran, stops the close though the relaunch finds another report (0.13.7)', async (t) => {
+  const MORE = gapReport(['the keys are rotated', 'the logs are kept'], 'after the second merge');
+  for (const rounds of [1, 0]) {
+    const a = await staleClose(t, { reports: [NEW_GAP, MORE, verification('passed')], rounds: 1 });
+    a.ctx.deps.checkpoint = (n) => {
+      if (n.startsWith('owner:')) writeOwnerStop(a.ctx.control);
+    };
+    assert.equal(await runStep(a.ctx, 'close'), 'paused');
+    const [first] = readQuestions(a.p.slot, '5');
+    a.ctx.release();
+    answerQuestion({ root: a.p.slot, phase: '5', id: first.id, option: first.options.length, by: 'pane', laneRunning: true });
+    a.holder.stale = 1;
+    const again = await openBuild(a.p.slot, '5', { resume: true, deps: { ...a.ctx.deps, checkpoint: () => {} } });
+    t.after(() => again.release());
+    // (rounds 0: a gap round would be allowed, and began)
+    again.state.gapRounds = rounds;
+    const seen = answerOther(t, a.p.slot, 2, [first.id]);
+    assert.equal(await runStep(again, 'close'), 'stopped', a.r.lines.join('\n'));
+    assert.deepEqual([seen.length, slicersOf(a.r.f).length], [0, 0], a.r.lines.join('\n'));
+  }
+});
+
+// (the relaunch opens the close again for the main branch's new commits, and the card went with its record)
+test('close in a slot: Stop here on the close\'s card, given while no build ran, stops a relaunch that would open the close again; the one after it goes on (0.13.7)', async (t) => {
+  const a = await slotRig(t, {});
+  const q = askOwner(a.p.slot, '5', haltQuestion('red', { phase: '5', lang: 'en', facts: { now: ['test/a.test.js > a'] } }), { lang: 'en', keepRunning: true }).question;
+  for (const s of BUILD_STEPS.slice(0, -1)) setStep(a.ctx.state, s, { state: 'done' });
+  setStep(a.ctx.state, 'verify', { status: 'passed' });
+  setStep(a.ctx.state, 'close', { state: 'owner', question: q.id, halt: 'red' });
+  a.ctx.state.step = 'close';
+  a.ctx.save();
+  a.ctx.release();
+  answerQuestion({ root: a.p.slot, phase: '5', id: q.id, option: 2, by: 'pane', laneRunning: true });
+  appendInbox(a.p.slot, '5', { kind: 'reintegrate', reason: 'main moved' });
+  const run = () => runBuild({ root: a.p.slot, phase: '5', resume: true, deps: { ...a.ctx.deps, checkpoint: () => {} } });
+  const first = await run();
+  assert.deepEqual([first.outcome, readLaneStatus(a.p.root, '5').status], ['failed', 'failed'], a.r.lines.join('\n'));
+  assert.match(first.why, /stopped at step close/);
+  assert.equal((await run()).outcome, 'closed', a.r.lines.join('\n'));
+  assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
 });
 
 // review of 0.11.9: a card on the report asked before 0.11.9 has no digest of its report. It was answered as it was, so

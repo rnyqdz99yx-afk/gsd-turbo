@@ -15,7 +15,7 @@ import { rolePrompt } from '../lib/roles.mjs';
 import { formatProblems } from '../lib/slice-lint.mjs';
 import { LEAN_RESEARCH_RULE, RESEARCH_TOPICS_RULE, ownerAnswersRule } from '../lib/lane-prompt.mjs';
 import { ownerAnswersFile, takeOwnerAnswers, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
-import { askOwner, readQuestions } from '../lib/questions.mjs';
+import { askOwner, laneQuestion, readQuestions } from '../lib/questions.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 
@@ -433,6 +433,42 @@ test('a step\'s session the account stopped is not tried twice, and its card nam
   }
   const limit = haltQuestion('session', { phase: '5', facts: { variant: 'account', ended: 'exit 1', why: 'the usage limit of the account did not reset in the waits allowed' } });
   assert.match(limit.context, /usage limit/);
+});
+
+// #68
+test('#68: a step\'s session that could not reach the API is no failed try; the card after the waits allowed names the API error and is the owner\'s', { timeout: 90000 }, async (t) => {
+  const REACH = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+  const DOWN = { apiError: REACH, accountStop: { kind: 'network', limit: null, resets: null, error: REACH } };
+  const deps = { lint: OK, limitLookMs: 5, networkLookMs: 10, apiAnswers: async () => true };
+  // the network, then a failure of its own in the same session: one try; the next session is the second
+  const a = await rig(t, { script: { plans: PLANS }, deps });
+  const n = failing(a.ctx, [DOWN]);
+  const resumed = [];
+  a.ctx.deps.resumeSession = async (id) => {
+    resumed.push(id);
+    return { sessionId: id, result: null, messages: [], usage: {}, exitCode: 1, timedOut: false, stalled: false, waiting: null, wallMs: 1, ownerQuestion: null, isError: true, accountStop: null, stderrTail: '' };
+  };
+  assert.equal(await runStep(a.ctx, 'slice'), 'done');
+  assert.deepEqual([n.n, resumed, cardsOf(a.root)], [2, ['gone-1'], []]);
+  // the waits are over
+  const b = await rig(t, { script: { plans: PLANS }, deps: { ...deps, limitMaxWaits: 0 } });
+  const m = failing(b.ctx, [DOWN]);
+  let asked = null;
+  t.after(answerWhenAsked(b.root, 1, { before: (q) => { asked = { ...q, started: m.n }; } }));
+  assert.equal(await runStep(b.ctx, 'slice'), 'done');
+  assert.deepEqual([asked.started, asked.autoOk], [1, false]);
+  assert.match(asked.question, /could not reach the API/);
+  assert.ok(asked.details.includes(`last API error: ${REACH}`), asked.details.join('\n'));
+  assert.doesNotMatch([asked.question, asked.context, ...asked.details].join('\n'), /exit 1|failed twice|ended with an error/);
+  // in both languages; and any other card of a session that failed names its last API error beside its end
+  for (const lang of ['en', 'ru']) {
+    const h = haltQuestion('session', { phase: '5', lang, autoOk: true, facts: { variant: 'network', ended: 'exit 1', why: `the API could not be reached in the waits allowed: ${REACH}`, apiError: REACH } });
+    assert.match(h.context, lang === 'ru' ? /интернет.*DNS.*прокси/ : /internet.*DNS.*proxy/);
+    assert.equal(h.autoOk, undefined);
+    assert.doesNotThrow(() => laneQuestion({ ...h, phase: '5', id: 'ask-1', lang }));
+  }
+  const other = haltQuestion('session', { phase: '5', facts: { ended: 'exit 1', apiError: 'API Error: 529 Overloaded' } });
+  assert.deepEqual(other.details.slice(0, 2), ['ended: exit 1', 'last API error: API Error: 529 Overloaded']);
 });
 
 // v0.13.2: the owner's word of 2026-11-20: turbo may take «Try again» itself on the card of a step whose session crashed, ran

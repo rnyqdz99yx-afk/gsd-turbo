@@ -16,6 +16,7 @@ import { integrateMain } from '../lib/integrate.mjs';
 import { generatedIn, runList, settleGenerated } from '../lib/list-merge.mjs';
 import { processAlive } from '../lib/merge-lock.mjs';
 import { runDir } from '../lib/paths.mjs';
+import { clearOwnerStop, writeOwnerStop } from '../lib/autostart.mjs';
 import { readQuestions } from '../lib/questions.mjs';
 import { answerQuestion } from '../lib/answers.mjs';
 import { readLaneStatus } from '../lib/run-status.mjs';
@@ -321,6 +322,29 @@ test('a command that fails on a conflict: the conflict is there again for the re
   assert.ok(r.merging(), 'the merge waits uncommitted');
   assert.equal(r.p.inSlot('show', `:${PIN}`), theirs.trimEnd());
   assert.equal(loadBuildState(runDir(r.p.slot), '5').refreshing, undefined);
+});
+
+// (each of the two runs of a command may take ten minutes)
+test('the owner\'s stop during the first of a command\'s two runs: the second is not started, the conflict is there again, and the next run of the build settles it (0.13.7)', { timeout: 60000 }, async (t) => {
+  const ran = path.join(tmpDir('ran'), 'n');
+  const r = await rig(t, { tool: `require('fs').appendFileSync(${JSON.stringify(ran)}, 'x');\nAtomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);\n${TOOL}` });
+  const stop = setInterval(() => {
+    if (!fs.existsSync(ran)) return;
+    clearInterval(stop);
+    writeOwnerStop(r.ctx.control);
+  }, 15);
+  t.after(() => clearInterval(stop));
+  assert.equal(await runStep(r.ctx, 'close'), 'paused', r.log());
+  assert.equal(fs.readFileSync(ran, 'utf8'), 'x', r.log());
+  assert.deepEqual([r.sessions().length, readQuestions(r.p.slot, '5').length], [0, 0]);
+  assert.ok(r.merging(), 'the merge waits uncommitted');
+  assert.equal(r.p.inSlot('ls-files', '-u', '--', PIN).split('\n').length, 3, 'in conflict, as git left it');
+  assert.equal(loadBuildState(runDir(r.p.slot), '5').refreshing, undefined);
+  assert.doesNotMatch(r.log(), /could not be settled/);
+  clearOwnerStop(r.ctx.control);
+  assert.equal(await runStep(r.ctx, 'close'), 'done', r.log());
+  assert.deepEqual([fs.readFileSync(ran, 'utf8'), r.sessions().length], ['xxx', 0], r.log());
+  assert.deepEqual(r.pin(), TRUTH(r));
 });
 
 test('the resolver committed the merge itself: the file goes into a commit of the list on top of it', async (t) => {

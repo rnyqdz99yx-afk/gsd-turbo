@@ -67,6 +67,11 @@ test('v0.13.4: the keys ssh makes, a .netrc and Terraform\'s state are forbidden
   for (const file of ['example.env', 'docker/app.example.env', 'app-sample.env', 'x.template.env', 'id_rsa.pub', '.ssh/id_ed25519.pub', 'src/id_rsa_loader.py', 'src/id_rsa.js', 'docs/netrc.md', 'main.tf', 'src/tfstate.js', 'src/env.js']) assert.equal(forbiddenName(file), null, file);
 });
 
+test('v0.13.7: Terraform code named for the state it sets up is no state (its lines are still scanned); a state under any other ending is one', () => {
+  for (const file of ['infra/s3.tfstate.tf', 'S3.TFSTATE.TF', 'backend.tfstate.dev.tf']) assert.equal(forbiddenName(file), null, file);
+  for (const file of ['s3.tfstate', 's3.tfstate.tf.bak', 's3.tf.tfstate', 's3.tfstate.json']) assert.deepEqual([forbiddenName(file), nameIsSoft(file)], ['forbidden name *.tfstate', false], file);
+});
+
 test('#20: the committed .env templates are no forbidden names (their lines are still scanned); every other .env* name is', () => {
   for (const file of ['.env.example', 'app/.env.sample', '.env.template', 'cfg/.env.dist', '.ENV.Example']) assert.equal(forbiddenName(file), null, file);
   for (const file of ['.env', '.env.local', '.env.production', '.env.example.local', '.env.local.example', '.env.examples', '.env.example.bak', '.env-example', '.envrc']) {

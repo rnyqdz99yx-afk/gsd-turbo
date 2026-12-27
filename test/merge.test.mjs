@@ -12,6 +12,7 @@ import { readLaneStatus } from '../lib/run-status.mjs';
 import { readInbox } from '../lib/inbox.mjs';
 import { readQuestions } from '../lib/questions.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
+import { oldGit } from './helpers/old-git.mjs';
 import { ISOLATED, gitIn } from './helpers/slots.mjs';
 import { PHASE_DIR, fakeDigest, fakeGsd } from './helpers/lane-merge.mjs';
 import { quietCommits, restampDigest, verificationFingerprint, mergeFile } from '../lib/merge.mjs';
@@ -690,6 +691,27 @@ test('a git lock held in the main checkout: the merge waits for the next check, 
   assert.equal(p.inMain('rev-list', '--merges', '--count', 'HEAD'), '0');
   fs.rmSync(lock);
   assert.equal((await mergeReady(mergeCtx(p, at(6)).ctx, laneOf(p))).outcome, 'merged');
+});
+
+// (an old git leaves MERGE_HEAD there, which its merge --abort cannot take back under that lock; with a file of the main branch's own left
+// out of the merge it is no commit the record knows, and every later check waited for a merge nobody had begun)
+test('the same with an old git, which names no lock: the wait names it, and no merge stands in the main checkout', async () => {
+  for (const stash of [false, true]) {
+    const p = laneProject();
+    finishPhase(p, { code: { 'src/feature.js': 'export const feature = 1;\n', '.planning/turbo/answers/p1.md': 'not the lane\'s\n' } });
+    reportReady(p);
+    const lock = path.join(p.root, '.git', 'index.lock');
+    fs.writeFileSync(lock, '');
+    const m = mergeCtx(p);
+    m.ctx.deps.gitAt = oldGit(p.git, { stash });
+    const r = await mergeReady(m.ctx, laneOf(p));
+    assert.deepEqual([r.outcome, /\.git\/index\.lock/.test(r.reason)], ['wait', true], r.reason);
+    assert.equal(fs.existsSync(path.join(p.root, '.git', 'MERGE_HEAD')), false);
+    fs.rmSync(lock);
+    const done = await mergeReady(m.ctx, laneOf(p));
+    assert.equal(done.outcome, 'merged', done.reason);
+    assert.equal(readMain(p, 'src/feature.js'), 'export const feature = 1;\n');
+  }
 });
 
 test('a merge git refuses names what is in the way: the untracked files, at most five, or the files in conflict', async () => {

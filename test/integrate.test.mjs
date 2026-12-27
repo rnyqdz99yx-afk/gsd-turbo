@@ -5,8 +5,9 @@ import path from 'node:path';
 import { PHASE_DIR, finishPhase, laneProject } from './helpers/lane-merge.mjs';
 import { IntegrateRefused, SHARED_PLANNING, codeAhead, droppedLine, holdFile, hunkEntries, integrateFile, integrateMain, missingHunks, phaseRequirementIds, readyRecord, requirementsLost, roadmapLost } from '../lib/integrate.mjs';
 import { runPhaseCommand } from '../lib/cli-phase.mjs';
-import { readJson } from '../lib/fsx.mjs';
+import { readJson, writeJsonAtomic } from '../lib/fsx.mjs';
 import { phaseNotes } from '../lib/inbox.mjs';
+import { oldGit } from './helpers/old-git.mjs';
 
 const read = (dir, rel) => fs.readFileSync(path.join(dir, ...rel.split('/')), 'utf8');
 const merging = (dir) => fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD'));
@@ -63,6 +64,72 @@ test('main moved: merged into the phase branch; a STATE.md both sides changed ta
   assert.equal(read(p.slot, 'src/other.js'), 'export const other = 2;\n');
   assert.equal(read(p.slot, 'src/feature.js'), 'export const feature = 1;\n');
   assert.equal(merging(p.slot), false);
+});
+
+// (an old git writes MERGE_HEAD before it finds the index held, and merges nothing: the next call took that for a merge with no
+// conflict, committed it, and the phase's branch said it held the main branch while every change of it was missing)
+test('an old git whose merge a held lock stopped: refused as with a new git, no merge is left, and the next call takes the main branch in', () => {
+  const p = laneProject();
+  finishPhase(p);
+  p.writeMain('src/other.js', 'export const other = 2;\n');
+  p.commitMain('feat: phase 2');
+  const was = p.inSlot('rev-parse', 'HEAD');
+  const lock = path.join(p.slot, '.git', 'index.lock');
+  // held from the merge on: what integrate writes before it found the index free
+  const git = oldGit((dir, args, o) => p.git(dir, args, o));
+  const held = (dir, args, o) => {
+    if (args[0] === 'merge' && args.includes('--no-ff')) fs.writeFileSync(lock, '');
+    return git(dir, args, o);
+  };
+  assert.throws(() => integrateMain(p.slot, '3', { git: held }), (e) => e instanceof IntegrateRefused && /did not start: .*Unable to write index/.test(e.message));
+  assert.deepEqual([merging(p.slot), p.inSlot('rev-parse', 'HEAD'), fs.existsSync(lock)], [false, was, true]);
+  fs.unlinkSync(lock);
+  const r = integrateMain(p.slot, '3', { git: p.git });
+  assert.deepEqual([r.state, read(p.slot, 'src/other.js')], ['merged', 'export const other = 2;\n']);
+});
+
+// (the same merge met by the NEXT call: a slot turbo 0.13.6 left so before the update, or a process that ended between git's refusal and
+// the clean-up. It was committed as a merge without a conflict, and merging that phase took the main branch's file away)
+test('a merge an old git never made, left behind by the call before: it is made anew; somebody else\'s merge is refused as ever', () => {
+  // planning: the call before had taken a shared planning file from the main branch already
+  for (const planning of [false, true]) {
+    const p = laneProject();
+    finishPhase(p);
+    p.writeMain('src/other.js', 'export const other = 2;\n');
+    p.writeMain('.planning/STATE.md', '# State\n\nStatus: Phase 2 complete\n');
+    const tip = p.commitMain('feat: phase 2');
+    const lock = path.join(p.slot, '.git', 'index.lock');
+    const old = oldGit((dir, args, o) => p.git(dir, args, o));
+    let ended = false;
+    const cut = (dir, args, o) => {
+      if (ended) throw new Error('the process was ended');
+      if (args[0] !== 'merge' || !args.includes('--no-ff')) return old(dir, args, o);
+      fs.writeFileSync(lock, '');
+      ended = true;
+      return old(dir, args, o);
+    };
+    assert.throws(() => integrateMain(p.slot, '3', { git: cut }), /the process was ended/);
+    fs.unlinkSync(lock);
+    assert.deepEqual([merging(p.slot), readJson(integrateFile(p.slot, '3')).state], [true, 'merging']);
+    if (planning) p.inSlot('checkout', tip, '--', '.planning/STATE.md');
+    const r = integrateMain(p.slot, '3', { git: p.git });
+    assert.deepEqual([r.state, r.base, merging(p.slot)], ['merged', tip, false]);
+    assert.equal(p.inSlot('diff', '--name-only', tip, 'HEAD', '--', 'src/other.js'), '', 'the main branch\'s file is in the lane as the main branch has it');
+    assert.equal(p.inSlot('rev-parse', 'HEAD^2'), tip);
+    assert.ok(readyRecord(p.slot, '3', { base: tip }).head);
+  }
+  // the record says merging, and the merge that stands there is of another commit
+  const p = laneProject();
+  finishPhase(p);
+  p.writeMain('src/other.js', 'export const other = 2;\n');
+  p.commitMain('feat: phase 2');
+  integrateMain(p.slot, '3', { git: p.git });
+  const rec = readJson(integrateFile(p.slot, '3'));
+  writeJsonAtomic(integrateFile(p.slot, '3'), { ...rec, state: 'merging' });
+  const theirs = p.inSlot('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'theirs');
+  fs.writeFileSync(path.join(p.slot, '.git', 'MERGE_HEAD'), `${theirs}\n`);
+  assert.throws(() => integrateMain(p.slot, '3', { git: p.git }), (e) => e instanceof IntegrateRefused && /is in progress that turbo-run integrate did not start/.test(e.message));
+  assert.equal(merging(p.slot), true);
 });
 
 test('a conflict in code stays for the lane; after it resolves and stages the file, a second run commits the merge', () => {

@@ -214,10 +214,21 @@ test('research a decision of CONTEXT.md hands to the phase\'s research counts; t
   assert.equal(ask('</decisions>\n<deferred>\n- **D-20:** The export needs research.\n\n### Open for research\n\n- later things\n</deferred>\n<decisions>').yes, false);
 });
 
+test('«TBD by research» and «needs to be researched» ask for research, in the log and in a decision; the same words with a «not» or a «none» do not (0.13.7)', () => {
+  const ask = (text) => needsResearch(readPhaseInfo(project({ phases: [{ n: 5, goal: 'Tidy the page' }], files: { 'phases/05-tidy/05-CONTEXT.md': `# Context\n\n<decisions>\n- **D-01:** ${text}\n</decisions>\n` } }), 5)).yes;
+  const open = ['Quotas: TBD by research.', 'The quota is tbd in the research.', 'Quotas: TBD by the phase\'s research.', 'The quota needs to be researched.', 'Квоты нужно исследовать.', 'Предел предстоит исследовать.', 'The page does not need research; the quota needs to be researched.', 'Шрифт не нужно исследовать, а квоты нужно исследовать.'];
+  for (const yes of open) assert.deepEqual([ask(yes), logWith(yes).needsResearchItems.length], [true, 1], yes);
+  for (const yes of ['None here: the quota is TBD by research.', 'None. The quota needs to be researched.', 'Нет. Квоты нужно исследовать.']) assert.equal(logWith(yes).needsResearchItems.length, 1, yes);
+  for (const no of ['The layout does not need to be researched.', 'The layout doesn\'t need research.', 'The layout does not need any further research.', 'Nothing needs to be researched.', 'No research needed.', 'The price is TBD.', 'Шрифт не нужно исследовать.', 'Шрифт исследовать не нужно.', 'Не нужно исследование заголовков.']) assert.equal(ask(no), false, no);
+  for (const no of ['Nothing needs to be researched.', 'None needs to be researched.', 'None. The layout does not need to be researched.', 'No research needed: the layout does not need it.', 'None: nothing here needs to be researched.', 'Нет: шрифт не нужно исследовать.']) assert.deepEqual(logWith(no).needsResearchItems, [], no);
+  // (nobody has looked: that is no «none»)
+  for (const yes of ['None has been researched.', 'Nothing has been researched yet.']) assert.equal(logWith(yes).needsResearchItems.length, 1, yes);
+});
+
 test('one line of 200 KB takes no time, a rule with blanks behind it and a word without an end among them', () => {
   const long = (x) => x.repeat(Math.ceil(2e5 / x.length));
   const at = Date.now();
   for (const line of [`---${long(' ')}x`, `${long('- ')}x`, `<${long('a')}`, `None${long(' ')}x`, `none ${long('to ')}x`]) assert.equal(logWith(line).needsResearchItems.length, 1);
-  for (const word of ['исследовани', 'исследование ', "phase's ", 'research ', 'left to the ', 'решит ']) assert.equal(needsResearch({ contextText: `- **D-01:** ${long(word)}` }).yes, false, word);
+  for (const word of ['исследовани', 'исследование ', "phase's ", 'research ', 'left to the ', 'решит ', 'tbd by ', 'not need to be ', 'not need any more ', 'nothing needs ', 'не нужно ']) assert.equal(needsResearch({ contextText: `- **D-01:** ${long(word)}` }).yes, false, word);
   assert.ok(Date.now() - at < 5000, `${Date.now() - at} ms`);
 });

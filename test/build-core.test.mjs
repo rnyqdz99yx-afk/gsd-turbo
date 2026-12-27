@@ -81,6 +81,45 @@ test('stepSession runs a role under a machine slot and records its cost', async 
   assert.deepEqual(slots, []);
 });
 
+// #69: the verifier's test run could not end within its two hours; the next session was told nothing and was about to begin it again
+test('each session is told its time limit; the one after a session turbo ended is told so, once, and where its record lies (#69)', async (t) => {
+  const { root, ctx, lines } = await opened(t);
+  const prompts = [];
+  const ends = [];
+  let n = 0;
+  ctx.deps.runSession = async (o) => {
+    prompts.push(o.prompt);
+    o.onStart({ sessionId: `cut-${++n}`, pid: 4000 + n, transcript: path.join(root, `cut-${n}.jsonl`) });
+    return { sessionId: `cut-${n}`, isError: true, exitCode: 1, result: null, accountStop: null, usage: {}, wallMs: 1, ...ends.shift() };
+  };
+  const again = (over = {}) => stepSession(ctx, { ...review(root), ...over });
+  const session = () => ctx.state.steps.review.session;
+  ends.push({ timedOut: true, waiting: 'a background command still running: npx vitest run (task b1)', left: ['4711 node'] });
+  await again();
+  assert.match(prompts[0], /^x\n\nTime limit: turbo ends this session 120 minutes after it began \(it is \d\d:\d\d by this computer's clock; [^\n]*split a long test run into parts[^\n]*\n$/);
+  assert.deepEqual(session().cut, { why: 'limit', min: 120, waiting: 'a background command still running: npx vitest run (task b1)' });
+  assert.ok(lines.some((l) => l.endsWith('warn: the reviewer session is over, and turbo could not end what it had started: 4711 node')), lines.join('\n'));
+  // the next one, which goes silent
+  ends.push({ stalled: true, waiting: null });
+  await again();
+  const record = path.join(root, 'cut-1.jsonl').split(path.sep).join('/');
+  assert.ok(prompts[1].startsWith(`x\n\nAn earlier session had this same job: turbo ended it at its time limit of 120 minutes, without its answer, while it waited for a background command still running: npx vitest run (task b1). The commands it had started were ended with it. Its record is ${record} (`), prompts[1]);
+  assert.match(prompts[1], /A run that did not finish in its time will not finish in yours: split it\.\nTime limit: /);
+  assert.equal(session().after, 'limit', 'turbo-run status says it');
+  ends.push({ isError: false, exitCode: 0, result: 'done' });
+  await again();
+  assert.match(prompts[2], /: turbo ended it after 15 minutes of silence, without its answer\. The commands/);
+  assert.equal(prompts[2].includes('split it.'), false);
+  // that one ended by itself: the next look of the review has nothing to be told; nor has a session with another job
+  await again();
+  assert.equal(prompts[3].includes('An earlier session'), false);
+  assert.equal(session().after, undefined);
+  ends.push({ timedOut: true });
+  await again();
+  await again({ key: '5-fix-review', role: 'fixer' });
+  assert.equal(prompts.at(-1).includes('An earlier session'), false);
+});
+
 // #35 (turbo 0.11.10; journal 2026-12-05 02:55Z): a session the account's usage limit stopped napped until the time
 // Claude Code named, though the owner had renewed the limit minutes after; nothing could end the wait. turbo-run
 // limit-reset writes the owner's word (lib/limit-reset.mjs); the nap looks for it every few seconds. Here a session the

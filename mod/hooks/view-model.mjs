@@ -158,6 +158,8 @@ const VIEW_WORDS = {
     fixRound: (k) => `fix round ${k}`,
     // #01122: a build step's session (buildRows' Now row): its age, never read as the time of the action beside it
     sessionRuns: (d) => `session running ${d}`,
+    // #69: what the one before it with the same job was ended for (lib/build.mjs endedPid)
+    sessionAfter: { limit: 'second start: the session before it reached its time limit', silence: 'second start: the session before it had gone silent', stop: 'started anew: the session before it was ended with the build' },
     // #01122 look: one build lane's parts row (buildBlock): its label and the count beside the bar
     partsHead: 'Slices',
     partsCount: (m, n) => `${m} of ${n}`,
@@ -291,6 +293,7 @@ const VIEW_WORDS = {
     gapRound: (k) => `круг доработки ${k}`,
     fixRound: (k) => `круг исправлений ${k}`,
     sessionRuns: (d) => `сессия идёт ${d}`,
+    sessionAfter: { limit: 'начата заново: прошлая сессия упёрлась в свой лимит времени', silence: 'начата заново: прошлая сессия замолчала', stop: 'начата заново: прошлую остановили вместе со сборкой' },
     partsHead: 'Части',
     partsCount: (m, n) => `${m} из ${n}`,
     helpersDone: (n, more) => `${more ? 'ещё ' : ''}${n} ${ruPlural(n, 'помощник закончил', 'помощника закончили', 'помощников закончили')}`,
@@ -905,7 +908,7 @@ export function buildRows(build, lang, { lead = false } = {}) {
   const s0 = build.session;
   if (!over && s0 && typeof s0 === 'object') {
     const runs = Number.isFinite(s0.elapsedMs) ? fmtDuration(t, s0.elapsedMs) : null;
-    rows.push([`${t.nowHead}: ${s0.fixing === 'review' ? `${t.now.agent['gsd-code-fixer']} · ` : ''}${doingWords(t, s0.action ?? null)}`, runs ? t.sessionRuns(runs) : null].filter(Boolean).join(' · '));
+    rows.push([`${t.nowHead}: ${s0.fixing === 'review' ? `${t.now.agent['gsd-code-fixer']} · ` : ''}${doingWords(t, s0.action ?? null)}`, runs ? t.sessionRuns(runs) : null, t.sessionAfter[s0.after]].filter(Boolean).join(' · '));
   }
   if (!over) rows.push(...besideRows(t, build).map((r) => `${t.nowHead}: ${r}`));
   return [...rows, ...sliceRows(t, build, over)];
@@ -972,7 +975,7 @@ export function buildBlock(build, lang, { columns = null, lead = false } = {}) {
   const s0 = build.session;
   if (s0 && typeof s0 === 'object') {
     const runs = Number.isFinite(s0.elapsedMs) ? fmtDuration(t, s0.elapsedMs) : null;
-    rows.push({ label: label(t.nowHead), body: [s0.fixing === 'review' ? t.now.agent['gsd-code-fixer'] : null, doingWords(t, s0.action ?? null), runs ? t.sessionRuns(runs) : null].filter(Boolean).join(' · '), tone: null });
+    rows.push({ label: label(t.nowHead), body: [s0.fixing === 'review' ? t.now.agent['gsd-code-fixer'] : null, doingWords(t, s0.action ?? null), runs ? t.sessionRuns(runs) : null, t.sessionAfter[s0.after]].filter(Boolean).join(' · '), tone: null });
   }
   besideRows(t, build).forEach((body, i) => rows.push({ label: label(!s0 && i === 0 ? t.nowHead : ''), body, tone: null }));
   if (typeof build.limitAt === 'string' && build.limitAt) rows.push({ label: '', body: t.slicesLimit(build.limitAt, build.limitBlind, build.limitSince, build.limitOutage), tone: 'warn' });

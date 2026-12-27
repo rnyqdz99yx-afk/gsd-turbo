@@ -199,7 +199,9 @@ test('slice: plans written, checked, committed', async (t) => {
   assert.deepEqual(git('show', '--name-only', '--format=', 'HEAD').split('\n').sort(), [`${REL}/05-01-PLAN.md`, `${REL}/05-02-PLAN.md`]);
   assert.deepEqual(Object.entries(ctx.state.slices).map(([id, s]) => [id, s.state]), [['05-01', 'waiting'], ['05-02', 'waiting']]);
   assert.deepEqual(ctx.state.edges, [{ from: '05-01', to: '05-02', kind: 'depends', why: '' }]);
-  assert.equal(f.calls()[0].stdin, expected);
+  const { stdin } = f.calls()[0];
+  assert.equal(stdin.slice(0, expected.length), expected);
+  assert.match(stdin.slice(expected.length), /^\nTime limit: [^\n]*\n$/, '#69');
 });
 
 test('slice: one revision by the same session, then a held card', async (t) => {

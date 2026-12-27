@@ -309,3 +309,19 @@ test('after a crash a finished goal check is kept although the audit beside it w
   assert.deepEqual(BOTH.map((x) => roles(d, x).length), [0, 1]);
   assert.match(d.read(VERIFICATION), /finished before the crash/);
 });
+
+// #69: the verifier is told what became of the one before it also when that one ran beside the review, whose record goes
+test('a goal check beside the review that was ended with its build: the next one is told so', async (t) => {
+  const d = await rig(t, { script: { reviews: [review()], verifications: [report('new')], audits: [SECURED] } });
+  const code = d.git('rev-parse', 'HEAD');
+  setStep(d.ctx.state, 'review', { state: 'running', phase: 'rereview', rounds: 1, since: code, open: [], findings: [], seen: [] });
+  setStep(d.ctx.state, 'verify', { beside: { code, before: null }, session: { id: 'x', key: '5-verify', pid: 999999, transcript: null, at: new Date().toISOString() } });
+  d.write(VERIFICATION, 'half a rep');
+  atReview(d);
+  attendOnce(t, d.root, () => roles(d, 'gsd-verifier').length > 0);
+  await runBuild({ root: d.root, phase: '5', resume: true, deps: d.deps });
+  const calls = d.f.calls();
+  const says = (agent) => calls.filter((c) => c.argv.includes(agent)).map((c) => c.stdin.includes('An earlier session had this same job: it was ended when the build was stopped'));
+  assert.deepEqual(says('gsd-verifier'), [true], d.log());
+  assert.equal([...says('gsd-security-auditor'), ...says('gsd-code-reviewer')].includes(true), false);
+});

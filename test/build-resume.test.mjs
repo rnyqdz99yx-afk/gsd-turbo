@@ -69,6 +69,7 @@ test('a crash after one merge keeps it; the slice that was running is salvaged a
   const told = r.f.calls().filter((c) => c.stdin.includes('An earlier session had this same job: it was ended when the build was stopped')).map((c) => /plan (05-\d+),/.exec(c.stdin)?.[1]);
   assert.ok(told.includes('05-02') && !told.includes('05-01'), told.join(' '));
   assert.equal(told.filter((x) => x === '05-02').length, 1);
+  assert.ok(r.f.calls().some((c) => /look at its end for how far it came and what took its time\. What it ran was about its own worktree, which is gone/.test(c.stdin)));
   assert.equal(merges(r), 4);
   const after = loadBuildState(runDir(r.root), '5');
   for (const step of ['begin', 'slice', 'build', 'review', 'verify', 'close']) assert.ok(['done', 'skipped'].includes(after.steps[step]?.state), step);

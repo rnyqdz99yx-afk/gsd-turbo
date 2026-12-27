@@ -252,6 +252,8 @@ test('red tests say what is done about them now: run again alone, a fix that wai
   };
   const red = { after: '05-01' };
   assert.deepEqual(words({ red: { ...red, aloneBeside: true, runsAlone: true } }), ['tests red, running them again alone', 'тесты красные, прогоняю их ещё раз отдельно']);
+  // (0.13.10: green there, and every test is run once more: up to the whole time limit, not «alone»)
+  assert.deepEqual(words({ red: { ...red, tries: 1, runsAlone: 'full' } }), ['tests red but green alone, running all tests once more', 'тесты красные, а отдельно зелёные, прогоняю все тесты ещё раз']);
   assert.deepEqual(words({ red: { ...red, aloneBeside: true } }), ['tests red, the fix waits for the slices being built', 'тесты красные, починка ждёт, пока соберутся начатые куски']);
   assert.deepEqual(words({ red: { ...red, tries: 1, fixing: true } }), ['tests red, fixing', 'тесты красные, чиню']);
   assert.deepEqual(words({ red, s2: { pid: null, built: ago(4) } }), ['tests red, fixing', 'тесты красные, чиню'], 'no slice is being built: the fixer is next');
@@ -372,6 +374,24 @@ test("#01122: a build step's session says its time as the session's, and a fixer
   const [en, ru] = ['en', 'ru'].map((lang) => ['limit', 'silence', 'stop'].map((after) => nowRow({ lanes: [{ build: { ...reviewer.lanes[0].build, session: { ...reviewer.lanes[0].build.session, after } } }] }, lang)));
   assert.deepEqual(en, ['started anew: the session before it reached its time limit', 'started anew: the session before it had gone silent', 'started anew: the session before it was ended with the build'].map((x) => Array(2).fill(`Now: reading src/a.js · session running 3m · ${x}`)));
   assert.deepEqual(ru, ['начата заново: прошлая сессия упёрлась в свой лимит времени', 'начата заново: прошлая сессия замолчала', 'начата заново: прошлую остановили вместе со сборкой'].map((x) => Array(2).fill(`Сейчас: читает src/a.js · сессия идёт 3 мин · ${x}`)));
+  // (0.13.10) so does a builder's: its slice's row had its age alone, and only the log told of the two hours before
+  const sliceRow = (view, lang = 'en') => [buildRows(view.lanes[0].build, lang), pane.buildRows(view.lanes[0].build, lang)].map((rows) => rows.find((r) => r.includes('05-02')) ?? null);
+  const builder = (more, s2 = {}) => {
+    const p = buildLaneProject({ s2 });
+    const file = path.join(p.root, '.planning', 'turbo', 'run', 'build-p5.json');
+    const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    Object.assign(state.slices['05-02'].sessions[0], more);
+    fs.writeFileSync(file, JSON.stringify(state));
+    return viewOf(p);
+  };
+  assert.deepEqual(sliceRow(builder({ after: 'limit' })), Array(2).fill('  05-02 · building · editing src/b.js · 6m · session started anew: the session before it reached its time limit'));
+  assert.deepEqual(sliceRow(builder({ after: 'silence' }), 'ru'), Array(2).fill('  05-02 · собирается · правит src/b.js · 6 мин · сессия начата заново: прошлая сессия замолчала'));
+  assert.deepEqual(sliceRow(builder({ after: 'stop' }), 'ru'), Array(2).fill('  05-02 · собирается · правит src/b.js · 6 мин · сессия начата заново: прошлую остановили вместе со сборкой'));
+  // a first start says nothing of it, nor one that is over (built), nor one that has not begun
+  for (const v of [builder({}), builder({ after: 'limit' }, { pid: null, built: ago(4) }), builder({ after: 'limit' }, { state: 'dispatched' })]) {
+    assert.equal(v.lanes[0].build.slices[0].after, undefined);
+    assert.ok(sliceRow(v).every((r) => r && !r.includes('anew')), sliceRow(v)[0]);
+  }
   // the review's fixer (lib/build.mjs stepReview: role fixer, step review)
   const fixer = viewOf(buildLaneProject({ step: 'review', role: 'fixer', review: { phase: 'fix', rounds: 0 } }));
   assert.equal(fixer.lanes[0].build.session.fixing, 'review');

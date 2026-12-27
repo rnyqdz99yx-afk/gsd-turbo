@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { SESSION, entry, usage, writeSession } from './helpers/transcripts.mjs';
 import { fakeClaude } from './helpers/fake-claude.mjs';
@@ -434,20 +436,85 @@ test('#69 a program that cannot be started, or that is ended before it has begun
   const half = path.join(a.dir, 'half.exe');
   fs.writeFileSync(half, '');
   await assert.rejects(a.run('works', {}, { bin: { cmd: half, prefix: [], shell: false } }), /failed to start: EFTYPE/);
-  const early = (end) => {
-    let holder;
-    return (cmd, args, opts) => holdSession(cmd, args, opts, {
-      note: path.join(a.dir, 'early'),
-      open: (o) => openJob({ ...o, spawn: (...x) => (holder = spawn(...x)) }),
-      spawn: (...x) => {
-        const relay = spawn(...x);
-        const send = relay.send.bind(relay);
-        relay.send = () => (end === 'relay' ? relay.kill() : holder.kill()) && send({ cmd: 'x' }, () => {});
-        return relay;
-      },
-    });
+  // (0.13.10) the program is there and did not begin: it starts once more, by itself. times: how many starts are ended so
+  const early = (b, end, times) => {
+    const starts = [];
+    const hold = (cmd, args, opts, more) => {
+      let holder;
+      starts.push(more.kept);
+      return holdSession(cmd, args, opts, {
+        ...more,
+        note: path.join(b.dir, 'early'),
+        open: (o) => openJob({ ...o, spawn: (...x) => (holder = spawn(...x)) }),
+        spawn: (...x) => {
+          const relay = spawn(...x);
+          const send = relay.send.bind(relay);
+          if (starts.length <= times) relay.send = () => (end === 'relay' ? relay.kill() : holder.kill()) && send({ cmd: 'x' }, () => {});
+          return relay;
+        },
+      });
+    };
+    return { starts, hold };
   };
-  for (const end of ['relay', 'holder']) await assert.rejects(a.run('works', {}, { hold: early(end) }), /failed to start: /, end);
+  for (const end of ['relay', 'holder']) {
+    const b = leaver(t);
+    const once = early(b, end, 1);
+    const told = [];
+    const r = await b.run('ends', { onStart: (s) => told.push(s.pid) }, { hold: once.hold });
+    assert.deepEqual([r.result, r.exitCode, r.isError, once.starts.length, told], ['done', 0, false, 2, [b.pid('claude')]], end);
+  }
+  // never without an end: ended so again, it is the error it was
+  const c = leaver(t);
+  const always = early(c, 'relay', Infinity);
+  await assert.rejects(c.run('works', {}, { hold: always.hold }), /failed to start: it was ended before it had begun/);
+  assert.deepEqual([always.starts.length, c.pid('claude')], [2, 0]);
+});
+
+// (0.13.10) a second start beside a first one that lives would be two sessions in one folder
+test('a session lost before its first word starts again once, and only when nothing of its first start is left', { timeout: 60000 }, async () => {
+  const dir = tmpDir('again');
+  // pid: the program had begun, and had said nothing or (word) its first line
+  const run = (left, { pid = 0, lost = true, word = '', code = 1 } = {}) => {
+    const seen = [];
+    const hold = async () => {
+      const held = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), release: async (whole) => { seen.push(`release ${whole}`); await sleep(50); seen.push('released'); return left; } });
+      seen.push('start');
+      setTimeout(() => {
+        if (pid) Object.assign(held, { pid }).emit('spawn');
+        held.stdout.write(word);
+        setTimeout(() => {
+          held.lost = lost;
+          if (!pid) return held.emit('error', new Error('it was ended before it had begun'));
+          held.emit('exit', code);
+          return held.emit('close');
+        }, 30);
+      }, 10);
+      return held;
+    };
+    return { seen, done: runSession({ cwd: dir, prompt: 'x', env: { ...process.env, CLAUDE_CONFIG_DIR: dir } }, { bin: { cmd: process.execPath, prefix: [], shell: false }, hold }) };
+  };
+  const once = ['start', 'release true', 'released'];
+  const never = /failed to start: it was ended before it had begun/;
+  const alive = run(['4711 claude']);
+  await assert.rejects(alive.done, never);
+  assert.deepEqual(alive.seen, once);
+  const gone = run([]);
+  await assert.rejects(gone.done, never);
+  assert.deepEqual(gone.seen.slice(0, 4), [...once, 'start'], 'the first is over before the second begins');
+  assert.equal(gone.seen.filter((x) => x === 'start').length, 2);
+  // the program had its pid already, and had not said a word
+  const begun = run([], { pid: 4711 });
+  assert.deepEqual([(await begun.done).exitCode, begun.seen], [1, [...once, ...once]]);
+  const stays = run(['4711 claude'], { pid: 4711 });
+  assert.deepEqual([(await stays.done).left, stays.seen], [['4711 claude'], once]);
+  // one that had begun its work, and one that ended by itself, are what they were: a failed try
+  const worked = run([], { pid: 4711, word: `${JSON.stringify({ type: 'system', subtype: 'init', session_id: SESSION })}\n` });
+  assert.deepEqual([(await worked.done).sessionId, worked.seen], [SESSION, once]);
+  const own = run([], { pid: 4711, lost: false });
+  assert.deepEqual([(await own.done).exitCode, own.seen], [1, once]);
+  // the machine goes down: a start into that ends in another way, and the build counts no try for this one (endedByShutdown)
+  const down = run([], { pid: 4711, code: 0xC000013A });
+  assert.deepEqual([(await down.done).exitCode, down.seen], [0xC000013A, once]);
 });
 
 test('#69 the exit code of a session is its own: with a busy build, and when a shutdown takes its holder first', { skip: windowsOnly, timeout: 60000 }, async (t) => {

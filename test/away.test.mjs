@@ -221,6 +221,16 @@ test('review I5: the summary counts a lane the supervisor stopped alone, never a
   writeLaneStatus(root, '32', 'needs-owner', { reason: 'owner question 32-09-t2' });
   const s = backSummary({ root, phases: PHASES, sup: { lanes: { 1: { key: '1', job: 'phase', phase: '32' }, 2: { key: '2', job: 'phase', phase: '33', halted: { why: 'noProgress', at: T0.toISOString() } } } }, now: later(5), commits: () => [] });
   assert.deepEqual(s.failures, [{ phase: '33', status: 'stopped', reason: 'noProgress' }]);
+  // (0.13.10: the page said the supervisor's own word for the reason, «phase 33 — network») in the words its notice has
+  const line = (why, lang, o) => formatBack({ ...s, failures: [{ phase: '33', status: 'stopped', reason: why }] }, lang, o).split('\n').at(-1);
+  assert.equal(line('noProgress', 'en'), 'Failures: phase 33 — no progress after restarts');
+  assert.equal(line('network', 'en'), 'Failures: phase 33 — Claude Code keeps losing its connection to the API');
+  assert.equal(line('network', 'ru'), 'Сбои: фаза 33 — Claude Code всё время теряет связь с API');
+  assert.equal(line('usageLimit', 'en'), "Failures: phase 33 — the account's usage limit did not reset in the waits turbo allows");
+  assert.equal(line('usageLimit', 'ru'), 'Сбои: фаза 33 — лимит подписки не сбросился за все ожидания, которые turbo допускает');
+  assert.equal(line('untrusted', 'en', { lead: true }), 'Failures: phase 33 — Claude Code does not trust its working folder yet');
+  for (const why of ['failed', 'noProgress', 'launch', 'missing', 'untrusted', 'usageLimit', 'network']) for (const lang of ['en', 'ru']) assert.ok(!line(why, lang).endsWith(`— ${why}`), `${lang} ${why}`);
+  assert.equal(formatBack({ ...s, failures: [{ phase: '33', status: 'failed', reason: 'network' }] }, 'en').split('\n').at(-1), 'Failures: phase 33 — network', 'a session\'s own reason stands as it wrote it');
   refreshQuestions(root, '32', { now: T0 });
   const off = backSummary({ root, phases: PHASES, sup: null, now: later(6), commits: () => [] });
   assert.equal(formatBack(off, 'en'), 'Away mode was not on (turbo-run away --set turns it on).', 'the waiting questions are the pane\'s');

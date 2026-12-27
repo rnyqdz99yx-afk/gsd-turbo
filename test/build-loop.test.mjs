@@ -909,7 +909,7 @@ test('#68: a builder that could not reach the API goes on in the same session on
 test('#68: a line that cuts every answer: the session goes on after 8 of them, then the card names the API error', async (t) => {
   const LOST = "API Error: Connection lost mid-response. The response above may be incomplete.";
   const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a'), limit: 99, limitText: LOST } } });
-  Object.assign(r.ctx.deps, { limitLookMs: 5, networkLookMs: 5, apiAnswers: async () => true });
+  Object.assign(r.ctx.deps, { limitLookMs: 5, networkLookMs: 5, limitRetryMs: 30, apiAnswers: async () => true });
   let q = null;
   every(t, () => {
     q = openCard(r.root) ?? null;

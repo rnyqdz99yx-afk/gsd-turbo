@@ -109,7 +109,7 @@ function limitSessions(ctx, { results, onNap = () => {} }) {
       return results.shift();
     },
   });
-  return { resumes, naps };
+  return { resumes, naps, from: clock };
 }
 const review = (root) => ({ step: 'review', role: 'reviewer', effortKey: 'reviewer', agent: 'gsd-code-reviewer', prompt: 'x', cwd: root, key: '5-review' });
 
@@ -191,7 +191,8 @@ test('#68: a look that was wrong is not believed twice in a row; a session that 
   const WORKED = { ...DOWN, usage: { output_tokens: 5 } };
   const f = limitSessions(ctx, { results: [WORKED, DOWN, DOWN, WORKED, FINISHED], onNap: () => since.add(ctx.state.limitSince['step review']) });
   assert.equal((await stepSession(ctx, review(root))).accountStop, null);
-  assert.deepEqual(minutes(f), [1, 15, 1, 1]);
+  // (the last one is the second outage of a session that committed nothing: it waits five minutes, though the host answers)
+  assert.deepEqual(minutes(f), [1, 15, 1, 5]);
   assert.equal(lines.filter((l) => l.endsWith("it waits for the network since 2026-12-05T02:43:00.000Z and goes on in the same session after 2026-12-05T02:59:00.000Z (the API's host answers, but the session did not reach it); not counted as a try")).length, 1, lines.join('\n'));
   assert.deepEqual([...since], ['2026-12-05T02:43:00.000Z', '2026-12-05T03:00:00.000Z']);
   // not without end: each round of such a session uses tokens
@@ -200,8 +201,56 @@ test('#68: a look that was wrong is not believed twice in a row; a session that 
   for (const each of [WORKED, CUT]) {
     const g = limitSessions(ctx, { results: Array(20).fill(each) });
     assert.deepEqual((await stepSession(ctx, review(root))).accountStop, each.accountStop);
-    assert.equal(g.resumes.length, 8);
+    const at = g.resumes.map((x, i) => Math.round((x.at - (g.resumes[i - 1]?.at ?? g.from)) / 60000));
+    assert.deepEqual(at, [1, 5, 15, 30, 45, 60, 60, 60]);
   }
+});
+
+// (its eight outages were over in 17 minutes, and the card stood until the morning)
+test('#68: a line that cuts every answer for 25 minutes, or for 3 hours, and then heals: the session goes on by itself, its waits longer each time', async (t) => {
+  const { root, ctx, lines } = await opened(t);
+  ctx.deps.apiAnswers = async () => true;
+  const CUT = { ...DOWN, accountStop: { ...NET, reached: true } };
+  for (const [bad, gaps] of [[25, [1, 5, 15, 30]], [180, [1, 5, 15, 30, 45, 60, 60]]]) {
+    const seen = [];
+    const f = limitSessions(ctx, { results: [CUT], onNap: () => seen.push(JSON.stringify(ctx.state.limitOutage?.['step review'] ?? null)) });
+    const real = ctx.deps.resumeSession;
+    ctx.deps.resumeSession = async (...a) => {
+      await real(...a);
+      return +ctx.deps.now() < f.from + bad * 60000 ? CUT : FINISHED;
+    };
+    assert.equal((await stepSession(ctx, review(root))).accountStop, null, `${bad} min`);
+    assert.deepEqual(minutes(f), gaps, `${bad} min`);
+    // the first is none of a row; the view reads the others here
+    assert.deepEqual([seen[0], [...new Set(seen)].length], ['null', gaps.length], `${bad} min`);
+    assert.deepEqual(ctx.state.limitWaits, {});
+  }
+  assert.ok(lines.some((l) => l.endsWith(`step review: its session lost its connection to the API (${REACH}), outage 2 of 8 with no progress between them: it goes on in the same session at 2026-12-05T02:49:00.000Z, once the API's host answers, after 2026-12-05T02:59:00.000Z at the latest; not counted as a try`)), lines.join('\n'));
+  assert.ok(lines.some((l) => l.endsWith(`(${REACH}), outage 4 of 8 with no progress between them: it goes on in the same session at 2026-12-05T03:34:00.000Z; not counted as a try`)), lines.join('\n'));
+});
+
+test('#68: a commit of the session between two outages begins the count and the gaps again; limit-reset ends such a wait at once', async (t) => {
+  const { root, ctx, write, commit } = await opened(t);
+  ctx.deps.apiAnswers = async () => true;
+  const CUT = { ...DOWN, accountStop: { ...NET, reached: true } };
+  const f = limitSessions(ctx, { results: [CUT] });
+  const real = ctx.deps.resumeSession;
+  let n = 0;
+  ctx.deps.resumeSession = async (...a) => {
+    await real(...a);
+    n += 1;
+    if (n % 3 === 0) {
+      write('src/work.js', `module.exports = ${n};\n`);
+      commit(`fix(05): work ${n}`);
+    }
+    return n < 12 ? CUT : FINISHED;
+  };
+  assert.equal((await stepSession(ctx, review(root))).accountStop, null, 'twelve outages, never more than three of them with no progress between');
+  assert.deepEqual(minutes(f), Array(4).fill([1, 5, 15]).flat());
+  // the owner's word in the second outage's five minutes
+  const g = limitSessions(ctx, { results: [CUT, CUT, FINISHED], onNap: (clock) => { if (g.resumes.length === 1 && clock >= g.resumes[0].at + 60000) writeLimitReset(root, new Date(clock)); } });
+  assert.equal((await stepSession(ctx, review(root))).accountStop, null);
+  assert.ok(g.resumes[1].at - g.resumes[0].at < 70000, String(g.resumes[1].at - g.resumes[0].at));
 });
 
 test("#68: limit-reset ends a wait for the network as well, and a usage limit after it waits for its own reset", async (t) => {

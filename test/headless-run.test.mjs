@@ -2,12 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { SESSION, entry, usage, writeSession } from './helpers/transcripts.mjs';
 import { fakeClaude } from './helpers/fake-claude.mjs';
-import { runSession, resumeSession, buildHeadlessArgs } from '../lib/headless.mjs';
+import { runSession, resumeSession, buildHeadlessArgs, killTree } from '../lib/headless.mjs';
 import { projectKey } from '../lib/transcripts.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
+import { holdSession, openJob } from '../lib/win-job.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const sumOf = (...list) => Object.fromEntries(Object.keys(list[0]).map((k) => [k, list.reduce((n, x) => n + x[k], 0)]));
@@ -316,4 +318,97 @@ test('runSession names an API it could not reach, by the session\'s own API erro
   f.set({ isError: false, exitCode: 0, result: REACH });
   r = await runSession({ cwd, prompt: 'x', env }, deps);
   assert.deepEqual([r.accountStop, r.apiError], [null, null]);
+});
+
+// #69: Claude Code's shells are Git Bash on Windows, which starts a program through a copy of itself that is gone a moment later: no
+// parent pid leads from the session to the test run it left in the background. The stand-in: a process that starts one and ends.
+const windowsOnly = process.platform === 'win32' ? false : 'a Windows job object';
+function leaver(t) {
+  const { dir, cwd, env } = setup(t);
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  const pid = (name) => {
+    try {
+      return Number(fs.readFileSync(path.join(dir, name + '.pid'), 'utf8'));
+    } catch {
+      return 0;
+    }
+  };
+  put('left.cjs', "require('fs').writeFileSync(__dirname + '/left.pid', String(process.pid));\nsetInterval(() => {}, 1000);\n");
+  put('shell.cjs', "require('child_process').spawn(process.execPath, [__dirname + '/left.cjs'], { stdio: 'ignore', detached: true, windowsHide: true }).unref();\n");
+  // it speaks once the shell is gone and what it started is there; then the end the test asks for
+  put('claude.cjs', `const fs = require('fs');
+const out = (e) => console.log(JSON.stringify(e));
+fs.writeFileSync(__dirname + '/claude.pid', String(process.pid));
+require('child_process').spawn(process.execPath, [__dirname + '/shell.cjs'], { stdio: 'ignore', windowsHide: true }).on('exit', () => {
+  const look = setInterval(() => {
+    if (!fs.existsSync(__dirname + '/left.pid')) return;
+    clearInterval(look);
+    out({ type: 'system', subtype: 'init', session_id: '${SESSION}' });
+    if (process.argv[2] === 'ends') {
+      out({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: '${SESSION}', usage: {} });
+      process.exit(0);
+    }
+    setInterval(() => out({ type: 'assistant', session_id: '${SESSION}', message: { id: 'm', usage: {} } }), 100);
+  }, 20);
+});
+`);
+  t.after(() => {
+    for (const n of ['left', 'claude']) if (pid(n) && pidAlive(pid(n))) process.kill(pid(n), 'SIGKILL');
+  });
+  const run = (how, opts = {}, deps = {}) => runSession({ cwd, prompt: 'x', env, ...opts }, { bin: { cmd: process.execPath, prefix: [path.join(dir, 'claude.cjs'), how], shell: false }, pollMs: 100, ...deps });
+  return { dir, pid, run };
+}
+
+test('#69 a session turbo ends at its time limit takes along what it left in the background, though no parent pid leads there; its pid is its own', { skip: windowsOnly, timeout: 60000 }, async (t) => {
+  const a = leaver(t);
+  const seen = [];
+  const r = await a.run('works', { timeoutMin: 0.05, onStart: (s) => seen.push(s.pid) });
+  assert.deepEqual([r.timedOut, r.result, r.left], [true, null, []]);
+  assert.deepEqual(seen, [a.pid('claude')], 'the pid a restarted build looks for is the session\'s');
+  assert.equal(pidAlive(a.pid('left')), false, 'gone when the session is over, not some time later');
+});
+
+test('#69 a session somebody else ends leaves nothing either; one that ends by itself leaves what it started, as ever', { skip: windowsOnly, timeout: 60000 }, async (t) => {
+  const a = leaver(t);
+  const r = await a.run('works', { onStart: ({ pid }) => process.kill(pid, 'SIGKILL') });
+  assert.deepEqual([r.timedOut, r.stalled, r.isError, pidAlive(a.pid('left'))], [false, false, true, false]);
+  const b = leaver(t);
+  const done = await b.run('ends');
+  assert.deepEqual([done.result, done.exitCode, done.isError], ['done', 0, false]);
+  await sleep(500);
+  assert.equal(pidAlive(b.pid('left')), true);
+});
+
+test('#69 a build that is ended (a second stop, or a crash) leaves nothing of its sessions', { skip: windowsOnly, timeout: 60000 }, async (t) => {
+  const a = leaver(t);
+  const src = `import { runSession } from ${JSON.stringify(new URL('../lib/headless.mjs', import.meta.url).href)};
+import fs from 'node:fs';
+await runSession({ cwd: ${JSON.stringify(a.dir)}, prompt: 'x', env: { ...process.env, CLAUDE_CONFIG_DIR: ${JSON.stringify(path.join(a.dir, 'claude-home'))} }, onStart: () => fs.writeFileSync(${JSON.stringify(path.join(a.dir, 'on'))}, '') }, { bin: { cmd: process.execPath, prefix: [${JSON.stringify(path.join(a.dir, 'claude.cjs'))}, 'works'] }, pollMs: 100 });\n`;
+  fs.writeFileSync(path.join(a.dir, 'build.mjs'), src);
+  for (const end of [(pid) => killTree(pid), (pid) => process.kill(pid, 'SIGKILL')]) {
+    for (const n of ['on', 'left.pid', 'claude.pid']) fs.rmSync(path.join(a.dir, n), { force: true });
+    const build = spawn(process.execPath, [path.join(a.dir, 'build.mjs')], { stdio: 'ignore', windowsHide: true });
+    t.after(() => build.kill());
+    for (let i = 0; i < 200 && !fs.existsSync(path.join(a.dir, 'on')); i++) await sleep(100);
+    const pids = [a.pid('left'), a.pid('claude')];
+    assert.ok(pids.every((p) => p && pidAlive(p)));
+    end(build.pid);
+    for (const p of pids) assert.ok(await gone(p));
+  }
+});
+
+test('#69 what held a session together is ended under it: no session that ended well, and the next one goes without', { skip: windowsOnly, timeout: 60000 }, async (t) => {
+  const a = leaver(t);
+  const note = path.join(a.dir, 'no-job');
+  let holder;
+  const hold = (cmd, args, opts) => holdSession(cmd, args, opts, { note, open: (o) => openJob({ ...o, spawn: (...x) => (holder = spawn(...x)) }) });
+  const r = await a.run('works', { onStart: () => holder.kill() }, { hold });
+  assert.deepEqual([r.exitCode, r.isError, r.result, r.timedOut], [1, true, null, false]);
+  assert.ok(await gone(a.pid('left')));
+  assert.equal(fs.readFileSync(note, 'utf8'), 'gone');
+  assert.equal(await hold(process.execPath, [], {}), null);
+  // no PowerShell at all: null, and no note, for that costs no time
+  const none = path.join(a.dir, 'none');
+  assert.equal(await holdSession(process.execPath, [], {}, { note: none, open: (o) => openJob({ ...o, spawn: (c, ...x) => spawn('no-such-program.exe', ...x) }) }), null);
+  assert.equal(fs.existsSync(none), false);
 });

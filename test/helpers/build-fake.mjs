@@ -371,8 +371,9 @@ export async function buildRig({ project = {}, script = {}, deps = {}, made = nu
   const lines = [];
   const notified = [];
   const all = {
-    runSession: (o) => runSession(o, { bin: f.bin, pollMs: 100 }),
-    resumeSession: (id, text, o) => resumeSession(id, text, o, { bin: f.bin, pollMs: 100 }),
+    // (hold: no job object on Windows, half a second a session: test/headless-run.test.mjs has it)
+    runSession: (o) => runSession(o, { bin: f.bin, pollMs: 100, hold: async () => null }),
+    resumeSession: (id, text, o) => resumeSession(id, text, o, { bin: f.bin, pollMs: 100, hold: async () => null }),
     pollMs: 20,
     log: (l) => lines.push(l),
     notify: (config, key, vars) => {

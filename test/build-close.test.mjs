@@ -298,6 +298,49 @@ test('uat: a commit GSD ended at its time limit, with no lock left, is made agai
   await assert.rejects(runStep(o.ctx, 'uat'), /^Error: gsd-tools commit "test\(phase-5\): owner-ruled UAT rows as deferred follow-ups": commit_failed$/);
 });
 
+// A check the project runs at each commit takes longer than GSD gives a commit: the ended git leaves its lock, which is the trace of that end and
+// not its cause. The card closed itself as soon as the lock was gone, the commit was ended again, the next card came, without end.
+const oldLock = (root) => {
+  const lock = path.join(root, '.git', 'index.lock');
+  fs.writeFileSync(lock, 'DIRC');
+  fs.utimesSync(lock, new Date(Date.now() - 300000), new Date(Date.now() - 300000));
+};
+const TOO_SLOW = /this computer is too busy, or a check the project runs at each commit takes too long\. Try again saves them once more\.$/;
+// (two seconds after the first card, many times what turbo waits here before it looks at a lock again: what is open then is answered)
+function answerLater(t, root, lines, before) {
+  const seen = [];
+  every(t, () => {
+    if (!lines.some((l) => /asked ask-\d+ \(halt: /.test(l))) return false;
+    setTimeout(() => {
+      before();
+      const q = readQuestions(root, '5').find((x) => x.state === 'open');
+      if (!q) return;
+      seen.push(q);
+      answerQuestion({ root, phase: '5', id: q.id, option: 1, by: 'pane', laneRunning: true });
+    }, 2000);
+    return true;
+  });
+  return seen;
+}
+test('uat: a commit that is ended at its time limit each time and leaves its lock: one card, which stands until it is answered and blames no other git (0.13.7)', { timeout: 60000 }, async (t) => {
+  let slow = true;
+  const r = await cutCommit(t, { table: () => ({ rows: [{ pid: 1, cmd: 'node x' }], text: '' }) });
+  const { gsd } = r.ctx.deps;
+  r.ctx.deps.gsd = (args, o) => {
+    if (args[0] !== 'commit' || !slow || fs.existsSync(path.join(r.root, '.git', 'index.lock'))) return gsd(args, o);
+    oldLock(r.root);
+    return JSON.stringify({ committed: false, hash: null, reason: 'commit_timeout', error: 'git commit timed out after 30000 ms' });
+  };
+  const seen = answerLater(t, r.root, r.lines, () => { slow = false; });
+  assert.equal(await runStep(r.ctx, 'uat'), 'done', r.lines.join('\n'));
+  assert.equal(r.lines.filter((l) => /asked ask-\d+ \(halt: commit\)/.test(l)).length, 1, r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => /card ask-\d+ withdrawn/.test(l)), r.lines.join('\n'));
+  assert.match(seen[0].context, TOO_SLOW);
+  assert.doesNotMatch(seen[0].context, /Another git command|closes by itself/);
+  assert.ok(seen[0].details.some((l) => /commit_timeout$/.test(l)), seen[0].details.join('\n'));
+  assert.deepEqual(subjects(r).slice(0, 2), ['docs(phase-5): verification passed after UAT', 'test(5): complete UAT']);
+});
+
 test('uat at the gap-round limit: an issue asks the owner; Try again is one more gap round (B5 A/B: the same UAT again and again)', async (t) => {
   const gap = compactPlan({ id: '05-03', files: ['src/c.js'], extra: ['gap_closure: true'] });
   const u = await closeRig(t, {
@@ -1690,6 +1733,26 @@ test('close in a slot: the merge of the main branch meets a held lock: it is wai
     assert.equal(fs.readFileSync(path.join(a.p.slot, 'src', 'other.js'), 'utf8'), 'export const other = 2;\n');
     assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
   }
+});
+
+test('close in a slot: a commit of integrate that is ended at its time limit each time and leaves its lock: one card, which stands until it is answered (0.13.7)', { timeout: 60000 }, async (t) => {
+  const holder = {};
+  let slow = true;
+  const integrate = (root, phase) => {
+    if (!slow) return integrateMain(root, phase, { git: holder.git });
+    oldLock(root);
+    throw Object.assign(new Error(`git commit in ${root} failed: timed out after 120 s`), { stderr: '' });
+  };
+  const a = await slotRig(t, { integrate, deps: { gitLock: { table: () => ({ rows: [{ pid: 1, cmd: 'node x' }], text: '' }), lookMs: 5, limitMs: 100, againMs: 10, patienceMs: 30, sleep() {} }, sleep: () => new Promise((r) => setTimeout(r, 5)) } });
+  holder.git = a.git;
+  const seen = answerLater(t, a.p.slot, a.r.lines, () => {
+    slow = false;
+    fs.rmSync(path.join(a.p.slot, '.git', 'index.lock'), { force: true });
+  });
+  assert.equal(await runStep(a.ctx, 'close'), 'done', a.r.lines.join('\n'));
+  assert.equal(a.r.lines.filter((l) => /asked ask-\d+ \(halt: integrate\)/.test(l)).length, 1, a.r.lines.slice(0, 40).join('\n'));
+  assert.match(seen[0].context, TOO_SLOW);
+  assert.doesNotMatch(seen[0].context, /Another git command|closes by itself/);
 });
 
 // Issue #50 (b): integrate said lost (the resolution staged left out hunks of the phase; nothing committed): the owner's

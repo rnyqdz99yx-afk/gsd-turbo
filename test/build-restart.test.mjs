@@ -361,6 +361,14 @@ test('the card of several finished slices in both languages, for each of its cau
       assert.ok(q.details.some((l) => l.includes(file)), q.details.join('\n'));
     }
   }
+  // (a time limit ended git: its lock is a trace, and nothing closes by itself)
+  for (const [kind, facts] of [['commit', { reason: 'commit_timeout', files: ['a.md'], root: 'D:/a', trace: file }], ['integrate', { variant: 'refused', refused: 'git commit in D:/a failed: timed out after 120 s', slow: true }]]) {
+    for (const lang of ['en', 'ru']) {
+      const q = laneQuestion({ ...haltQuestion(kind, { phase: '5', lang, facts }), phase: '5', id: 'ask-1', lang });
+      assert.match(q.context, lang === 'ru' ? /проверка, которую проект запускает при каждом коммите, идёт слишком долго/ : /a check the project runs at each commit takes too long/);
+      assert.doesNotMatch(q.context, /закроется сама|closes by itself|другая команда git|Another git command/);
+    }
+  }
 });
 
 // A live run of 2026-12-24: GSD's time limit ended the `git add` of a progress commit on a machine whose disk could not keep up; its

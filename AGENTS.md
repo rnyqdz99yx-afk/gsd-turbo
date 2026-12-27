@@ -11,7 +11,7 @@ In a project it sets up now, Claude leads: the user writes plain words in one ch
 | Node.js ≥ 20 | `node --version` |
 | git (≥ 2.31 to send code to GitHub); on Windows Git for Windows, whose bash turbo uses | `git --version` |
 | Claude Code ≥ 2.1.290 (phases run from 2.1.234 on, but without the live view and the start page that lets Claude lead) | `claude --version` |
-| GSD core 1.16.x to 1.25.x | `gsd-core/VERSION` in `~/.claude` or the project's `.claude`. Missing: `npx --yes @opengsd/gsd-core@1.25 --claude --global` |
+| GSD core 1.16.x to 1.26.x | `gsd-core/VERSION` in `~/.claude` or the project's `.claude`. Missing: `npx --yes @opengsd/gsd-core@1.26 --claude --global` |
 | The project: a git repository with a commit, opened at its top, on a branch, with `.planning/ROADMAP.md` | No roadmap yet: `/gsd-new-project` with the user first |
 
 ## Install and check

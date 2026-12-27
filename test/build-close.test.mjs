@@ -749,8 +749,8 @@ test('the full run of the close after a fixer of the tests step holds a red test
 });
 
 // (0.13.10) The second full run red in another test than the first (test/build-gates.test.mjs has the case that clears both): what is not
-// proven green in the other run, or is red alone, stands, and the card says what the second run was red in.
-test('after a fixer, a full run again that is red in another test clears nothing while that one is red alone, or the first run does not name it as passed; the card tells of that run (0.13.10)', { timeout: 200000 }, async (t) => {
+// proven green in the other run, or is red when both run together, stands, and the card says what the second run was red in.
+test('after a fixer, a full run again that is red in another test clears nothing while that one is red beside the first, or the first run does not name it as passed; the card tells of that run (0.13.10)', { timeout: 200000 }, async (t) => {
   // what a complete first run prints: its plan line and the tests it passed
   const first = (passed) => ({ ...dbRed([A_DB]), out: `[turbo-test] full: TURBO_FULL=1\n${passed.map((n) => `✔ ${n} (1.2ms)\n`).join('')}${dbRed([A_DB]).out}` });
   const rig = async ({ passed = ['b'], b = fullOnly('b'), run = first(passed) }) => {
@@ -770,11 +770,11 @@ test('after a fixer, a full run again that is red in another test clears nothing
     assert.ok(q.details.some((l) => /^one more full run was red in \(1\): test\/b\.test\.js > b; its log: .*tests-full-\d+\.log$/.test(l)), q.details.join('\n'));
   };
   const real = await rig({ b: redSpec('b', 'expected 2, got 1') });
-  stands(real, 'test/b.test.js > b is red when run again alone too');
+  stands(real, 'test/b.test.js > b is red when the red tests of both runs run together');
   const UNPROVEN = 'one of the two runs does not name every one of them as passed';
   stands(await rig({ passed: [] }), UNPROVEN);
   // cut off: no word that it held every test
-  stands(await rig({ run: { ...dbRed([A_DB]), out: `✔ b (1.2ms)\n${dbRed([A_DB]).out}` } }), UNPROVEN);
+  stands(await rig({ run: { ...dbRed([A_DB]), out: `✔ b (1.2ms)\n${dbRed([A_DB]).out}` } }), 'one of the two is no full run by its own output');
   // and with all of it told, both are flakes
   const clear = await rig({});
   assert.deepEqual([clear.out, clear.cards.length, clear.r.ctx.state.flakes?.length], ['done', 0, 2], clear.text);
@@ -792,7 +792,11 @@ test('the red card tells of the full run made again after its red tests passed a
   assert.match(say(CUT).context, /Alone they pass, but one more full run of the same code told nothing about single tests\.$/);
   assert.match(say(CUT, 'ru').context, /По отдельности они проходят, но ещё один полный прогон того же кода не сказал ничего об отдельных тестах\.$/);
   assert.ok(say(CUT).details.includes('one more full run did not tell its tests one by one (it ran out of time: the limit of 120 min); its log: y.log'), say(CUT).details.join('\n'));
-  for (const lang of ['en', 'ru']) for (const x of [OTHER, BOTH, CUT]) assert.doesNotThrow(() => laneQuestion({ ...say(x, lang), phase: '5', id: 'ask-1', lang }));
+  const TOGETHER = { ...OTHER, together: { red: ['test/b.test.js > b'], log: 'z.log' } };
+  assert.match(say(TOGETHER).context, /was red in other tests: 1\. The red tests of both runs, run together without the others, are red again: 1\.$/);
+  assert.match(say(TOGETHER, 'ru').context, /упал на других тестах: 1\. Красные тесты обоих прогонов, запущенные вместе без остальных, снова упали: 1\.$/);
+  assert.ok(say(TOGETHER).details.includes('red when the red tests of both runs ran together (1): test/b.test.js > b; its log: z.log'), say(TOGETHER).details.join('\n'));
+  for (const lang of ['en', 'ru']) for (const x of [OTHER, BOTH, CUT, TOGETHER]) assert.doesNotThrow(() => laneQuestion({ ...say(x, lang), phase: '5', id: 'ask-1', lang }));
 });
 
 // (0.13.10, the hostile read) An older turbo did the review: its fixer took the port of a test, and no mark says so.

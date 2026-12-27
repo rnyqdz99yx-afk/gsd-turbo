@@ -748,6 +748,25 @@ test('the full run of the close after a fixer of the tests step holds a red test
   assert.deepEqual([idle.out, idle.cards.length, idle.a.ctx.state.flakes?.map((f) => [f.step, f.tests])], ['done', 1, [['close', ['test/a.test.js > a']]]], idle.a.r.lines.join('\n'));
 });
 
+// (0.13.10, the hostile read) An older turbo did the review: its fixer took the port of a test, and no mark says so.
+test('a phase begun by an older turbo, which kept no mark of its fixers, holds its full runs to a green one too; a new phase does not (0.13.10)', { timeout: 120000 }, async (t) => {
+  const rig = async (older) => {
+    const r = await closeRig(t, { turbo: { 'test-changed': [dbRed([A_DB])] }, setup: (x) => { x.write('test/a.test.js', fullOnly('a')); x.commit('test: a'); } });
+    if (older) delete r.ctx.state.fixMarks;
+    r.ctx.save();
+    r.ctx.release();
+    const ctx = await openBuild(r.root, '5', { resume: true, deps: r.ctx.deps });
+    t.after(() => ctx.release());
+    const cards = answerInTurn(t, r.root, [2]);
+    return { ctx, cards, lines: r.lines, out: await runStep(ctx, 'tests') };
+  };
+  const old = await rig(true);
+  assert.deepEqual([old.out, old.cards.length, old.ctx.state.flakes, old.ctx.state.fullFixed], ['stopped', 1, undefined, true], old.lines.join('\n'));
+  assert.equal(old.lines.filter((l) => l.endsWith(': an older turbo began this phase and kept no mark of its fixers: from now on a red test that passes alone needs a green full run too')).length, 1, old.lines.join('\n'));
+  const fresh = await rig(false);
+  assert.deepEqual([fresh.out, fresh.cards.length, fresh.ctx.state.flakes?.length, fresh.ctx.state.fullFixed], ['done', 0, 1, undefined], fresh.lines.join('\n'));
+});
+
 test('a full run red in a test red at the phase base and in one that passes when run again alone: nothing of this phase is red, so the base card, no fixer', async (t) => {
   const r = await closeRig(t, {
     turbo: { 'test-changed': [dbRed([A_DB, B_NEW])] },

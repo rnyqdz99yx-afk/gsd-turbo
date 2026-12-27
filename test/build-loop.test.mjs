@@ -2320,7 +2320,11 @@ test('two runs after the fix red in different tests, the last one\'s red in ever
     answer(r.root, q.id, 2);
     return true;
   });
+  // (what the status says of it: alone, then the full run again)
+  const runs = new Set();
+  every(t, () => { if (r.ctx.state.red?.tries && r.ctx.state.red.runsAlone) runs.add(r.ctx.state.red.runsAlone); });
   assert.equal(await runStep(r.ctx, 'build'), 'stopped', r.lines.join('\n'));
+  assert.deepEqual([[...runs], r.ctx.state.red.runsAlone], [[true, 'full'], undefined]);
   assert.deepEqual([seen.length, r.ctx.state.flakes, r.a.acts().filter((x) => x.role === 'fixer').length], [1, undefined, 1], r.lines.join('\n'));
   assert.match(seen[0].details[0], /^red now \(1\): test[\\/]a\.test\.js > two$/);
   assert.ok(r.lines.some((l) => l.endsWith(': the 1 red test after 05-01 passes when run again alone, but not in the full run again (red: test/a.test.js > two): after a fixer only a green full run clears such a test; the red stands')), r.lines.join('\n'));

@@ -145,7 +145,7 @@ const VIEW_WORDS = {
     slicesUntested: (ids) => `no new one starts until the tests after ${ids} are done`,
     slicesYours: (k) => `${k} ${k === 1 ? 'waits' : 'wait'} for you`,
     slicesRed: 'tests red, fixing',
-    slicesRedNow: { alone: 'tests red, running them again alone', waits: 'tests red, the fix waits for the slices being built' },
+    slicesRedNow: { alone: 'tests red, running them again alone', full: 'tests red but green alone, running all tests once more', waits: 'tests red, the fix waits for the slices being built' },
     // v0.8.1: a red put off (tests a later part of the work updates): said, so a build that goes on with red tests is no surprise
     slicesRedOff: (n, loose = 0) => [n - loose ? `${n - loose} test${n - loose === 1 ? '' : 's'} red on purpose until a later part updates ${n - loose === 1 ? 'it' : 'them'}` : '', loose ? `${loose} red test${loose === 1 ? '' : 's'} put off until the later parts are built` : ''].filter(Boolean).join(', '),
     // #35: and the owner's command for a limit renewed before that time
@@ -287,7 +287,7 @@ const VIEW_WORDS = {
     slicesUntested: (ids) => `новые не запускаются, пока не закончатся тесты после ${ids}`,
     slicesYours: (k) => `ждут вас ${k}`,
     slicesRed: 'тесты красные, чиню',
-    slicesRedNow: { alone: 'тесты красные, прогоняю их ещё раз отдельно', waits: 'тесты красные, починка ждёт, пока соберутся начатые куски' },
+    slicesRedNow: { alone: 'тесты красные, прогоняю их ещё раз отдельно', full: 'тесты красные, а отдельно зелёные, прогоняю все тесты ещё раз', waits: 'тесты красные, починка ждёт, пока соберутся начатые куски' },
     slicesRedOff: (n, loose = 0) => [n - loose ? `красных по плану тестов: ${n - loose} (их обновит одна из следующих частей)` : '', loose ? `красных тестов отложено: ${loose} (до сборки следующих частей)` : ''].filter(Boolean).join(', '),
     slicesLimit: (at, blind, since, outage) => `${LIMIT_WAIT.ru(at, blind, since, outage)}: turbo-run limit-reset)`,
     permission: (what, d) => `команда ждёт разрешения, которого никто не видит${d ? `, уже ${d}` : ''}${what ? `: ${what}` : ''}`,

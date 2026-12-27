@@ -252,6 +252,8 @@ test('red tests say what is done about them now: run again alone, a fix that wai
   };
   const red = { after: '05-01' };
   assert.deepEqual(words({ red: { ...red, aloneBeside: true, runsAlone: true } }), ['tests red, running them again alone', 'тесты красные, прогоняю их ещё раз отдельно']);
+  // (0.13.10: green there, and every test is run once more: up to the whole time limit, not «alone»)
+  assert.deepEqual(words({ red: { ...red, tries: 1, runsAlone: 'full' } }), ['tests red but green alone, running all tests once more', 'тесты красные, а отдельно зелёные, прогоняю все тесты ещё раз']);
   assert.deepEqual(words({ red: { ...red, aloneBeside: true } }), ['tests red, the fix waits for the slices being built', 'тесты красные, починка ждёт, пока соберутся начатые куски']);
   assert.deepEqual(words({ red: { ...red, tries: 1, fixing: true } }), ['tests red, fixing', 'тесты красные, чиню']);
   assert.deepEqual(words({ red, s2: { pid: null, built: ago(4) } }), ['tests red, fixing', 'тесты красные, чиню'], 'no slice is being built: the fixer is next');

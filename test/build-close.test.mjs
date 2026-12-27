@@ -552,7 +552,8 @@ test('a part of the full run\'s red tests passes when run again alone: the fixer
 });
 
 // A live run: the first red got its fixer; the full run after it was red in ONE other test, a flake of a busy machine, and a card came
-// at once. The rule a red merge has: a red that was not there before the fixer runs again alone first.
+// at once. The rule a red merge has: a red that was not there before the fixer runs again alone first. Green there is not enough after a
+// fixer (below): the full run runs once more, here for real.
 test('the full run after its fixer is red in another test: that test runs again alone first, green there no card, red there the card (0.13.7)', async (t) => {
   const passes = (name) => `const test = require('node:test');\ntest('${name}', () => {});\n`;
   const rig = (a) => closeRig(t, {
@@ -570,7 +571,8 @@ test('the full run after its fixer is red in another test: that test runs again 
   assert.equal(await runStep(flake.ctx, 'tests'), 'done', flake.lines.join('\n'));
   assert.deepEqual([fullFixers(flake).length, full(flake), none.length], [1, 2, 0]);
   assert.deepEqual(flake.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['full', 'tests', ['test/a.test.js > a']]]);
-  assert.ok(flake.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone (test/a.test.js > a): that red was not the code's, the full run counts green")), flake.lines.join('\n'));
+  assert.match(fs.readFileSync(String(flake.ctx.state.flakes[0].full), 'utf8'), /^\[turbo-test\] full: TURBO_FULL=1$/m);
+  assert.ok(flake.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone, and the full run again is green (test/a.test.js > a): that red was not the code's, the full run counts green")), flake.lines.join('\n'));
 
   const real = await rig(redSpec('a', 'needs the database'));
   const seen = answerNext(t, real.root, '5', 2);
@@ -581,7 +583,7 @@ test('the full run after its fixer is red in another test: that test runs again 
   assert.ok(real.lines.some((l) => l.endsWith('build: the full test run after the fix is red in tests its fixer did not get (test/a.test.js > a): its red tests run again alone before the owner is asked')), real.lines.join('\n'));
 });
 
-test('the full run after its fixer is red in the test it was red in before: the card at once, no second run alone; a flake beside it is no red of the card (0.13.7)', async (t) => {
+test('the full run after its fixer is red in the test it was red in before: the card at once, no second run alone; another test beside it that passes alone stays on the card (0.13.7)', async (t) => {
   const rig = (second) => closeRig(t, {
     turbo: { 'test-changed': [dbRed([B_NEW]), dbRed(second)] },
     setup: (x) => {
@@ -602,9 +604,60 @@ test('the full run after its fixer is red in the test it was red in before: the 
   const cards = answerNext(t, both.root, '5', 2);
   assert.equal(await runStep(both.ctx, 'tests'), 'stopped', both.lines.join('\n'));
   assert.equal(reruns(both), 2);
-  assert.match(cards[0].context, /^Red tests now: 1\./);
-  assert.ok(cards[0].details.includes('red now (1): test/b.test.js > b'), cards[0].details.join('\n'));
-  assert.deepEqual(both.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['full', 'tests', ['test/a.test.js > a']]]);
+  assert.match(cards[0].context, /^Red tests now: 2\./);
+  assert.ok(cards[0].details.some((l) => /^red now \(2\): .*test\/a\.test\.js > a/.test(l)), cards[0].details.join('\n'));
+  assert.equal(both.ctx.state.flakes, undefined);
+  assert.match(both.lines.join('\n'), /: the 2 red tests of the full run stay red when run again alone \(test\/a\.test\.js > a passed alone, which clears nothing after a fixer\)$/m);
+});
+
+// A fixer mended one test with a server on the port another one uses: that one was red in every full run from then on and passed alone, so
+// it was called a flake, and the step went on to the push with no full run ever green on that code. fullOnly: such a test.
+const fullOnly = (name) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('${name}', () => { assert.notEqual(process.env.TURBO_FULL, '1', 'its port is taken'); });\n`;
+const mended = (name) => `const test = require('node:test');\ntest('${name}', () => {});\n`;
+test('after a fixer of the full run a red test that passes alone is cleared by a green full run only: red there too it is the card, and no later run of the phase excuses it (0.13.7)', { timeout: 120000 }, async (t) => {
+  const rig = (second, files, fixes) => closeRig(t, {
+    turbo: { 'test-changed': second.map((x) => dbRed(x)) },
+    setup: (x) => {
+      x.write('test/a.test.js', files.a);
+      x.write('test/b.test.js', redSpec('b', 'expected 2, got 1'));
+      x.commit('test: a and b');
+    },
+    script: { fixes },
+  });
+  // the fixer broke another test: the card; Try again runs the full run, which the same test turns red: a fixer, never «green»
+  const other = await rig([[B_NEW], [A_DB], [A_DB]], { a: fullOnly('a') }, [{ files: { 'test/b.test.js': mended('b') }, result: 'mended' }, { files: {}, result: 'nothing' }]);
+  const cards = answerInTurn(t, other.root, [1, 2]);
+  assert.equal(await runStep(other.ctx, 'tests'), 'stopped', other.lines.join('\n'));
+  assert.deepEqual([cards.length, fullFixers(other).length, other.ctx.state.flakes], [2, 2, undefined], other.lines.join('\n'));
+  assert.ok(cards.every((q) => q.details.includes('red now (1): test/a.test.js > a')), cards[0].details.join('\n'));
+  assert.equal(other.lines.filter((l) => /: the 1 red test of the full run passes when run again alone, but not in the full run again \(red: test\/a\.test\.js > a\): after a fixer only a green full run clears such a test; /.test(l)).length, 2, other.lines.join('\n'));
+  // (what comes next is a card, and no fixer, right after the first one)
+  assert.match(other.lines.find((l) => /only a green full run clears/.test(l)), /; the red stands$/);
+
+  // the fixer's own test, red as before in a full run, and a flake beside it: both pass alone
+  const own = await rig([[B_NEW], [B_NEW, A_DB]], { a: mended('a') }, [{ files: { 'test/b.test.js': fullOnly('b') }, result: 'mended' }]);
+  const seen = answerInTurn(t, own.root, [2]);
+  assert.equal(await runStep(own.ctx, 'tests'), 'stopped', own.lines.join('\n'));
+  assert.deepEqual([seen.length, fullFixers(own).length, own.ctx.state.flakes], [1, 1, undefined], own.lines.join('\n'));
+  assert.ok(seen[0].details.some((l) => /^red now \(2\): .*test\/b\.test\.js > b/.test(l)), seen[0].details.join('\n'));
+});
+
+test('the full run of the close after a fixer of the tests step holds a red test that passes alone to a green full run too; a fixer that changed nothing leaves the first run\'s rule (0.13.7)', { timeout: 120000 }, async (t) => {
+  const close = async (fix) => {
+    const a = await slotRig(t, {
+      files: { 'package.json': `${JSON.stringify({ name: 'app', scripts: { test: 'node --test' } })}\n`, 'test/a.test.js': fullOnly('a'), 'test/b.test.js': redSpec('b', 'expected 2, got 1'), '.planning/turbo/config.json': `${JSON.stringify({ lang: 'en', max_lanes: 1, test: { full: 'node --test' } })}\n` },
+      turbo: { 'test-changed': [dbRed([B_NEW]), { code: 0, out: '' }, dbRed([A_DB])] },
+      script: { fixes: [{ files: fix ? { 'test/b.test.js': mended('b') } : {}, result: 'x' }, { files: {}, result: 'nothing' }] },
+    });
+    const cards = answerInTurn(t, a.p.slot, fix ? [2] : [1, 2]);
+    assert.equal(await runStep(a.ctx, 'tests'), 'done', a.r.lines.join('\n'));
+    return { a, cards, out: await runStep(a.ctx, 'close') };
+  };
+  const after = await close(true);
+  assert.deepEqual([after.out, after.cards.length, after.a.ctx.state.flakes], ['stopped', 1, undefined], after.a.r.lines.join('\n'));
+  assert.ok(after.cards[0].details.includes('red now (1): test/a.test.js > a'), after.cards[0].details.join('\n'));
+  const idle = await close(false);
+  assert.deepEqual([idle.out, idle.cards.length, idle.a.ctx.state.flakes?.map((f) => [f.step, f.tests])], ['done', 1, [['close', ['test/a.test.js > a']]]], idle.a.r.lines.join('\n'));
 });
 
 test('a full run red in a test red at the phase base and in one that passes when run again alone: nothing of this phase is red, so the base card, no fixer', async (t) => {

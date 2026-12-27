@@ -253,6 +253,24 @@ test('uat: a git that lives holds the lock: the step waits, then asks with a car
   assert.deepEqual(subjects(r).slice(0, 2), ['docs(phase-5): verification passed after UAT', 'test(5): complete UAT']);
 });
 
+test('uat: that card closes by itself once the git in the way has ended: the commit is made, nobody answers (0.13.7)', { timeout: 60000 }, async (t) => {
+  let lives = true;
+  const r = await cutCommit(t, { table: () => ({ rows: lives ? [{ pid: 4242, cmd: 'git commit -m x' }] : [{ pid: 1, cmd: 'node x' }], text: '' }) });
+  const seen = [];
+  every(t, () => {
+    const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+    if (!q) return false;
+    seen.push(q);
+    lives = false;
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'uat'), 'done', r.lines.join('\n'));
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].context, /This card closes by itself/);
+  assert.deepEqual([readQuestions(r.root, '5'), r.ctx.state.steps.uat.owed ?? null], [[], null]);
+  assert.deepEqual(subjects(r).slice(0, 2), ['docs(phase-5): verification passed after UAT', 'test(5): complete UAT']);
+});
+
 test('uat: a build that ends while that card waits makes the commit first when it goes on, withdraws the card and runs no session again', { timeout: 60000 }, async (t) => {
   let lives = true;
   const r = await cutCommit(t, { table: () => ({ rows: lives ? [{ pid: 4242, cmd: 'git commit -m x' }] : [{ pid: 1, cmd: 'node x' }], text: '' }) });
@@ -1582,6 +1600,41 @@ test('close in a slot: a lock that holds up a commit of integrate is waited for;
     assert.equal(await runStep(a.ctx, 'close'), 'done');
     assert.equal(seen.length, cards, JSON.stringify(seen.map((q) => q.question)));
     if (cards) assert.match(seen[0].question, /^Phase 5: taking in the main branch was refused/);
+    assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
+  }
+});
+
+// (a merge a lock kept from starting was a refusal like any other: a card at once, which told of changes no step had saved)
+test('close in a slot: the merge of the main branch meets a held lock: it is waited for, then the card names it and closes by itself when it is gone (0.13.7)', { timeout: 60000 }, async (t) => {
+  for (const patienceMs of [60000, 30]) {
+    const holder = {};
+    const integrate = (root, phase) => integrateMain(root, phase, { git: holder.git });
+    const table = () => ({ rows: [{ pid: 4242, cmd: 'git commit -m x' }], text: '' });
+    const a = await slotRig(t, { integrate, deps: { gitLock: { table, lookMs: 5, limitMs: 100, againMs: 10, patienceMs }, sleep: () => new Promise((r) => setTimeout(r, 5)) } });
+    a.p.writeMain('src/other.js', 'export const other = 2;\n');
+    a.p.commitMain('feat: other');
+    const lock = path.join(a.p.slot, '.git', 'index.lock');
+    let merges = 0;
+    holder.git = (dir, args, o) => {
+      if (args[0] === 'merge' && args.includes('--no-ff') && ++merges === 1) fs.writeFileSync(lock, '');
+      return a.git(dir, args, o);
+    };
+    const seen = [];
+    every(t, () => {
+      const q = readQuestions(a.p.slot, '5').find((x) => x.state === 'open');
+      if (q && !seen.length) seen.push(q);
+      if (patienceMs < 1000 ? !q : merges < 3) return false;
+      fs.unlinkSync(lock);
+      return true;
+    });
+    assert.equal(await runStep(a.ctx, 'close'), 'done', a.r.lines.join('\n'));
+    assert.equal(seen.length, patienceMs < 1000 ? 1 : 0, a.r.lines.join('\n'));
+    if (seen.length) {
+      assert.match(seen[0].context, /^Another git command holds the phase's working folder.*This card closes by itself/);
+      assert.ok(seen[0].details.some((l) => /^lock: .*\/index\.lock$/.test(l)), seen[0].details.join('\n'));
+    }
+    assert.deepEqual(readQuestions(a.p.slot, '5'), []);
+    assert.equal(fs.readFileSync(path.join(a.p.slot, 'src', 'other.js'), 'utf8'), 'export const other = 2;\n');
     assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
   }
 });

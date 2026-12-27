@@ -27,7 +27,7 @@ function harness() {
   let clock = Date.parse('2026-01-01T00:00:00Z');
   const h = {
     root, phases: [{ number: '2', deps: [], complete: false, verification: null }], agents: [], launched: [], removed: [], stopped: [], resumed: [],
-    notes: [], logs: [], resumeOut: [], activity: null, replies: [], failStop: false, failRm: false,
+    notes: [], logs: [], resumeOut: [], activity: null, replies: [], failStop: false, failRm: false, fp: 'A',
     // the background service: down (stop, rm and resume fail with its message) until a kick starts it; stuck: kick fails
     down: false, stuck: false, kicks: 0,
     advance(min) { clock += min * 60000; },
@@ -79,7 +79,7 @@ function harness() {
       },
       // replies: the times of the lane session's own assistant entries (the model answered after a wake)
       lanes: { session: (jobId) => `${jobId}-2222-4333-8444-555555555555`, activity: () => h.activity, replied: (jobId, sinceMs) => h.replies.some((ms) => ms > sinceMs) },
-      fingerprint: () => 'A',
+      fingerprint: () => h.fp,
       notify: async (key, vars) => { h.notes.push({ key, vars }); },
       now: () => new Date(clock),
       log: (line) => { h.logs.push(line); },
@@ -439,44 +439,102 @@ test('#68: a lane whose session could not reach the API waits for the network: t
   assert.deepEqual([s.lane.limit.waits, s.lane.limit.from], [1, s.lane.limit.since]);
 });
 
-// a half answer is an answer of the session's own, which ends a run of waits: such a lane was resumed every minute, for its tokens, for good
-test('#68: a lane on a line that cuts every answer is resumed 8 times in a row, then it is left to the usual checks and the owner is told; one that worked in between counts anew', async () => {
-  const LOST = "API Error: Connection lost mid-response. The response above may be incomplete.";
-  const h = harness();
+// The hostile read of 0.13.7: 97 wakes in 24 hours. A half answer is an answer of the session's own: it ended the run of waits and, once
+// those were over, the count of the stall wakes, each wake for the tokens of the whole context.
+// A line for the lane's session, in ticks of half a minute: session(minutes since it was started or woken, minutes since the start)
+// says how it ends there: 'cut' in the middle of an answer, 'down' with nothing answered, or null, still at work ('quiet': and trying
+// to reach the API).
+const LOST = "API Error: Connection lost mid-response. The response above may be incomplete.";
+const NO_HOST = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+async function onLine(h, { minutes, session }) {
   let stop = null;
-  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { kind: 'network', limit: null, resets: null, error: LOST, reached: true, atMs: stop.atMs } : null);
-  h.ctx.deps.apiAnswers = async () => true;
+  h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { kind: 'network', limit: null, resets: null, ...stop } : null);
   let s = await tick(fresh(), h.ctx);
-  const cut = async (after = 1) => {
-    h.advance(after);
-    h.replies.push(h.now().getTime());
-    stop = { atMs: h.now().getTime() };
-    h.agents[0].state = 'blocked';
-    h.activity = { lastMs: h.now().getTime(), active: 0 };
-    s = await tick(s, h.ctx);
-  };
-  const round = async (after) => {
-    await cut(after);
-    h.advance(1);
-    s = await tick(s, h.ctx);
-  };
-  for (let n = 0; n < 5; n++) await round();
-  // twenty minutes of work before the next cut: another outage, not the sixth in a row
-  await round(20);
-  assert.deepEqual([h.resumed.length, s.lane.outages.n], [6, 1]);
-  for (let n = 0; n < 7; n++) await round();
-  assert.deepEqual([h.resumed.length, h.notes], [13, []]);
-  await round();
-  assert.equal(h.resumed.length, 13, 'the ninth in a row');
-  assert.deepEqual([s.lane.limit.gaveUp, h.notes.map((x) => [x.key, x.vars.kind])], [true, [['accountWaits', 'network']]]);
-  assert.ok(h.logs.includes(`phase 2: session 1a2b3c4d lost its connection to the API again after 8 outages in a row (${LOST}); it is left to the usual checks`), h.logs.join('\n'));
-  // the usual checks wake it as any silent lane; cut again, it is no new outage to wait for
-  h.advance(16);
-  s = await tick(s, h.ctx);
-  assert.equal(h.resumed.length, 14);
-  assert.match(h.resumed[13].prompt, /^This session was interrupted: nothing was written for/);
-  await round();
-  assert.equal(h.resumed.length, 14);
+  const t0 = h.now().getTime();
+  let from = t0;
+  for (let i = 0; i < minutes * 2; i++) {
+    h.advance(0.5);
+    const now = h.now().getTime();
+    if (h.agents[0].state === 'working') {
+      const end = session((now - from) / 60000, (now - t0) / 60000);
+      if (end === null || end === 'cut') h.replies.push(now);
+      h.activity = { lastMs: now, active: 0 };
+      if (end === 'cut' || end === 'down') {
+        stop = { atMs: now, ...(end === 'cut' ? { error: LOST, reached: true } : { error: NO_HOST }) };
+        h.agents[0].state = 'blocked';
+      }
+    }
+    const woken = h.resumed.length;
+    // (a supervisor that halted has ended)
+    if (!s.halted) s = await tick(s, h.ctx);
+    if (h.resumed.length > woken) from = h.now().getTime();
+  }
+  return s;
+}
+
+test('#68: a day on a line that cuts every answer, soon or after the hour Claude Code tries by itself: 8 wakes, then the phase stops, and nothing wakes it', async () => {
+  for (const after of [0.5, 55]) {
+    const h = harness();
+    h.ctx.deps.apiAnswers = async () => true;
+    const s = await onLine(h, { minutes: 24 * 60, session: (awake) => (awake >= after ? 'cut' : null) });
+    assert.deepEqual([h.resumed.length, s.halted, h.launched.length], [8, true, 1], `cut after ${after} min`);
+    assert.deepEqual(h.notes, [{ key: 'laneNetwork', vars: { phase: '2', error: LOST } }], 'one notice, and none that says that it waits');
+    assert.ok(h.logs.includes(`phase 2: session 1a2b3c4d lost its connection to the API again after 8 outages with no progress between them (${LOST}); the phase stops`), h.logs.slice(-3).join('\n'));
+  }
+  // what the owner reads: that it stopped, on what, and what to do; never the word that ends a wait
+  for (const lang of ['en', 'ru']) {
+    for (const lead of [false, true]) {
+      const m = msg(lang, 'laneNetwork', { phase: '2', error: LOST }, { lead });
+      assert.match(m.title, lang === 'ru' ? /^Фаза 2 остановилась: Claude Code всё время теряет связь с API$/ : /^Phase 2 stopped: Claude Code keeps losing its connection to the API$/);
+      assert.ok(m.body.includes(LOST), m.body);
+      assert.match(m.body, lang === 'ru' ? /Проверьте интернет, DNS и прокси/ : /Check the internet connection, the DNS and the proxy/);
+      assert.doesNotMatch(m.body, /limit-reset|by itself|сам,/);
+      assert.equal(m.body.endsWith('/turbo-autonomous resume 2'), !lead, m.body);
+    }
+  }
+});
+
+test('#68: started again by the owner, by resume, by a new start or by hand, such a phase has its outages before it once more', async () => {
+  for (const how of ['resume', 'start', 'by hand']) {
+    const h = harness();
+    h.ctx.deps.apiAnswers = async () => true;
+    const s = await onLine(h, { minutes: 60, session: (awake) => (awake >= 0.5 ? 'cut' : null) });
+    assert.equal(s.halted, true);
+    // (as turbo-run resume 2 and turbo-run start leave it for the next supervisor; by hand: a start after the owner's own word to the session)
+    if (how === 'by hand') h.agents[0].state = 'working';
+    const next = await tick({ ...s, halted: false, ...(how === 'resume' ? { lane: { ...s.lane, notified: {}, restarts: 0, forceRelaunch: true } } : { takeover: true }) }, h.ctx);
+    assert.deepEqual([next.halted, h.launched.length, next.lane.outages, next.lane.limit], [false, how === 'by hand' ? 1 : 2, undefined, undefined], how);
+  }
+});
+
+test('#68: progress of the phase between two outages begins the count again; a try of the same outage is none of them', async () => {
+  const h = harness();
+  h.ctx.deps.apiAnswers = async () => true;
+  // a commit before every sixth cut
+  let cuts = 0;
+  const s = await onLine(h, { minutes: 10 * 60, session: (awake) => {
+    if (awake < 0.5) return null;
+    if (++cuts % 6 === 0) h.fp = `commit ${cuts}`;
+    return 'cut';
+  } });
+  assert.equal(s.halted, false);
+  assert.ok(h.resumed.length > 100 && s.lane.outages.n <= 6, `${h.resumed.length} ${JSON.stringify(s.lane.outages)}`);
+});
+
+test('#68: an ordinary outage, of 25 minutes or of a whole night, ends by itself: the same session goes on, and nothing stops', async () => {
+  for (const [length, looks, notes] of [[25, true, 0], [25, false, 0], [8 * 60, true, 1], [8 * 60, false, 1]]) {
+    const h = harness();
+    const up = () => { const m = (h.now().getTime() - Date.parse('2026-01-01T00:00:00Z')) / 60000; return m < 20 || m >= 20 + length; };
+    // behind a proxy no look tells anything
+    h.ctx.deps.apiAnswers = async () => looks && up();
+    // it begins in the middle of an answer; each try into it ends after Claude Code's own three minutes
+    const s = await onLine(h, { minutes: length + 100, session: (awake, m) => (up() ? null : m === 20 ? 'cut' : awake >= 3 ? 'down' : 'quiet') });
+    const what = `${length} min, looks: ${looks}`;
+    assert.deepEqual([s.halted, h.agents[0].state, h.launched.length], [false, 'working', 1], what);
+    assert.ok(h.resumed.length >= 2 && h.resumed.every((r) => r.prompt === `${NETWORK_RESUME_TEXT} ${COMMANDS_ENDED}`), what);
+    assert.deepEqual(h.notes.map((x) => [x.key, x.vars.kind]), Array(notes).fill(['accountWaits', 'network']), what);
+    assert.deepEqual([s.lane.outages.n, s.lane.limit?.until ?? null], [1, null], what);
+  }
 });
 
 test('a usage limit with no reset turbo can read is told to the owner once it lasts longer than an hour', async () => {

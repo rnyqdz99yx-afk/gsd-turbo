@@ -514,7 +514,7 @@ function printLanes(sup, { root = null, attended, questions, lang, lead = false,
     // F5: a resume handed to the running supervisor that it has not taken yet
     else if (l.job === 'phase' && asked.has(l.phase)) out(`  resume asked: ${running ? 'the running supervisor relaunches it at its next check' : w.whenStarted}`);
     else if (l.job === 'phase' && held.has(l.phase)) out(`  ${w.attendedLane(l.phase, l.slotPath)}`);
-    else if (l.halted) out(`  ${w.halted(l.phase, l.halted.why)}`);
+    else if (l.halted) out(`  ${w.halted(l.phase, l.halted.why, l.halted.error)}`);
     else if (l.forceRelaunch) out('  relaunch pending (resume)');
     else if (l.installing) out(`  installing dependencies (${(l.installing.dirs || []).map((d) => d || 'the project root').join(', ')}; pid ${l.installing.pid}) since ${l.installing.since}; the session starts after it`);
     else if (!l.sessionId) out('  launch pending');

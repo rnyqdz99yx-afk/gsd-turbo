@@ -520,6 +520,13 @@ test('v0.9.2: a full-run fixer that changes nothing is not followed by the same 
   assert.match(seen[0].context, /The fixer changed nothing, so the run was not repeated\./);
 });
 
+// (0.13.10: the mark for the full runs after a fixer asks for code; whether the run is made again still asks for any change)
+test('a full-run fixer that wrote planning files only has its run again, as ever, and leaves no mark for the full runs after it (0.13.10)', async (t) => {
+  const r = await closeRig(t, { turbo: { 'test-changed': [{ code: 1, out: 'red\n' }, { code: 0, out: '' }] }, script: { fixes: [{ files: { '.planning/notes.md': 'the cause\n' }, message: 'docs: the cause', result: 'x' }] } });
+  assert.equal(await runStep(r.ctx, 'tests'), 'done', r.lines.join('\n'));
+  assert.deepEqual([r.turbo.calls.filter((c) => c.args[0] === 'test-changed').length, r.ctx.state.fullFixed], [2, undefined], r.lines.join('\n'));
+});
+
 // v0.13.2: a build that stopped while the full run's card waited ran the whole suite and a fixer before it read the answer,
 // also when that was Stop here; the answer was then nobody's.
 test('tests: a red card that waited across a restart is answered before any run; code that changed since is run at once and leaves no card open (v0.13.2)', async (t) => {

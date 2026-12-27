@@ -2326,6 +2326,49 @@ test('two runs after the fix red in different tests, the last one\'s red in ever
   assert.ok(r.lines.some((l) => l.endsWith(': the 1 red test after 05-01 passes when run again alone, but not in the full run again (red: test/a.test.js > two): after a fixer only a green full run clears such a test; the red stands')), r.lines.join('\n'));
 });
 
+// A test file whose tests read its run count, kept in f. reds: name -> the runs it is red in
+const inRuns = (f, reds, when = 'true') => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst f = ${JSON.stringify(f)};\nconst on = ${when};\nconst n = on ? (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1 : 0;\nif (on) fs.writeFileSync(f, String(n));\n${Object.entries(reds).map(([name, runs]) => `test('${name}', () => assert.ok(!${JSON.stringify(runs)}.includes(n), 'red in run ' + n));\n`).join('')}`;
+
+test('a red merge\'s fixer that wrote planning files only is none that changed the code: a red after it is judged by its run alone (0.13.10)', async (t) => {
+  const f = path.join(tmpDir('runs'), 'count');
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    // the merge and the run alone red in «a», the two runs after the fixer in «one» and in «two», the run alone green
+    slices: { '05-01': { files: { ...src('a', 1), 'test/a.test.js': inRuns(f, { a: [1, 2], one: [3], two: [4] }) } } },
+    script: { fixes: [{ files: { '.planning/notes.md': 'the cause\n' }, message: 'docs: the cause', result: 'not fixed' }] },
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([fs.readFileSync(f, 'utf8'), r.ctx.state.flakes?.map((x) => [x.tests, x.full]), r.ctx.state.fullFixed], ['5', [[['test/a.test.js > two'], undefined]], undefined], r.lines.join('\n'));
+});
+
+// (0.13.10, the hostile read) That fixer mends one test and turns another one red beside the others; a slice ahead edits tests, so this red
+// is put off, and the run of the phase as it stands called it a flake: with nothing ahead and no builder at work it is held to the full run.
+test('a red put off after its fixer is held to a green full run when the phase is tested as it stands (0.13.10)', async (t) => {
+  const f = path.join(tmpDir('runs'), 'count');
+  const r = await loopRig(t, {
+    plans: {
+      '05-01': compactPlan({ id: '05-01', files: ['src/a.js', 'src/hog.js', 'test/real.test.js'] }),
+      '05-02': compactPlan({ id: '05-02', files: ['src/b.js', 'test/old.test.js', 'test/port.test.js'], wave: 2, deps: ['05-01'], reqs: ['DEMO-02'] }),
+    },
+    config: { build: { max_builders: 1 } },
+    slices: { '05-01': { files: { ...src('a', 1), 'test/real.test.js': "require('node:test')('real', () => { throw new Error('broken'); });\n" } }, '05-02': { files: { ...src('b', 1), 'test/old.test.js': "require('node:test')('old', () => { /* new */ });\n" } } },
+    script: { fixes: [
+      { files: { 'src/hog.js': 'module.exports = 1;\n', 'test/real.test.js': "require('node:test')('real', () => {});\n" }, message: 'fix(05): real', result: 'fixed' },
+      { files: { 'test/port.test.js': "require('node:test')('port', () => {});\n" }, message: 'fix(05): its own port', result: 'fixed' },
+    ] },
+    before: (x) => {
+      // red in each run once the hog is there, but for the fourth: the one alone
+      x.write('test/port.test.js', inRuns(f, { port: [1, 2, 3, 5] }, "fs.existsSync('src/hog.js')"));
+      x.write('test/old.test.js', "require('node:test')('old', () => {});\n");
+      x.commit('test: port');
+    },
+  });
+  const asked = stopOnCard(t, r);
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([asked, fixerActs(r), r.ctx.state.flakes], [[], 2, undefined], r.lines.join('\n'));
+  assert.match(logOf(r), /: the 1 red test of the phase passes when run again alone, but not in the full run again \(red: test\/port\.test\.js > port\): after a fixer only a green full run clears such a test; the fixer goes on$/m);
+});
+
 // The retest after a fixer was ended by its time limit; the owner's Try again runs the tests, which finish red: a new red, on the code that
 // fixer changed all the same.
 test('the red of the tests that ran again after a fixer\'s retest was ended by the time limit is held to a green full run too (0.13.10)', async (t) => {

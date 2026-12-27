@@ -13,6 +13,7 @@ import { readLaneStatus } from '../lib/run-status.mjs';
 import { runGsdJson } from '../lib/gsd.mjs';
 import { gsdText } from '../lib/gates.mjs';
 import { appendInbox } from '../lib/inbox.mjs';
+import { writeOwnerStop } from '../lib/autostart.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { setStrictComplete } from './helpers/fake-gsd.mjs';
 
@@ -228,6 +229,28 @@ test('a part of the red tests of a retest after the review fixes passes when run
   assert.match(fixers(r)[1].stdin, /The retest after the review fixes is red in these 2 tests: test[\\/]a\.test\.js > a; test[\\/]b\.test\.js > b\./);
   assert.equal(r.ctx.state.flakes, undefined);
   assert.match(r.lines.join('\n'), /: the 2 red tests after the review fixes stay red when run again alone \(test\/a\.test\.js > a passed alone, which clears nothing after a fixer\)$/m);
+});
+
+// (0.13.10, the hostile read: the answer's own file under .planning/, or the pause itself, left the mark of a fixer that changed the code, and
+// each flaky test from then on cost a full run) The mark is about code, and a pause of a fixer that changed none leaves it as it was.
+test('a fixer that asked, was answered or paused, and changed no code leaves no mark for the phase\'s full runs (0.13.10)', async (t) => {
+  const ASK = 'A choice.\n## OWNER QUESTION\nQuestion: Should the greeting trim the name or keep it as typed?\nContext: Both are safe; trimming changes what people see.\nOptions:\n1. Trim — the greeting trims the name (recommended)\n2. Keep — the greeting keeps the name as typed';
+  const rig = (files) => gatesRig(t, { script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [{ ask: ASK, files, result: 'CR-01 — not fixed: as typed' }] } });
+  const open = (r) => readQuestions(r.root, '5').find((x) => x.state === 'open');
+  const run = async (r, act) => {
+    every(t, () => Boolean(open(r)) && (act(r, open(r)), true));
+    return runStep(r.ctx, 'review');
+  };
+  const answered = await rig({});
+  assert.equal(await run(answered, (r, q) => answerQuestion({ root: r.root, phase: '5', id: q.id, option: 2, by: 'pane', laneRunning: true })), 'done', answered.lines.join('\n'));
+  assert.deepEqual([fixers(answered).length, answered.ctx.state.fullFixed], [1, undefined]);
+  // paused before it changed anything; the same with the change made before the pause
+  const paused = await rig({});
+  assert.equal(await run(paused, (r) => writeOwnerStop(r.root)), 'paused', paused.lines.join('\n'));
+  assert.equal(paused.ctx.state.fullFixed, undefined);
+  const changed = await rig({});
+  assert.equal(await run(changed, (r) => { r.write('src/a.js', 'module.exports = () => 3;\n'); writeOwnerStop(r.root); }), 'paused', changed.lines.join('\n'));
+  assert.equal(changed.ctx.state.fullFixed, true);
 });
 
 // review of 0.11.7 (seen twice in live runs): a card the review fixer asked was answered by the owner's assistant

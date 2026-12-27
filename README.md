@@ -8,7 +8,7 @@
 [![Version](https://img.shields.io/github/v/tag/rnyqdz99yx-afk/gsd-turbo?label=version)](https://github.com/rnyqdz99yx-afk/gsd-turbo/tags)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Claude Code ≥ 2.1.290](https://img.shields.io/badge/Claude%20Code-%E2%89%A5%202.1.290-d97757)
-![GSD 1.16–1.25](https://img.shields.io/badge/GSD-1.16%E2%80%931.25-6e40c9)
+![GSD 1.16–1.26](https://img.shields.io/badge/GSD-1.16%E2%80%931.26-6e40c9)
 
 English · [Русский](README.ru.md)
 
@@ -21,7 +21,7 @@ English · [Русский](README.ru.md)
 
 ## Start
 
-You need Node.js ≥ 20, git, Claude Code ≥ 2.1.290 and GSD core 1.16.x to 1.25.x (`npx @opengsd/gsd-core@1.25`).
+You need Node.js ≥ 20, git, Claude Code ≥ 2.1.290 and GSD core 1.16.x to 1.26.x (`npx @opengsd/gsd-core@1.26`).
 
 **1. Install.** Tell Claude Code (it finds what to do in [AGENTS.md](AGENTS.md)):
 
@@ -92,7 +92,7 @@ It never edits GSD's files: it works through `gsd-tools`, GSD's own skills, agen
 - **Usage.** Several sessions work at once, with helpers and automated acceptance checks. Expect to reach your plan's limits faster than with plain GSD. The sessions of the build path run on Opus, the other background sessions on your default model.
 - **Your disk.** Phases work in their own copies of the repository, with their own dependencies, in the folder `<project>.turbo` next to the project. Turbo marks these copies as trusted in Claude Code's global config.
 - **GSD's settings.** Turbo makes GSD leaner in this project and lowers the thinking effort of three of GSD's agents, for every project on this machine (a level you set yourself stays); `turbo-run lean off` puts the project's settings back and says how to undo the rest ([lean mode](docs/reference.md#lean-mode)).
-- **GSD version.** Tested with GSD core 1.16.x to 1.25.x. On a newer GSD `turbo-run doctor` checks what turbo reads from it and keeps working with a warning when the checks pass; it drops to a safe mode when they do not or when GSD is older, and refuses to start if GSD changed incompatibly.
+- **GSD version.** Tested with GSD core 1.16.x to 1.26.x. On a newer GSD `turbo-run doctor` checks what turbo reads from it and keeps working with a warning when the checks pass; it drops to a safe mode when they do not or when GSD is older, and refuses to start if GSD changed incompatibly.
 - **What stays yours.** The product, signatures, your accounts on third-party sites, physical devices, 2FA, money. The run does everything else first, then stops and asks.
 - **Questions you leave open.** A safe one, such as a plan's recommended choice or a check its automated evidence decides, is answered by turbo itself after 10 minutes in a new project (an hour in the way `standard`, never in `careful`). You are told, and it can be taken back ([which ones](docs/reference.md#owner-questions)).
 - **Safety.** Of turbo's processes only the supervisor pushes, never with force, and it looks for secrets first. The sessions are told never to rewrite published history, never to delete data without a dry run and never to overwrite a running program; these are instructions, not locks. A deploy by Claude needs your yes, a backup before, a health check after and a way back it has seen working. Details in [Safety](docs/reference.md#safety).

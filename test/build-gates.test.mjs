@@ -199,7 +199,7 @@ test('a red the fixes of the review or of the security audit caused beside the o
     assert.equal(await runStep(r.ctx, step), 'done', r.lines.join('\n'));
     assert.deepEqual([fixers(r).length, r.ctx.state.flakes, readQuestions(r.root, '5').length], [2, undefined, 0], r.lines.join('\n'));
     assert.match(fixers(r)[1].stdin, new RegExp(`The retest after the ${step} fixes is red in this test: test[\\\\/]a\\.test\\.js > a\\.`));
-    assert.ok(r.lines.some((l) => l.endsWith(`: the 1 red test after the ${step} fixes passes when run again alone, but not in the full run again (red: test/a.test.js > a): after a fixer only a green full run clears such a test; the red stands`)), r.lines.join('\n'));
+    assert.ok(r.lines.some((l) => l.endsWith(`: the 1 red test after the ${step} fixes passes when run again alone, but not in the full run again (red: test/a.test.js > a): after a fixer such a test needs a full run in which it is green; the red stands`)), r.lines.join('\n'));
     assert.equal(r.ctx.state.fullFixed, true);
   }
 });
@@ -326,6 +326,30 @@ test('after a fixer, two full runs of jest red in different tests clear nothing:
   assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
   assert.equal(r.ctx.state.flakes, undefined);
   assert.ok(r.lines.some((l) => l.endsWith(': jest may run these few files one after another, where tests that disturb each other at the same time are green; the fixer goes on')), r.lines.join('\n'));
+});
+
+// (0.13.10, the second look) A retest that takes every test went round as the full run did: a fixer with nothing to fix, then the card.
+test('a retest after the review fixes that took every test: two runs red in different tests are flakes there too; what stands tells its card of the second run (0.13.10)', { timeout: 200000 }, async (t) => {
+  const rig = async (a, b) => {
+    const dir = tmpDir('runs');
+    const fix = { files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: 'fix(05): CR-01', result: 'CR-01 — fixed abc1234' };
+    const r = await gatesRig(t, {
+      script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [fix, { files: {}, result: 'nothing to fix' }] },
+      deps: { baseTests: async () => ({ green: true, code: 0, log: null, tests: [], whole: null, leftover: null }) },
+      setup: (x) => { x.write('test/a.test.js', redInRuns(dir, 'a', a)); x.write('test/b.test.js', redInRuns(dir, 'b', b)); x.commit('test: a and b'); },
+    });
+    const cards = answerCard(t, r.root, 'Stop here');
+    return { r, cards, out: await runStep(r.ctx, 'review'), text: r.lines.join('\n') };
+  };
+  const clear = await rig([1], [2]);
+  assert.deepEqual([clear.out, clear.cards.length, fixers(clear.r).length], ['done', 0, 1], clear.text);
+  assert.deepEqual(clear.r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['retest', 'review', ['test/a.test.js > a']], ['retest', 'review', ['test/b.test.js > b']]]);
+  assert.match(clear.text, /: flake: no test is red in both full runs: .* the retest counts green$/m);
+  // «b» is red in the run together as well, both times: one fixer on that red, then the card
+  const stands = await rig([1, 5], [2, 3, 5, 6]);
+  assert.deepEqual([stands.out, stands.cards.length, fixers(stands.r).length, stands.r.ctx.state.flakes], ['stopped', 1, 2, undefined], stands.text);
+  assert.ok(stands.cards[0].context.includes('Alone it passes, and one more full run of the same code was red in other tests: 1.'), stands.cards[0].context);
+  assert.ok(stands.cards[0].details.some((l) => /^one more full run was red in \(1\): test\/b\.test\.js > b; its log: /.test(l)), stands.cards[0].details.join('\n'));
 });
 
 // (0.13.10, the hostile read: the answer's own file under .planning/, or the pause itself, left the mark of a fixer that changed the code, and

@@ -2375,8 +2375,10 @@ test('a red put off after its fixer is held to a green full run when the phase i
 
 // (0.13.10, the hostile read) The build of an older turbo ended between the fixer of a red merge and its retest: the red says that it is
 // fixed, and not that code was changed. One whose fixer changed nothing says that (idle).
-test('a red merge an older turbo\'s fixer worked on is retested as one of this turbo\'s; one whose fixer changed nothing is judged as before (0.13.10)', async (t) => {
-  for (const idle of [false, true]) {
+// The second look: of two fixers the last one alone says so, and the change of the first is in the code.
+test('a red merge an older turbo\'s fixer worked on is retested as one of this turbo\'s; one whose only fixer changed nothing is judged as before (0.13.10)', async (t) => {
+  for (const [tries, last] of [[1, false], [2, true], [1, true]]) {
+    const idle = last && tries === 1;
     const f = path.join(tmpDir('runs'), 'count');
     const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a') } } });
     assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
@@ -2386,7 +2388,7 @@ test('a red merge an older turbo\'s fixer worked on is retested as one of this t
     const log = path.join(runDir(r.root), 'build-p5', 'tests-red.log');
     fs.writeFileSync(log, '');
     setStep(r.ctx.state, 'build', { state: 'running' });
-    r.ctx.state.red = { after: '05-01', log, code: 1, fresh: ['test/a.test.js > a'], before: [], fixed: true, fixing: false, tries: 1, question: null, ...(idle ? { idle } : {}) };
+    r.ctx.state.red = { after: '05-01', log, code: 1, fresh: ['test/a.test.js > a'], before: [], fixed: true, fixing: false, tries, question: null, ...(last ? { idle: true } : {}) };
     delete r.ctx.state.fixMarks;
     r.ctx.save();
     r.ctx.release();

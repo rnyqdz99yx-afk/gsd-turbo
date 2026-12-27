@@ -591,9 +591,9 @@ test('#68: a phase lane on a line that cuts every answer stops alone after 8 out
   assert.equal(h.resumed.length, 8);
   assert.ok(h.resumed.every((r) => r.id === id));
   assert.deepEqual([s.lanes['1'].halted.why, s.lanes['1'].halted.error, s.lanes['2'].halted, s.halted, h.slots[0].job.state], ['network', LOST, undefined, false, 'active']);
-  assert.deepEqual(h.notes, [{ key: 'laneNetwork', vars: { phase: '1', slot: h.slots[0].path, error: LOST } }]);
-  assert.match(msg('en', 'laneNetwork', h.notes[0].vars).body, /The other lanes go on\./);
-  assert.match(msg('ru', 'laneNetwork', h.notes[0].vars).body, /Остальные полосы продолжают работу\./);
+  assert.deepEqual(h.notes, [{ key: 'accountWaits', vars: { phase: '1', kind: 'network' } }, { key: 'laneNetwork', vars: { phase: '1', slot: h.slots[0].path, error: LOST } }]);
+  assert.match(msg('en', 'laneNetwork', h.notes[1].vars).body, /The other lanes go on\./);
+  assert.match(msg('ru', 'laneNetwork', h.notes[1].vars).body, /Остальные полосы продолжают работу\./);
   // turbo-run wait names a halted lane so
   assert.equal(msg('en', 'laneStopped', { phase: '1', why: 'network' }).title, 'Phase 1 stopped: Claude Code keeps losing its connection to the API');
   assert.equal(msg('ru', 'laneStopped', { phase: '1', why: 'network' }).title, 'Фаза 1 остановлена: Claude Code всё время теряет связь с API');
@@ -602,7 +602,7 @@ test('#68: a phase lane on a line that cuts every answer stops alone after 8 out
   s = await tick(s, h.ctx);
   assert.deepEqual([s.lanes['1'].halted, s.lanes['1'].sessionId === id, s.lanes['1'].outages], [undefined, false, undefined], h.logs.slice(-5).join('\n'));
   const before = h.resumed.length;
-  s = await onCutLine(h, s, '1', 60);
+  s = await onCutLine(h, s, '1', 300);
   assert.deepEqual([h.resumed.length - before, s.lanes['1'].halted.why], [8, 'network']);
 });
 
@@ -610,7 +610,7 @@ test('#68: a prep job on such a line ends failed after 8 outages, its record nam
   const h = prepLane();
   let s = await tick(freshLanes(), h.ctx);
   const { slot } = s.lanes['prep-2'];
-  s = await onCutLine(h, s, 'prep-2', 60);
+  s = await onCutLine(h, s, 'prep-2', 300);
   assert.equal(h.resumed.length, 8);
   assert.deepEqual([s.lanes['prep-2'], s.jobsFailed['prep-2'].why, h.released], [undefined, 'network', [[slot, 'failed']]]);
   assert.deepEqual([readJobStatus(h.root, { kind: 'prep', phase: '2' }).status, readJobStatus(h.root, { kind: 'prep', phase: '2' }).reason], ['failed', `network: ${LOST}`]);

@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { SESSION, entry } from './helpers/transcripts.mjs';
-import { accountStop, apiAnswers, networkStop, limitWait, resetTime, LIMIT_BLIND_MAX_WAITS, waitingOf, buildHeadlessArgs, headlessEnv, sessionSettings, removeSessionSettings, killTree, parseStreamLine, newStreamState, foldEvent, usageOf, messagesOf, transcriptPath, parseOwnerQuestion, OWNER_CONTEXT_MAX, OWNER_OPTIONS_MAX } from '../lib/headless.mjs';
+import { accountStop, apiAnswers, networkStop, networkWait, LIMIT_MAX_WAITS, limitWait, resetTime, LIMIT_BLIND_MAX_WAITS, waitingOf, buildHeadlessArgs, headlessEnv, sessionSettings, removeSessionSettings, killTree, parseStreamLine, newStreamState, foldEvent, usageOf, messagesOf, transcriptPath, parseOwnerQuestion, OWNER_CONTEXT_MAX, OWNER_OPTIONS_MAX } from '../lib/headless.mjs';
 import { projectKey } from '../lib/transcripts.mjs';
 import { BROWSER_MATCHER, decodeGuardArg, GUARD_MATCHER } from '../lib/lane-guard.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
@@ -407,4 +407,21 @@ test('apiAnswers: a connection to the API\'s host and nothing on it; another hos
   assert.deepEqual(asked, [{ host: 'api.anthropic.com', port: 443 }]);
   // a proxy answers for itself: no look at all; a base URL that is none
   for (const env of [{ HTTPS_PROXY: 'http://127.0.0.1:1' }, { https_proxy: 'http://127.0.0.1:1' }, { ALL_PROXY: 'socks5://127.0.0.1:1' }, { ANTHROPIC_BASE_URL: 'no url' }]) assert.equal(await apiAnswers({ env, connect: () => assert.fail('no look') }), false, JSON.stringify(env));
+});
+
+test('networkWait: the first outage goes on as soon as the host answers, each one after it with no progress between waits longer; 8 of them take four to five hours', () => {
+  const T = Date.parse('2026-12-27T01:00:00Z');
+  const at = (n, more = {}) => {
+    const w = networkWait({ n, sinceMs: T, nowMs: T, ...more });
+    return [w.goesOn, w.until].map((ms) => Math.round((ms - T) / 60000));
+  };
+  const gaps = Array.from({ length: LIMIT_MAX_WAITS }, (_, i) => at(i + 1));
+  // [not before, at the latest]: a try into an outage costs nothing, so it comes after a quarter of an hour at the latest, or at the gap's end
+  assert.deepEqual(gaps, [[0, 15], [5, 15], [15, 15], [30, 30], [45, 45], [60, 60], [60, 60], [60, 60]]);
+  const hours = gaps.reduce((sum, [from]) => sum + from, 0) / 60;
+  assert.ok(hours >= 4 && hours <= 5, String(hours));
+  // a later wait of one outage: its gap counts from its start, and an hour between the tries from the fifth on
+  assert.deepEqual(at(3, { nowMs: T + 15 * 60000, blind: 1 }), [15, 30]);
+  assert.deepEqual(at(3, { nowMs: T + 60 * 60000, blind: 4 }), [15, 120]);
+  assert.deepEqual(at(99), [60, 60], 'never longer');
 });

@@ -446,7 +446,7 @@ test('#68: a lane whose session could not reach the API waits for the network: t
 // to reach the API).
 const LOST = "API Error: Connection lost mid-response. The response above may be incomplete.";
 const NO_HOST = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
-async function onLine(h, { minutes, session }) {
+async function onLine(h, { minutes, session, onWake = () => {} }) {
   let stop = null;
   h.ctx.deps.lanes.limit = (id, sinceMs) => (stop && stop.atMs > sinceMs ? { kind: 'network', limit: null, resets: null, ...stop } : null);
   let s = await tick(fresh(), h.ctx);
@@ -467,10 +467,41 @@ async function onLine(h, { minutes, session }) {
     const woken = h.resumed.length;
     // (a supervisor that halted has ended)
     if (!s.halted) s = await tick(s, h.ctx);
-    if (h.resumed.length > woken) from = h.now().getTime();
+    if (h.resumed.length > woken) {
+      from = h.now().getTime();
+      onWake((from - t0) / 60000);
+    }
   }
   return s;
 }
+
+// (the eight were over in 17 minutes: a line that was bad for 20 minutes at night would have stopped the phase until the morning)
+test('#68: a line that cuts every answer for 25 minutes, or for 3 hours, and then heals: the phase goes on by itself, its waits longer each time', async () => {
+  for (const [bad, wakes, notes] of [[25, [2, 7, 23, 53], 0], [180, [2, 7, 23, 53, 99, 159, 220], 1]]) {
+    const h = harness();
+    h.ctx.deps.apiAnswers = async () => true;
+    const at = [];
+    const s = await onLine(h, { minutes: 600, onWake: (m) => at.push(Math.round(m)), session: (awake, m) => (m < bad && awake >= 0.5 ? 'cut' : null) });
+    assert.deepEqual([s.halted, h.agents[0].state, h.launched.length], [false, 'working', 1], `${bad} min`);
+    assert.ok(at.length === wakes.length && at.every((m, i) => Math.abs(m - wakes[i]) <= 1), `${bad} min: ${at}`);
+    assert.equal(h.notes.length, notes, JSON.stringify(h.notes));
+  }
+});
+
+test('#68: the log and lane.limit say which outage of 8 it is and when the session goes on; limit-reset ends that wait at once', async () => {
+  const h = harness();
+  h.ctx.deps.apiAnswers = async () => true;
+  const s = await onLine(h, { minutes: 10, session: (awake) => (awake >= 0.5 ? 'cut' : null) });
+  const { outage, goesOn, until, from } = s.lane.limit;
+  assert.deepEqual([outage, goesOn, until], [3, until, new Date(Date.parse(from) + 15 * 60000).toISOString()]);
+  assert.ok(h.logs.includes(`phase 2: session 1a2b3c4d lost its connection to the API (${LOST}), outage 3 of 8 with no progress between them; it goes on in the same session at ${goesOn}; nothing wakes it until then`), h.logs.slice(-2).join('\n'));
+  assert.ok(h.logs.some((l) => / outage 2 of 8 with no progress between them; it goes on in the same session at \S+Z, once the API's host answers, after \S+Z at the latest; nothing wakes it until then$/.test(l)), h.logs.join('\n'));
+  const woken = h.resumed.length;
+  writeLimitReset(h.root, new Date(h.now().getTime() + 1));
+  h.advance(0.5);
+  await tick(s, h.ctx);
+  assert.equal(h.resumed.length, woken + 1);
+});
 
 test('#68: a day on a line that cuts every answer, soon or after the hour Claude Code tries by itself: 8 wakes, then the phase stops, and nothing wakes it', async () => {
   for (const after of [0.5, 55]) {
@@ -478,7 +509,7 @@ test('#68: a day on a line that cuts every answer, soon or after the hour Claude
     h.ctx.deps.apiAnswers = async () => true;
     const s = await onLine(h, { minutes: 24 * 60, session: (awake) => (awake >= after ? 'cut' : null) });
     assert.deepEqual([h.resumed.length, s.halted, h.launched.length], [8, true, 1], `cut after ${after} min`);
-    assert.deepEqual(h.notes, [{ key: 'laneNetwork', vars: { phase: '2', error: LOST } }], 'one notice, and none that says that it waits');
+    assert.deepEqual(h.notes, [{ key: 'accountWaits', vars: { phase: '2', kind: 'network' } }, { key: 'laneNetwork', vars: { phase: '2', error: LOST } }], 'told once that it waits, at the fifth, and once that it stopped');
     assert.ok(h.logs.includes(`phase 2: session 1a2b3c4d lost its connection to the API again after 8 outages with no progress between them (${LOST}); the phase stops`), h.logs.slice(-3).join('\n'));
   }
   // what the owner reads: that it stopped, on what, and what to do; never the word that ends a wait
@@ -498,7 +529,7 @@ test('#68: started again by the owner, by resume, by a new start or by hand, suc
   for (const how of ['resume', 'start', 'by hand']) {
     const h = harness();
     h.ctx.deps.apiAnswers = async () => true;
-    const s = await onLine(h, { minutes: 60, session: (awake) => (awake >= 0.5 ? 'cut' : null) });
+    const s = await onLine(h, { minutes: 300, session: (awake) => (awake >= 0.5 ? 'cut' : null) });
     assert.equal(s.halted, true);
     // (as turbo-run resume 2 and turbo-run start leave it for the next supervisor; by hand: a start after the owner's own word to the session)
     if (how === 'by hand') h.agents[0].state = 'working';
@@ -510,15 +541,15 @@ test('#68: started again by the owner, by resume, by a new start or by hand, suc
 test('#68: progress of the phase between two outages begins the count again; a try of the same outage is none of them', async () => {
   const h = harness();
   h.ctx.deps.apiAnswers = async () => true;
-  // a commit before every sixth cut
+  // a commit before every third cut: it begins the gaps again too
   let cuts = 0;
   const s = await onLine(h, { minutes: 10 * 60, session: (awake) => {
     if (awake < 0.5) return null;
-    if (++cuts % 6 === 0) h.fp = `commit ${cuts}`;
+    if (++cuts % 3 === 0) h.fp = `commit ${cuts}`;
     return 'cut';
   } });
   assert.equal(s.halted, false);
-  assert.ok(h.resumed.length > 100 && s.lane.outages.n <= 6, `${h.resumed.length} ${JSON.stringify(s.lane.outages)}`);
+  assert.ok(h.resumed.length > 50 && s.lane.outages.n <= 3, `${h.resumed.length} ${JSON.stringify(s.lane.outages)}`);
 });
 
 test('#68: an ordinary outage, of 25 minutes or of a whole night, ends by itself: the same session goes on, and nothing stops', async () => {

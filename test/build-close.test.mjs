@@ -121,7 +121,9 @@ test('uat: human_needed runs turbo-uat and the uat commands in the skill\'s orde
   assert.deepEqual(r.turbo.args(), [['uat', 'plan', '5'], ['uat', 'stand', '5', 'cleanup'], ['uat', 'defer', '5', '--rulings'], ['uat', 'owner-request', '5', '--json'], ['uat', 'settle', '5']]);
   const calls = r.f.calls();
   assert.equal(calls[0].argv[calls[0].argv.indexOf('--agent') + 1], 'turbo-uat');
-  assert.equal(calls[0].stdin, `Phase 5. Phase directory: ${REL}. Run your procedure and reply with your report.\n\n${STEP_RULES}`);
+  const said = `Phase 5. Phase directory: ${REL}. Run your procedure and reply with your report.\n\n${STEP_RULES}\n\n`;
+  assert.equal(calls[0].stdin.slice(0, said.length), said);
+  assert.match(calls[0].stdin.slice(said.length), /^Time limit: turbo ends this session 120 minutes after it began [^\n]*\n$/);
   // B5 A/B: no gsd-verify-work session (its verify:pre and verify:post hooks gate on files the build path does not
   // write); its own canonicalization instead: GSD's UAT predicate, then the report's status
   assert.equal(calls.length, 1);

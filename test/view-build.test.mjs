@@ -365,8 +365,13 @@ test("#01122: a build step's session says its time as the session's, and a fixer
   const pane = await import('../mod/hooks/view-model.mjs');
   const nowRow = (view, lang = 'en') => [buildRows(view.lanes[0].build, lang), pane.buildRows(view.lanes[0].build, lang)].map((rows) => rows.find((r) => /^(Now|Сейчас):/.test(r)) ?? null);
   const reviewer = viewOf(buildLaneProject({ step: 'review' }));
+  assert.equal(reviewer.lanes[0].build.session.after, undefined);
   assert.deepEqual(nowRow(reviewer), Array(2).fill('Now: reading src/a.js · session running 3m'));
   assert.deepEqual(nowRow(reviewer, 'ru'), Array(2).fill('Сейчас: читает src/a.js · сессия идёт 3 мин'));
+  // #69: a session in place of one that was ended says so: its short age alone told nobody that two hours had gone before
+  const [en, ru] = ['en', 'ru'].map((lang) => ['limit', 'silence', 'stop'].map((after) => nowRow({ lanes: [{ build: { ...reviewer.lanes[0].build, session: { ...reviewer.lanes[0].build.session, after } } }] }, lang)));
+  assert.deepEqual(en, ['started anew: the session before it reached its time limit', 'started anew: the session before it had gone silent', 'started anew: the session before it was ended with the build'].map((x) => Array(2).fill(`Now: reading src/a.js · session running 3m · ${x}`)));
+  assert.deepEqual(ru, ['начата заново: прошлая сессия упёрлась в свой лимит времени', 'начата заново: прошлая сессия замолчала', 'начата заново: прошлую остановили вместе со сборкой'].map((x) => Array(2).fill(`Сейчас: читает src/a.js · сессия идёт 3 мин · ${x}`)));
   // the review's fixer (lib/build.mjs stepReview: role fixer, step review)
   const fixer = viewOf(buildLaneProject({ step: 'review', role: 'fixer', review: { phase: 'fix', rounds: 0 } }));
   assert.equal(fixer.lanes[0].build.session.fixing, 'review');

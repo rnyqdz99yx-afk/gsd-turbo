@@ -316,7 +316,7 @@ test('#64 a PowerShell that never answers costs its time once: the note it leave
   assert.equal(next.out(), 'not asked\n');
   // v0.13.4: what the build says about it, once
   const note = path.join(dir, 'no-job');
-  assert.match(noJobLine(note), /^warn: PowerShell did not answer within 20 s: the test runs of this build go on without a Windows job object\. Their results count as before; /);
+  assert.match(noJobLine(note), /^warn: PowerShell did not answer in time: the test runs and sessions of this build go on without a Windows job object\. Their results count as before; /);
   assert.equal(noJobLine(note), null);
   assert.equal(noJobLine(path.join(dir, 'no-note')), null);
 });
@@ -332,7 +332,7 @@ test('#64 a run whose processes went with their holder has no result, though Win
   const mark = 'turbo: what held the processes of this run together has gone, process tree ended';
   assert.ok(r.out().endsWith(`${mark}\n`), r.out());
   assert.deepEqual(treeTimedOut(r.out(), 124), { started: null, by: 'lost', mark });
-  assert.match(noJobLine(path.join(dir, 'no-job')), /^warn: the PowerShell that held the last test run together was ended before the run was: /);
+  assert.match(noJobLine(path.join(dir, 'no-job')), /^warn: the PowerShell that held the last test run or session together was ended before it was: /);
   fs.writeFileSync(path.join(dir, 'joins.mjs'), `import { joinRun } from ${JSON.stringify(new URL('../lib/win-job.mjs', import.meta.url).href)};\nconsole.log((await joinRun()) ? 'asked' : 'not asked');\n`);
   const next = wrapped(t, dir, { args: ['joins.mjs'] });
   assert.equal(await next.over, 0);

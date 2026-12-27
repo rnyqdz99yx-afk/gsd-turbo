@@ -587,6 +587,7 @@ test('a build that ended in the middle of its slicer\'s work slices again: half 
   await assert.rejects(runBuild({ root: r.root, phase: '5', deps }), /the run ends here/);
   await goesOn(r);
   assert.equal(slicers(r).length, 1, r.lines.join('\n'));
+  assert.match(slicers(r)[0].stdin, /\nAn earlier session had this same job: it was ended when the build was stopped, without its answer\. /, '#69');
   assert.deepEqual(planned(r), Object.keys(WHOLE));
 });
 

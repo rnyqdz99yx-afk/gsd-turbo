@@ -231,6 +231,23 @@ test('a part of the red tests of a retest after the review fixes passes when run
   assert.match(r.lines.join('\n'), /: the 2 red tests after the review fixes stay red when run again alone \(test\/a\.test\.js > a passed alone, which clears nothing after a fixer\)$/m);
 });
 
+// (0.13.10, the hostile read) A suite with a flaky test in most full runs, after the review's fixer: each full run again was red in another
+// one, so a fixer with nothing to fix, a card, and Try again did it all anew. No test is red in both runs here, everything run for real.
+test('after a fixer, two full runs red in different tests, each green in the other run and alone: flakes, no fixer, no card, no third run (0.13.10)', { timeout: 120000 }, async (t) => {
+  const dir = tmpDir('runs');
+  // each file counts its runs: «a» is red in the first full run; «b» in the second, which is its own second run too
+  const spec = (name, red) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst f = ${JSON.stringify(path.join(dir, name))};\nconst n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;\nfs.writeFileSync(f, String(n));\ntest('${name}', () => assert.notEqual(n, ${red}, 'timed out under load'));\n`;
+  const r = await gatesRig(t, { setup: (x) => { x.write('test/a.test.js', spec('a', 1)); x.write('test/b.test.js', spec('b', 2)); x.commit('test: a and b'); } });
+  r.ctx.state.fullFixed = true;
+  assert.equal(await runStep(r.ctx, 'tests'), 'done', r.lines.join('\n'));
+  assert.deepEqual([fixers(r).length, readQuestions(r.root, '5').length], [0, 0], r.lines.join('\n'));
+  assert.deepEqual(['a', 'b'].map((n) => fs.readFileSync(path.join(dir, n), 'utf8')), ['3', '3'], 'two full runs, and each file once alone');
+  const logs = fs.readdirSync(path.join(runDir(r.root), 'build-p5')).filter((n) => /^tests-full-/.test(n)).sort().map((n) => path.join(runDir(r.root), 'build-p5', n));
+  // each with the full run it was red in, and the one it was green in
+  assert.deepEqual(r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests, path.resolve(f.log), path.resolve(f.full)]), [['full', 'tests', ['test/a.test.js > a'], logs[0], logs[1]], ['full', 'tests', ['test/b.test.js > b'], logs[1], logs[0]]]);
+  assert.ok(r.lines.some((l) => l.endsWith(': flake: no test is red in both full runs: test/a.test.js > a in the first one only, test/b.test.js > b in the second one only, each green in the other run and when run again alone: that red was not the code\'s, the full run counts green')), r.lines.join('\n'));
+});
+
 // (0.13.10, the hostile read: the answer's own file under .planning/, or the pause itself, left the mark of a fixer that changed the code, and
 // each flaky test from then on cost a full run) The mark is about code, and a pause of a fixer that changed none leaves it as it was.
 test('a fixer that asked, was answered or paused, and changed no code leaves no mark for the phase\'s full runs (0.13.10)', async (t) => {

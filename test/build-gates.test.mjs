@@ -320,7 +320,16 @@ test('after a fixer, two tests that take one port from each other are no flakes 
 test('after a fixer, two full runs of jest red in different tests clear nothing: it may run a few files one after another (0.13.10)', async (t) => {
   const dir = tmpDir('runs');
   const summary = "console.log('Test Suites: 1 failed, 1 passed, 2 total');\n";
-  const r = await gatesRig(t, { setup: (x) => { x.write('test/a.test.js', summary + redInRuns(dir, 'a', [1])); x.write('test/b.test.js', summary + redInRuns(dir, 'b', [2])); x.commit('test: a and b'); } });
+  const command = 'node --test-reporter=spec --test';
+  const r = await gatesRig(t, { setup: (x) => {
+    // the spec reporter by name: Node 22 without a terminal prints TAP, which puts a «# » before that line, and jest does not
+    const config = path.join(x.root, '.planning/turbo/config.json');
+    fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config, 'utf8')), test: { full: command } }));
+    x.write('package.json', `${JSON.stringify({ name: 'demo', scripts: { test: command } })}\n`);
+    x.write('test/a.test.js', summary + redInRuns(dir, 'a', [1]));
+    x.write('test/b.test.js', summary + redInRuns(dir, 'b', [2]));
+    x.commit('test: a and b');
+  } });
   r.ctx.state.fullFixed = true;
   answerCard(t, r.root, 'Stop here');
   assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));

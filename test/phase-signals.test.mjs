@@ -228,22 +228,30 @@ test('«TBD by research» and «needs to be researched» ask for research, in th
   for (const yes of ['None has been researched.', 'Nothing has been researched yet.']) assert.equal(logWith(yes).needsResearchItems.length, 1, yes);
 });
 
-// The product's user who explores a map was read as research somebody asked for, and one sentence that says that a thing needs none, alone
-// in the section, as a topic: a researcher's session each.
-test('«the user needs to explore the map» is the product\'s, and one sentence that a thing needs no research is «none» (0.13.10)', () => {
-  const ask = (text) => needsResearch({ goal: '', successCriteria: [], requirements: [], contextText: `# Phase\n\n<decisions>\n## Implementation Decisions\n\n- **D-01:** ${text}\n</decisions>\n` }).yes;
-  for (const no of ['Пользователю нужно исследовать карту, прежде чем откроется уровень.', 'Игрокам надо исследовать остров.', 'На втором уровне игроку предстоит исследовать пещеру.', 'Вёрстка не требует исследования.', 'Шрифты не требуют исследований.']) assert.equal(ask(no), false, no);
-  for (const yes of ['Квоты нужно исследовать.', 'Нам нужно исследовать карту запросов.', 'Пользователю нужно исследовать карту, а нам нужно исследовать её формат.', 'Пользователю видна карта, её формат нужно исследовать.', 'Вёрстка не требует исследования, а формат карты требует исследования.', 'Клиенту нужно исследовать ответ API.']) assert.equal(ask(yes), true, yes);
-  const topics = (text) => logWith(text).needsResearchItems;
-  for (const no of ['The layout does not need research.', 'The font of the settings page does not need any further research', "The layout doesn't need to be researched for this phase.", '- The layout does not need research.', 'Вёрстку не нужно исследовать.', 'Вёрстка не требует исследования.']) assert.deepEqual(topics(no), [], no);
-  // what leaves something open, says more, or may mean two things stays a topic: the cheaper mistake
-  for (const yes of ['The layout does not need research; the paging does.', 'The layout does not need research, the limits of the API do.', 'The layout does not need research. How does the API page?', 'The API has two versions and the layout does not need research.', 'It is unclear whether the layout does not need research.', 'I doubt that the layout does not need research.', 'Everything but the paging does not need research.', 'The layout does not need research yet.', 'Вёрстку не нужно исследовать, а квоты нужно.', 'Квоты нужно исследовать.', 'Возможно, вёрстку не нужно исследовать.', 'Only the layout does not need research.', 'The rest does not need research.', 'The other pages do not need research.', 'Только вёрстку не нужно исследовать.', 'Остальное не нужно исследовать.']) assert.equal(topics(yes).length, 1, yes);
+// The product's user who explores a map was read as research somebody asked for. Only the one whose need it is, in the dative: whatever
+// else the sentence says of users is a question like any other. A false «none» costs the phase its research, a false topic one session.
+test('«пользователю нужно исследовать карту» is what the product has its user do; everything else that is to be researched still is (0.13.10)', () => {
+  const ask = (text) => needsResearch({ goal: '', successCriteria: [], requirements: [], contextText: `# Phase\n\n<decisions>\n- **D-01:** ${text}\n</decisions>\n` }).yes;
+  for (const no of ['Пользователю нужно исследовать карту, прежде чем откроется уровень.', 'Пользователям необходимо исследовать карту.', 'Игрокам надо исследовать остров.', 'На втором уровне игроку предстоит исследовать пещеру.']) assert.equal(ask(no), false, no);
+  for (const yes of [
+    'Квоты нужно исследовать.', 'Нам нужно исследовать карту запросов.', 'Пользователю нужно исследовать карту, а нам нужно исследовать её формат.', 'Пользователю видна карта, её формат нужно исследовать.', 'Клиенту нужно исследовать ответ API.',
+    'Квоты пользователя нужно исследовать.', 'Лимиты пользователей нужно исследовать.', 'Сессии игроков нужно исследовать.', 'Лимит сообщений на игрока надо исследовать.', 'Поведение плеера у зрителя нужно исследовать.', 'Путь покупателя необходимо исследовать.',
+    'Лимиты на загрузку пользователем нужно исследовать.', 'Права читателей предстоит исследовать.', 'Как провайдер считает посетителей, нужно исследовать.', 'Роли, доступные пользователю, надо исследовать.', 'Пользователю API нужно исследовать лимиты.',
+    'Неясно, требует или не требует исследования формат карты.', 'Почему квоты не требуют исследования?', 'Никто не проверял, что квоты не требуют исследования.',
+  ]) assert.equal(ask(yes), true, yes);
+  // the section of the discussion log: a sentence that names one thing that needs none stays a topic, for what else it means no list of
+  // words can tell
+  for (const yes of [
+    'Paging needs research - the font does not need research.', 'Everything besides paging does not need research.', 'Anything beyond paging does not need research.', 'Some endpoints do not need research.', 'Only the layout does not need research.',
+    'Check the API does not need research.', 'Presumably the API does not need research.', 'With paging solved the phase does not need research.', 'The API does not need research for phase 4.', 'The layout does not need research.',
+    'Помимо квот фаза не требует исследования.', 'За исключением квот фаза не требует исследования.', 'Большинство эндпоинтов не требуют исследования.', 'Проверить API вёрстка не требует исследования.', 'Квоты не нужно исследовать вручную.',
+  ]) assert.equal(logWith(yes).needsResearchItems.length, 1, yes);
 });
 
 test('one line of 200 KB takes no time, a rule with blanks behind it and a word without an end among them', () => {
   const long = (x) => x.repeat(Math.ceil(2e5 / x.length));
   const at = Date.now();
-  for (const line of [`---${long(' ')}x`, `${long('- ')}x`, `<${long('a')}`, `None${long(' ')}x`, `none ${long('to ')}x`, `none yet${long(' ')}not x`, `The ${long('layout ')}does not need research.`, `The layout${long(' ')}does not need research, yet`]) assert.equal(logWith(line).needsResearchItems.length, 1);
+  for (const line of [`---${long(' ')}x`, `${long('- ')}x`, `<${long('a')}`, `None${long(' ')}x`, `none ${long('to ')}x`, `none yet${long(' ')}not x`]) assert.equal(logWith(line).needsResearchItems.length, 1);
   for (const word of ['исследовани', 'исследование ', "phase's ", 'research ', 'left to the ', 'решит ', 'tbd by ', 'or   not ', 'why ', 'not need to be ', 'not need any more ', 'nothing needs ', 'не нужно ', 'пользователю ', 'пользователю нужно ']) assert.equal(needsResearch({ contextText: `- **D-01:** ${long(word)}` }).yes, false, word);
   assert.ok(Date.now() - at < 5000, `${Date.now() - at} ms`);
 });

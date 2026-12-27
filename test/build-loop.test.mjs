@@ -16,6 +16,7 @@ import { writeOwnerStop } from '../lib/autostart.mjs';
 import { runDir } from '../lib/paths.mjs';
 import { appendInbox } from '../lib/inbox.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
+import { TREE_MARK } from './fixtures/red-runs.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -2296,8 +2297,53 @@ test('two runs after the fix red in different tests: the last one runs alone bef
   assert.deepEqual(readQuestions(r.root, '5'), []);
   const log = read(r, '.planning/turbo/logs/supervisor.log');
   assert.match(log, /one run more before the owner is asked/);
-  assert.match(log, /flake: 1 red test passes when run again alone \(.*two.*\)/);
+  // (0.13.10: after a fixer that changed something, in the full run again as well)
+  assert.match(log, /flake: 1 red test passes when run again alone, and the full run again is green \(.*two.*\)/);
   assert.equal(r.a.acts().filter((x) => x.role === 'fixer').length, 1);
+});
+
+// The same two runs, but «two» is red beside the other tests every time: the fixer took its port, say. Green alone, it was called a flake.
+test('two runs after the fix red in different tests, the last one\'s red in every run but the one alone: no flake, the card (0.13.10)', async (t) => {
+  const mark = path.join(tmpDir('turbo-flaky-'), 'n').replace(/\\/g, '/');
+  // «one» is red in the first run after the fix, «two» in each one after it, but green alone (the third)
+  const turns = `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst n = Number(fs.existsSync('${mark}') ? fs.readFileSync('${mark}', 'utf8') : 0) + 1;\nfs.writeFileSync('${mark}', String(n));\ntest('one', () => assert.notEqual(n, 1));\ntest('two', () => assert.ok(n === 1 || n === 3, 'its port is taken'));\n`;
+  const r = await loopRig(t, {
+    plans: { '05-01': plan('05-01', 'a') },
+    slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) } },
+    script: { fixes: [{ files: { 'src/a.js': 'module.exports = () => 2;\n', 'test/a.test.js': turns }, message: 'fix(05): the red test', result: 'fixed' }] },
+  });
+  const seen = [];
+  every(t, () => {
+    const q = openCard(r.root);
+    if (!q) return false;
+    seen.push(q);
+    answer(r.root, q.id, 2);
+    return true;
+  });
+  assert.equal(await runStep(r.ctx, 'build'), 'stopped', r.lines.join('\n'));
+  assert.deepEqual([seen.length, r.ctx.state.flakes, r.a.acts().filter((x) => x.role === 'fixer').length], [1, undefined, 1], r.lines.join('\n'));
+  assert.match(seen[0].details[0], /^red now \(1\): test[\\/]a\.test\.js > two$/);
+  assert.ok(r.lines.some((l) => l.endsWith(': the 1 red test after 05-01 passes when run again alone, but not in the full run again (red: test/a.test.js > two): after a fixer only a green full run clears such a test; the red stands')), r.lines.join('\n'));
+});
+
+// The retest after a fixer was ended by its time limit; the owner's Try again runs the tests, which finish red: a new red, on the code that
+// fixer changed all the same.
+test('the red of the tests that ran again after a fixer\'s retest was ended by the time limit is held to a green full run too (0.13.10)', async (t) => {
+  const count = path.join(tmpDir('port'), 'runs').replace(/\\/g, '/');
+  // beside the other tests red, then alone green, in turns
+  const beside = `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst n = Number(fs.existsSync('${count}') ? fs.readFileSync('${count}', 'utf8') : 0) + 1;\nfs.writeFileSync('${count}', String(n));\ntest('a', () => assert.equal(n % 2, 0, 'its port is taken'));\n`;
+  const r = await loopRig(t, { plans: { '05-01': plan('05-01', 'a') }, slices: { '05-01': { files: files('a') } }, script: { fixes: [{ files: files('a'), message: 'fix(05): its own port', result: 'fixed' }] } });
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  r.write('test/a.test.js', beside);
+  r.commit('fix(05): what the first fixer changed');
+  const log = path.join(runDir(r.root), 'build-p5', 'tests-retest-1.log');
+  fs.writeFileSync(log, `${TREE_MARK}\n`);
+  setStep(r.ctx.state, 'build', { state: 'running' });
+  r.ctx.state.red = { after: '05-01', log, code: 124, whole: true, fresh: [], before: [], fixed: false, afterFix: true, tries: 1, question: null };
+  assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
+  assert.deepEqual([r.ctx.state.flakes, r.a.acts().filter((x) => x.role === 'fixer').length, readQuestions(r.root, '5').length], [undefined, 1, 0], r.lines.join('\n'));
+  assert.match(r.lines.join('\n'), /: the tests ran again after the run that ran out of time and are red: test\/a\.test\.js > a$/m);
+  assert.match(r.lines.join('\n'), /but not in the full run again \(red: test\/a\.test\.js > a\): after a fixer only a green full run clears such a test; the fixer goes on$/m);
 });
 
 test('another red after the fix gets one run more before any card: green then, the build goes on with no card', async (t) => {

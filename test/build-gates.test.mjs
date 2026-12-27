@@ -174,10 +174,35 @@ test('v0.11.7: a retest after the review fixes red only on tests that pass when 
   const [f] = r.ctx.state.flakes;
   assert.deepEqual([f.after, f.run, f.step, f.tests], [null, 'retest', 'review', ['test/a.test.js > a']]);
   assert.match(f.log, /tests-retest-\d+\.log$/);
-  assert.ok(r.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone (test/a.test.js > a): that red was not the code's, the retest counts green")), r.lines.join('\n'));
+  // (0.13.10: after a fixer that changed something the full run is made once more, here for real)
+  assert.match(fs.readFileSync(String(f.full), 'utf8'), /^\[turbo-test\] full: TURBO_FULL=1$/m);
+  assert.ok(r.lines.some((l) => l.endsWith("build: flake: 1 red test passes when run again alone, and the full run again is green (test/a.test.js > a): that red was not the code's, the retest counts green")), r.lines.join('\n'));
 });
 
-test('a part of the red tests of a retest after the review fixes passes when run again alone: the card names the ones still red, the others are kept as flakes', async (t) => {
+// A fixer mended the finding with a server on the port of a test: red in every run beside the others, green alone, so it was called a flake
+// and the step went on. beside: such a test (its runs take turns: beside the others red, then alone green).
+const beside = (counter) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\nconst f = ${JSON.stringify(counter)};\nconst n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;\nfs.writeFileSync(f, String(n));\ntest('a', () => assert.equal(n % 2, 0, 'its port is taken'));\n`;
+test('a red the fixes of the review or of the security audit caused beside the other tests only passes when run again alone: a green full run clears it, nothing less, and the phase\'s full runs know of the fixer (0.13.10)', { timeout: 120000 }, async (t) => {
+  const open = '## OPEN_THREATS\n\n**threats_open:** 1\n\n### Open (blocking)\n\n| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| T-5-01 | Spoofing | high | session check |\n';
+  const mend = { files: { 'test/a.test.js': "const test = require('node:test');\ntest('a', () => {});\n" }, message: 'fix(05): its own port', result: 'a — fixed def5678' };
+  for (const [step, code, script] of [['review', 'CR-01', { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean] }], ['security', 'T-5-01', { audits: [open, '## SECURED\n\n**threats_open:** 0\n'] }]]) {
+    const r = await gatesRig(t, {
+      script: { ...script, fixes: [{ files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: `fix(05): ${code}`, result: `${code} — fixed abc1234` }, mend] },
+      deps: { baseTests: async () => ({ green: true, code: 0, log: null, tests: [], whole: null, leftover: null }) },
+      setup: (x) => {
+        x.write('test/a.test.js', beside(path.join(tmpDir('port'), 'runs')));
+        x.commit('test: a');
+      },
+    });
+    assert.equal(await runStep(r.ctx, step), 'done', r.lines.join('\n'));
+    assert.deepEqual([fixers(r).length, r.ctx.state.flakes, readQuestions(r.root, '5').length], [2, undefined, 0], r.lines.join('\n'));
+    assert.match(fixers(r)[1].stdin, new RegExp(`The retest after the ${step} fixes is red in this test: test[\\\\/]a\\.test\\.js > a\\.`));
+    assert.ok(r.lines.some((l) => l.endsWith(`: the 1 red test after the ${step} fixes passes when run again alone, but not in the full run again (red: test/a.test.js > a): after a fixer only a green full run clears such a test; the red stands`)), r.lines.join('\n'));
+    assert.equal(r.ctx.state.fullFixed, true);
+  }
+});
+
+test('a part of the red tests of a retest after the review fixes passes when run again alone: the fixer gets both, and the card names the one still red after it', async (t) => {
   const flag = path.join(tmpDir('flake'), 'ran-once');
   const spec = (name, body) => `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('${name}', () => {\n${body}});\n`;
   const r = await gatesRig(t, {
@@ -200,8 +225,9 @@ test('a part of the red tests of a retest after the review fixes passes when run
   assert.equal(await runStep(r.ctx, 'review'), 'stopped', r.lines.join('\n'));
   assert.ok(seen[0].details.includes('red now (1): test/b.test.js > b'), seen[0].details.join('\n'));
   assert.deepEqual(r.ctx.state.steps.review.red.tests, ['test/b.test.js > b'], 'what the fixer after Try again gets');
-  assert.deepEqual(r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['retest', 'review', ['test/a.test.js > a']]]);
-  assert.match(r.lines.join('\n'), /: of the 2 red tests after the review fixes, 1 stays red when run again alone: test\/b\.test\.js > b; the red stands$/m);
+  assert.match(fixers(r)[1].stdin, /The retest after the review fixes is red in these 2 tests: test[\\/]a\.test\.js > a; test[\\/]b\.test\.js > b\./);
+  assert.equal(r.ctx.state.flakes, undefined);
+  assert.match(r.lines.join('\n'), /: the 2 red tests after the review fixes stay red when run again alone \(test\/a\.test\.js > a passed alone, which clears nothing after a fixer\)$/m);
 });
 
 // review of 0.11.7 (seen twice in live runs): a card the review fixer asked was answered by the owner's assistant

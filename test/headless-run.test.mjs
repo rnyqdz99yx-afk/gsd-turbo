@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { tmpDir, tmpGitRepo } from './helpers/tmp.mjs';
 import { SESSION, entry, usage, writeSession } from './helpers/transcripts.mjs';
 import { fakeClaude } from './helpers/fake-claude.mjs';
-import { runSession, resumeSession, buildHeadlessArgs, killTree } from '../lib/headless.mjs';
+import { runSession, resumeSession, buildHeadlessArgs, endKept, killTree } from '../lib/headless.mjs';
 import { projectKey } from '../lib/transcripts.mjs';
 import { pidAlive } from '../lib/merge-lock.mjs';
 import { holdSession, openJob } from '../lib/win-job.mjs';
@@ -345,8 +345,8 @@ require('child_process').spawn(process.execPath, [__dirname + '/shell.cjs'], { s
     clearInterval(look);
     out({ type: 'system', subtype: 'init', session_id: '${SESSION}' });
     if (process.argv[2] !== 'works') {
-      const limit = process.argv[2] === 'limit';
-      out({ type: 'result', subtype: 'success', is_error: limit, result: limit ? "You've hit your 5-hour limit \\u00b7 resets 1:20am (UTC)" : 'done', session_id: '${SESSION}', usage: {} });
+      const limit = { limit: "You've hit your 5-hour limit \\u00b7 resets 1:20am (UTC)", login: 'Failed to authenticate: this login reached its time limit' }[process.argv[2]];
+      out({ type: 'result', subtype: 'success', is_error: Boolean(limit), result: limit || 'done', session_id: '${SESSION}', usage: {} });
       process.exit(limit ? 1 : 0);
     }
     setInterval(() => out({ type: 'assistant', session_id: '${SESSION}', message: { id: 'm', usage: {} } }), 100);
@@ -398,7 +398,7 @@ await runSession({ cwd: ${JSON.stringify(a.dir)}, prompt: 'x', env: { ...process
   }
 });
 
-test('#69 a session that stops for its owner or its account keeps what it left running; ended when it goes on, that goes too', { skip: windowsOnly, timeout: 60000 }, async (t) => {
+test('#69 a session that stops for a usage limit keeps what it left running; ended when it goes on, that goes too', { skip: windowsOnly, timeout: 60000 }, async (t) => {
   const a = leaver(t);
   const first = await a.run('limit');
   assert.equal(first.accountStop?.kind, 'usage');
@@ -407,6 +407,25 @@ test('#69 a session that stops for its owner or its account keeps what it left r
   for (const n of ['left', 'claude']) fs.rmSync(path.join(a.dir, n + '.pid'));
   const r = await a.run('works', { resume: SESSION, timeoutMin: 0.05 });
   assert.deepEqual([r.timedOut, r.left, pidAlive(a.pid('left')), pidAlive(left)], [true, [], false, false]);
+  // its PowerShell is ended in the hours of the wait: the session goes on with a new one, and so does the rest of the build
+  const b = leaver(t);
+  const note = path.join(b.dir, 'no-job');
+  const holders = [];
+  const hold = (cmd, args, opts, o) => holdSession(cmd, args, opts, { ...o, note, open: (x) => openJob({ ...x, spawn: (...y) => (holders[holders.push(spawn(...y)) - 1]) }) });
+  await b.run('limit', {}, { hold });
+  holders[0].kill();
+  assert.ok(await gone(b.pid('left')));
+  for (const n of ['left', 'claude']) fs.rmSync(path.join(b.dir, n + '.pid'));
+  const on = await b.run('works', { resume: SESSION, timeoutMin: 0.05 }, { hold });
+  assert.deepEqual([on.timedOut, pidAlive(b.pid('left')), holders.length, fs.existsSync(note)], [true, false, 2, false]);
+  // a session that waits and is not wanted any more; and one whose login expired, after which a new one begins
+  const c = leaver(t);
+  await c.run('limit');
+  await endKept(SESSION);
+  assert.equal(pidAlive(c.pid('left')), false);
+  const d = leaver(t);
+  assert.equal((await d.run('login')).accountStop?.kind, 'auth');
+  assert.equal(pidAlive(d.pid('left')), false);
 });
 
 // The read of 0.13.8 before its release: such a session never ended, its time limit included

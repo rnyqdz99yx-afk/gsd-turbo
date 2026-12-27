@@ -678,7 +678,7 @@ test('the runs of a build go on without a job object: said once in its log, what
   assert.equal(await runStep(ctx, 'tests'), 'done', r.lines.join('\n'));
   const said = r.lines.filter((l) => /without a Windows job object/.test(l));
   assert.equal(said.length, 1, r.lines.join('\n'));
-  assert.match(said[0], /: warn: PowerShell did not answer within 20 s: /);
+  assert.match(said[0], /: warn: PowerShell did not answer in time: /);
 });
 
 // Every wrapper a build starts for a test run gets the guards of the config, with the log that run writes to: the merge's

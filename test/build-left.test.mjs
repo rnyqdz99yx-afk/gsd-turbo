@@ -133,6 +133,21 @@ test('slice: a relaunch while that card waits: no second slicer; a change cleare
   assert.deepEqual([again.state.steps.slice.state, again.state.steps.slice.halt], ['done', undefined]);
 });
 
+test('slice: Stop here on that card, given while no build ran, stops the step though the change is gone by then (0.13.7)', async (t) => {
+  const r = await rig(t, { left: { [NOTES]: 'edited\n' } });
+  r.ctx.deps.checkpoint = (n) => {
+    if (n.startsWith('owner:')) writeOwnerStop(r.ctx.control);
+  };
+  assert.equal(await runStep(r.ctx, 'slice'), 'paused', r.log());
+  r.ctx.release();
+  const [q] = readQuestions(r.root, '5');
+  answerQuestion({ root: r.root, phase: '5', id: q.id, option: q.options.findIndex((o) => o.label === 'Stop here') + 1, by: 'pane', laneRunning: true });
+  r.write(NOTES, 'one\n');
+  const again = await openBuild(r.root, '5', { resume: true, deps: { ...r.deps } });
+  t.after(() => again.release());
+  assert.equal(await runStep(again, 'slice'), 'stopped', r.log());
+});
+
 test('discuss: the same look after its step; a relaunch while its card waits holds no second discussion', async (t) => {
   const context = { path: `${REL}/05-CONTEXT.md`, text: '# Phase 5: Demo - Context\n\n## Implementation Decisions\n- **D-01:** greet takes a name\n' };
   const r = await rig(t, { project: { context: false }, script: { context } });

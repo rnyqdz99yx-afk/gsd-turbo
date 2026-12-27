@@ -391,6 +391,22 @@ test('a failed or blocked slice that was built by hand is done: its card goes, w
   }
 });
 
+// (0.13.7: Stop here, say)
+test('a slice built by hand whose card has an answer by then: the answer stays for the build to take', () => {
+  const l = lane();
+  inFlight(l, '33-02', finish(l, '33-02'));
+  const q = askOwner(l.root, '33', { question: 'Phase 33: one part of the work did not get built. What should the build do?', options: [{ label: 'Try again' }, { label: 'Stop here' }], recommended: 1 }, { keepRunning: true, now }).question;
+  setSlice(l.state, '33-02', 'failed', { reason: 'the builder timed out' }, now);
+  l.state.slices['33-02'].halt = { kind: 'slice', question: q.id };
+  saveBuildState(l.runDir, '33', l.state);
+  l.write(`${l.rel}/33-02-SUMMARY.md`, '# built in the sitting\n');
+  l.commit('docs(33-02): summary');
+  answerQuestion({ root: l.root, phase: '33', id: q.id, option: 2, by: 'pane', laneRunning: true });
+  const s = reconcile(l).state.slices['33-02'];
+  assert.deepEqual([s.state, s.halt?.question], ['done-before', q.id]);
+  assert.equal(readQuestions(l.root, '33').length, 1);
+});
+
 test('red and graph', () => {
   const l = lane();
   l.state.red = { after: '33-01', merge: 'abc1234', line: 'not ok 1 - b', log: 'x.log', at: now.toISOString() };

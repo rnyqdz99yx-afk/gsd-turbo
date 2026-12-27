@@ -271,6 +271,42 @@ test('uat: that card closes by itself once the git in the way has ended: the com
   assert.deepEqual(subjects(r).slice(0, 2), ['docs(phase-5): verification passed after UAT', 'test(5): complete UAT']);
 });
 
+// turbo looks at the lock for seconds, and nothing else runs in its process then: an answer given meanwhile was never read
+test('uat: Stop here given while turbo looks at the lock, or at the moment the card goes, is taken: an answer that was accepted is never lost (0.13.7)', { timeout: 60000 }, async (t) => {
+  const gits = (alive) => ({ rows: alive ? [{ pid: 4242, cmd: 'git commit -m x' }] : [{ pid: 1, cmd: 'node x' }], text: '' });
+  const stop = (r, id) => answerQuestion({ root: r.root, phase: '5', id, option: 2, by: 'pane', laneRunning: true });
+  const box = {};
+  const r = await cutCommit(t, { table: () => {
+    const q = box.r && readQuestions(box.r.root, '5').find((x) => x.state === 'open');
+    if (q) stop(box.r, box.id = q.id);
+    return gits(!box.id);
+  } });
+  box.r = r;
+  assert.equal(await runStep(r.ctx, 'uat'), 'stopped', r.lines.join('\n'));
+  assert.ok(!subjects(r).includes('docs(phase-5): verification passed after UAT'), 'nothing went on');
+  assert.ok(!r.lines.some((l) => /withdrawn/.test(l)), r.lines.join('\n'));
+
+  // as the log says that the card is gone: refused, or taken, and never both given and lost
+  let lives = true;
+  const w = await cutCommit(t, { table: () => gits(lives) });
+  let given = null;
+  const { log } = w.ctx;
+  w.ctx.log = (l) => {
+    const id = /^card (ask-\d+) withdrawn: /.exec(l)?.[1];
+    if (id) {
+      try {
+        given = stop(w, id).status;
+      } catch {
+        given = 'refused';
+      }
+    }
+    log(l);
+  };
+  every(t, () => { if (readQuestions(w.root, '5').some((x) => x.state === 'open')) lives = false; return !lives; });
+  const out = await runStep(w.ctx, 'uat');
+  assert.deepEqual([given, out], ['refused', 'done'], w.lines.join('\n'));
+});
+
 test('uat: a build that ends while that card waits makes the commit first when it goes on, withdraws the card and runs no session again', { timeout: 60000 }, async (t) => {
   let lives = true;
   const r = await cutCommit(t, { table: () => ({ rows: lives ? [{ pid: 4242, cmd: 'git commit -m x' }] : [{ pid: 1, cmd: 'node x' }], text: '' }) });
@@ -2799,6 +2835,48 @@ test('close in a slot: a relaunch that finds another report withdraws the waitin
   assert.deepEqual([again.state.steps.verify.accepted, again.state.steps.verify.acceptedGaps.map((g) => g.truth)], [seen[0].id, ['the keys are rotated', 'the logs are kept']]);
   assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
   assert.match(fs.readFileSync(path.join(logsDir(a.p.slot), 'supervisor.log'), 'utf8'), new RegExp(`card ${first.id} was asked on another verification report: withdrawn`));
+});
+
+test('close in a slot: Stop here on a card about the report, given while no build ran, stops the close though the relaunch finds another report (0.13.7)', async (t) => {
+  const MORE = gapReport(['the keys are rotated', 'the logs are kept'], 'after the second merge');
+  for (const rounds of [1, 0]) {
+    const a = await staleClose(t, { reports: [NEW_GAP, MORE, verification('passed')], rounds: 1 });
+    a.ctx.deps.checkpoint = (n) => {
+      if (n.startsWith('owner:')) writeOwnerStop(a.ctx.control);
+    };
+    assert.equal(await runStep(a.ctx, 'close'), 'paused');
+    const [first] = readQuestions(a.p.slot, '5');
+    a.ctx.release();
+    answerQuestion({ root: a.p.slot, phase: '5', id: first.id, option: first.options.length, by: 'pane', laneRunning: true });
+    a.holder.stale = 1;
+    const again = await openBuild(a.p.slot, '5', { resume: true, deps: { ...a.ctx.deps, checkpoint: () => {} } });
+    t.after(() => again.release());
+    // (rounds 0: a gap round would be allowed, and began)
+    again.state.gapRounds = rounds;
+    const seen = answerOther(t, a.p.slot, 2, [first.id]);
+    assert.equal(await runStep(again, 'close'), 'stopped', a.r.lines.join('\n'));
+    assert.deepEqual([seen.length, slicersOf(a.r.f).length], [0, 0], a.r.lines.join('\n'));
+  }
+});
+
+// (the relaunch opens the close again for the main branch's new commits, and the card went with its record)
+test('close in a slot: Stop here on the close\'s card, given while no build ran, stops a relaunch that would open the close again; the one after it goes on (0.13.7)', async (t) => {
+  const a = await slotRig(t, {});
+  const q = askOwner(a.p.slot, '5', haltQuestion('red', { phase: '5', lang: 'en', facts: { now: ['test/a.test.js > a'] } }), { lang: 'en', keepRunning: true }).question;
+  for (const s of BUILD_STEPS.slice(0, -1)) setStep(a.ctx.state, s, { state: 'done' });
+  setStep(a.ctx.state, 'verify', { status: 'passed' });
+  setStep(a.ctx.state, 'close', { state: 'owner', question: q.id, halt: 'red' });
+  a.ctx.state.step = 'close';
+  a.ctx.save();
+  a.ctx.release();
+  answerQuestion({ root: a.p.slot, phase: '5', id: q.id, option: 2, by: 'pane', laneRunning: true });
+  appendInbox(a.p.slot, '5', { kind: 'reintegrate', reason: 'main moved' });
+  const run = () => runBuild({ root: a.p.slot, phase: '5', resume: true, deps: { ...a.ctx.deps, checkpoint: () => {} } });
+  const first = await run();
+  assert.deepEqual([first.outcome, readLaneStatus(a.p.root, '5').status], ['failed', 'failed'], a.r.lines.join('\n'));
+  assert.match(first.why, /stopped at step close/);
+  assert.equal((await run()).outcome, 'closed', a.r.lines.join('\n'));
+  assert.equal(readLaneStatus(a.p.root, '5').status, 'ready');
 });
 
 // review of 0.11.9: a card on the report asked before 0.11.9 has no digest of its report. It was answered as it was, so

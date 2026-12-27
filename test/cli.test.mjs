@@ -1727,6 +1727,16 @@ test('#8: status names a lane that waits for the account\'s usage limit to reset
   assert.doesNotMatch(run(['status'], p.root, env), /waits for the account's usage limit/);
 });
 
+test('#68: status names what a lane stopped on that lost the network for good', (t) => {
+  const { p, env } = slotsProject(t);
+  const sup = readSup(p.root);
+  const key = Object.keys(sup.lanes).find((k) => sup.lanes[k].job === 'phase' && !sup.lanes[k].halted);
+  sup.lanes[key].halted = { why: 'network', at: ago(1), error: 'API Error: Connection lost mid-response.' };
+  writeSup(p.root, sup);
+  const text = run(['status'], p.root, env);
+  assert.ok(text.includes(`  stopped (network: API Error: Connection lost mid-response.): check the connection, then try again with turbo-run resume ${key}\n`), text);
+});
+
 // #55: status showed a prep lane whose helper stood at a permission prompt as any running lane
 test('#55: status names a lane whose session stands at a permission prompt, with the command that asks', (t) => {
   const { p, env } = slotsProject(t);
@@ -1748,7 +1758,7 @@ test('#35: limit-reset names the waits it ends and records the word; with nothin
   const { p, env: base } = slotsProject(t);
   const env = { ...base, TURBO_BUILD_LANE: '' };
   const word = path.join(runDirOf(p.root), 'limit-reset.json');
-  assert.equal(run(['limit-reset'], p.root, env), 'no session waits for the usage limit\n');
+  assert.equal(run(['limit-reset'], p.root, env), 'no session waits for the usage limit or for the network\n');
   assert.equal(fs.existsSync(word), false);
   const sup = readSup(p.root);
   const until = new Date(Date.now() + 3 * 3600000).toISOString();

@@ -18,8 +18,8 @@ function project() {
   return root;
 }
 // A build of phase <phase> whose runner runs (this process, a fresh beat) or ran (a pid that is gone), with its waits.
-function build(root, phase, limitWaits, { alive = true } = {}) {
-  fs.writeFileSync(path.join(runDir(root), `build-p${phase}.json`), JSON.stringify({ v: 1, phase, slices: {}, order: [], edges: [], steps: {}, step: 'build', limitWaits }));
+function build(root, phase, limitWaits, { alive = true, limitUnread } = {}) {
+  fs.writeFileSync(path.join(runDir(root), `build-p${phase}.json`), JSON.stringify({ v: 1, phase, slices: {}, order: [], edges: [], steps: {}, step: 'build', limitWaits, limitUnread }));
   fs.mkdirSync(locksDir(root), { recursive: true });
   const stamp = new Date().toISOString();
   fs.writeFileSync(path.join(locksDir(root), `build-run-p${phase}.json`), JSON.stringify({ pid: alive ? process.pid : 999999, token: 't', startedAt: stamp, beat: stamp }));
@@ -75,13 +75,33 @@ test('what waits: the build waits of a build that runs and the lane waits of sup
   assert.deepEqual(limitWaiting(root, { now: new Date(now), supervisorAlive: () => false }).map((w) => [w.kind, w.running]), [['build', true], ['lane', false]]);
 });
 
+// the hostile read of 0.13.7: who ended a wait for the network read that the account's usage limit had reset
+test('#68: limit-reset names a wait for the network as one, and its last line says which waits it ended', () => {
+  const now = Date.now();
+  const ahead = iso(now + 3600000);
+  const said = ({ net, limit }) => {
+    const root = project();
+    const waits = { ...(net ? { 'step review': ahead } : {}), ...(limit ? { 'slice 05-02': ahead } : {}) };
+    build(root, '5', waits, { limitUnread: { 'step review': 'network', 'slice 05-02': true } });
+    const lane = (phase, more) => ({ phase, sessionId: `abc${phase}`, launchedAt: iso(now - 60000), limit: { id: `abc${phase}`, waits: 1, until: ahead, at: iso(now - 60000), ...more } });
+    writeSup(root, { pid: process.pid, updatedAt: iso(now), lane: net ? lane('7', { kind: 'network', unread: true, from: iso(now - 60000) }) : lane('7', {}) });
+    const lines = [];
+    assert.equal(runLimitResetCommand({ root, out: (l) => lines.push(l), now: () => new Date(now), supervisorAlive: () => true }), 0);
+    return lines;
+  };
+  const NET = [`phase 5 build, step review: waited for the network, until ${ahead} at the latest; its session goes on within a few seconds`, `lane 7 (phase 7), session abc7: waited for the network, until ${ahead} at the latest; its session goes on at the supervisor's next check`];
+  assert.deepEqual(said({ net: true }), [...NET, 'recorded: the wait for the network is over. A session that still cannot reach the API waits again.']);
+  assert.deepEqual(said({ net: true, limit: true }), [NET[0], `phase 5 build, slice 05-02: waited until ${ahead}; its session goes on within a few seconds`, NET[1], "recorded: the account's usage limit has reset, and the wait for the network is over. A session that either still stops waits again."]);
+  assert.equal(said({ limit: true }).at(-1), "recorded: the account's usage limit has reset. A session the limit still stops waits again.");
+});
+
 test('limit-reset with nothing waiting says so and writes no word; with waits it names each, records the word and says what follows', () => {
   const root = project();
   const now = Date.now();
   const lines = [];
   const out = (l) => lines.push(l);
   assert.equal(runLimitResetCommand({ root, out, now: () => new Date(now), supervisorAlive: () => true }), 0);
-  assert.deepEqual(lines, ['no session waits for the usage limit']);
+  assert.deepEqual(lines, ['no session waits for the usage limit or for the network']);
   assert.equal(fs.existsSync(limitResetFile(root)), false, 'no word');
   const ahead = iso(now + 3600000);
   build(root, '5', { 'slice 05-02': ahead });

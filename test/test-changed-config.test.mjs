@@ -163,9 +163,10 @@ test('a red run of an entry with bail says so: from the command, its script or t
   const vitest = (value, more = '') => ({ 'vitest.config.ts': `${more}export default { test: { ${value} } };\n` });
   assert.deepEqual(await said(vitest('bail: 1')), [LINE]);
   assert.deepEqual(await said(vitest('bail: 1'), { code: 0 }), []);
-  for (const none of ['bail: 0', 'bail: false, isolate: true', "name: 'bails'", 'bail: process.env.CI ? 1 : 0', "bail: process.env.CI === 'true' ? 3 : undefined"]) assert.deepEqual(await said(vitest(none, '// bail: 1 would hide the rest\n')), [], none);
+  for (const none of ['bail: 0', 'bail: false, isolate: true', "name: 'bails'", 'bail: process.env.CI ? 1 : 0', "bail: process.env.CI === 'true' ? 3 : undefined", 'bail: isCI ? 1 : 0', 'bail: !!process.env.CI ? 1 : 0']) assert.deepEqual(await said(vitest(none, '// bail: 1 would hide the rest\n')), [], none);
   assert.deepEqual(await said(vitest('bail: process.env.CI ? 1 : 0'), { ci: '1' }), [LINE]);
   assert.deepEqual(await said(vitest('bail: process.env.CI ? 0 : 1')), [LINE]);
+  for (const local of ['bail: !process.env.CI ? 1 : 0', 'bail: process.env.CI === undefined ? 1 : 0', "bail: process.env.CI !== 'true' ? 1 : 0"]) assert.deepEqual(await said(vitest(local)), [LINE], local);
   assert.deepEqual(await said(vitest('bail', "import { bail } from './shared';\n")), [LINE], 'a value nobody can read here');
   assert.deepEqual(await said({ 'package.json': JSON.stringify({ jest: { bail: true } }) }, { full: 'jest' }), [LINE]);
   assert.deepEqual(await said({}, { full: 'vitest run --bail=1' }), [LINE]);

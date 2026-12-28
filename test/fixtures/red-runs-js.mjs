@@ -626,6 +626,67 @@ export const NODE_TODO_TAP = [
   "# duration_ms 115.7201",
 ].join('\n');
 
+// v0.13.11: runs that ended at their first red test (bail: 1), without the error under it. test/z.test.ts holds a test that is red in
+// every run and was reached in none.
+// vitest 5.1.2, one file after another: the file never began. Two full runs
+export const VITEST5_BAIL_SERIAL = [['a', 'b'], ['b', 'a']].map(([red, green]) => [
+  "",
+  " RUN  v5.1.2 C:/work/app",
+  "",
+  ` ✓ test/${green}.test.ts (1 test) 14ms`,
+  ` ❯ test/${red}.test.ts (1 test | 1 failed) 914ms`,
+  `   × ${red} works 908ms`,
+  "",
+  "⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯",
+  "",
+  ` FAIL  test/${red}.test.ts > ${red} works`,
+  "AssertionError: expected true to be false // Object.is equality",
+  "",
+  " Test Files  1 failed | 1 passed (3)",
+  "      Tests  1 failed | 1 passed (2)",
+  "   Start at  19:43:07",
+  "",
+].join('\n'));
+// vitest 5.1.2, four workers: the file was at work, and passes with its red test «skipped»
+export const VITEST5_BAIL_AT_WORK = [['a', 'b'], ['b', 'a']].map(([red, green]) => [
+  "",
+  " RUN  v5.1.2 C:/work/app",
+  "",
+  ` ✓ test/${green}.test.ts (1 test) 14ms`,
+  ` ❯ test/${red}.test.ts (1 test | 1 failed) 912ms`,
+  `   × ${red} works 907ms`,
+  " ✓ test/z.test.ts (2 tests | 1 skipped) 912ms",
+  "",
+  "⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯",
+  "",
+  ` FAIL  test/${red}.test.ts > ${red} works`,
+  "AssertionError: expected true to be false // Object.is equality",
+  "",
+  " Test Files  1 failed | 2 passed (3)",
+  "      Tests  1 failed | 2 passed | 1 skipped (4)",
+  "   Start at  19:43:06",
+  "",
+].join('\n'));
+// vitest 1.6.1, one file after another: the file that never began counts as skipped
+export const VITEST1_BAIL = [
+  "",
+  " RUN  v1.6.1 C:/work/app",
+  "",
+  " ✓ test/b.test.ts  (1 test) 12ms",
+  " ❯ test/a.test.ts  (1 test | 1 failed) 914ms",
+  "   ❯ test/a.test.ts > a works",
+  "",
+  " FAIL  test/a.test.ts > a works",
+  "AssertionError: expected true to be false // Object.is equality",
+  "",
+  " Test Files  1 failed | 1 passed | 1 skipped (3)",
+  "      Tests  1 failed | 1 passed (2)",
+  "",
+].join('\n');
+// jest 30.5.2 and 29.7.0 with --bail, and a whole run of 30.5.2 with a file whose tests are all skipped, their summaries
+export const JEST_BAIL = ['Test Suites: 1 failed, 1 of 6 total\nTests:       1 failed, 1 passed, 2 total', 'Test Suites: 1 failed, 2 passed, 3 of 6 total\nTests:       1 failed, 5 passed, 6 total'].map((x) => `FAIL test/b.test.js\n  ● b\n\n    expect(received).not.toBe(expected)\n\n${x}\nSnapshots:   0 total\n`);
+export const JEST_WHOLE = 'FAIL test/red.test.js\n  ● r\n\n    expect(received).toBe(expected)\n\nTest Suites: 3 failed, 1 skipped, 2 passed, 5 of 6 total\nTests:       1 failed, 1 skipped, 1 todo, 1 passed, 4 total\nSnapshots:   0 total\n';
+
 // v0.13.11: two runs of one project with vitest's default reporter, down to their summary: the first red in test/a.test.ts and
 // test/self.test.ts, the second in test/b.test.ts. self.test.ts skips a test of its own in the second; say.test.ts prints a line like
 // vitest's own.

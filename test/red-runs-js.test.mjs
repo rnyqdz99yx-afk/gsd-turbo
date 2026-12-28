@@ -141,6 +141,25 @@ test('filePassed: a red test was green in the other run when its whole file was,
   assert.equal(passed('tests/test_b.py::test_b', PYTEST_Q, PYTEST_Q), false, '-q names no file');
 });
 
+// v0.13.11 (the hostile read): with `bail` a run ends at its first red test, and a test that is red in every run after it was seen in none
+test('a run of vitest or jest that ended before all of its tests ran is red as a whole; a whole one with skipped files is not', () => {
+  const BAIL = '[turbo-test] bail: the runner may end this run at its first red test\n';
+  const HIDDEN = 'the runner may end a run at its first red test (bail), and this output does not show that every test ran';
+  for (const run of runs.VITEST5_BAIL_SERIAL) for (const more of ['', BAIL]) assert.equal(wholeRed(run + more, 1), 'vitest ended this run early: 1 of its 3 test files did not run');
+  assert.equal(wholeRed(runs.JEST_BAIL[0], 1), 'jest ended this run early: 5 of its 6 test files did not run');
+  assert.equal(wholeRed(runs.JEST_BAIL[1], 1), 'jest ended this run early: 3 of its 6 test files did not run');
+  // the red test was not the last of its file: the ones after it stand in no number
+  assert.equal(wholeRed(' ❯ a.test.ts (3 tests | 1 failed) 6ms\n FAIL  a.test.ts > one\n\n Test Files  1 failed (1)\n      Tests  1 failed (3)\n', 1), 'vitest ended this run early: 2 of its 3 tests did not run');
+  // what was at work then, and in vitest 1 what never began, counts as skipped: only the setting tells it from a test that is always skipped
+  for (const run of [...runs.VITEST5_BAIL_AT_WORK, runs.VITEST1_BAIL]) assert.deepEqual([wholeRed(run, 1), wholeRed(run + BAIL, 1)], [null, HIDDEN]);
+  assert.equal(wholeRed(` FAIL  test/a.test.ts > opens\nError: x\n[turbo-test] web: ${BAIL.slice(13)}`, 1), HIDDEN, 'a reporter that counts nothing');
+  // whole runs: every number adds up, and with the setting nothing in them was skipped
+  for (const run of [runs.VITEST5_PROJECTS, runs.VITEST4_PROJECTS_COLOR, runs.JEST_WHOLE]) for (const more of ['', BAIL]) assert.equal(wholeRed(run + more, 1), null);
+  for (const two of Object.values(runs.VITEST_TWO_RUNS)) for (const run of two) assert.equal(wholeRed(`${run}\n FAIL  test/a.test.ts > plain\n`, 1), null);
+  // the line is never the one that names a red run
+  assert.equal(redLine(`Error: no config\n${BAIL}`), 'Error: no config');
+});
+
 test('filePassed: a file\'s line is told apart by its project, and two entries with a file of one name both have to be there', () => {
   const passed = (id, red, green, labels) => filePassed(id, testFiles(red), testFiles(green), labels);
   const id = 'unit/a.test.ts > suite > counts |unit|';

@@ -17,6 +17,7 @@ import { appendInbox } from '../lib/inbox.mjs';
 import { writeOwnerStop } from '../lib/autostart.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { setStrictComplete } from './helpers/fake-gsd.mjs';
+import { VITEST5_BAIL_AT_WORK, VITEST5_BAIL_SERIAL } from './fixtures/red-runs-js.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -335,6 +336,38 @@ test('after a fixer, two full runs of jest red in different tests clear nothing:
   assert.equal(await runStep(r.ctx, 'tests'), 'stopped', r.lines.join('\n'));
   assert.equal(r.ctx.state.flakes, undefined);
   assert.ok(r.lines.some((l) => l.endsWith(': jest may run these few files one after another, where tests that disturb each other at the same time are green; the fixer goes on')), r.lines.join('\n'));
+});
+
+// (0.13.11, the hostile read) With `bail` a full run ends at its first red test. «a» and «b» are red by turns, «z» in every run and reached in
+// none: the two cleared each other, and before a fixer one of them green alone was enough. The runs are vitest's own words.
+test('vitest with bail: a red test that no full run reached is never behind two flakes, after a fixer or before one (0.13.11)', { timeout: 200000 }, async (t) => {
+  for (const [what, full, set] of [['its file never began', VITEST5_BAIL_SERIAL, ''], ['its file was at work', VITEST5_BAIL_AT_WORK, 'bail: 1']]) for (const fixed of [true, false]) {
+    const bin = tmpDir('bin');
+    full.forEach((text, i) => fs.writeFileSync(path.join(bin, `full.${i + 1}`), text));
+    // the n-th full run prints its text; the named files alone are green
+    fs.writeFileSync(path.join(bin, 'vitest'), '#!/bin/sh\nd=$(dirname "$0")\nn=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 ))\necho "$n" > "$d/n"\ncat "$d/full.$n"\nexit 1\n');
+    fs.writeFileSync(path.join(bin, 'npx'), '#!/bin/sh\necho x >> "$(dirname "$0")/alone"\necho " Test Files  1 passed (1)"\nexit 0\n');
+    for (const f of ['vitest', 'npx']) fs.chmodSync(path.join(bin, f), 0o755);
+    const PATH = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+    try {
+      const r = await gatesRig(t, { setup: (x) => {
+        const config = path.join(x.root, '.planning/turbo/config.json');
+        fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config, 'utf8')), test: { full: 'vitest run' } }));
+        x.write('package.json', `${JSON.stringify({ name: 'demo', scripts: { test: 'vitest run' } })}\n`);
+        x.write('vitest.config.ts', `export default { test: { ${set} } };\n`);
+        for (const n of ['a', 'b', 'z']) x.write(`test/${n}.test.ts`, `${n}\n`);
+        x.commit('test: the suite');
+      } });
+      if (fixed) r.ctx.state.fullFixed = true;
+      const cards = answerCard(t, r.root, 'Stop here');
+      const text = () => `${what}, ${fixed ? 'after' : 'before'} a fixer\n${r.lines.join('\n')}`;
+      assert.equal(await runStep(r.ctx, 'tests'), 'stopped', text());
+      assert.deepEqual([r.ctx.state.flakes, fixers(r).length, cards.length, fs.existsSync(path.join(bin, 'alone'))], [undefined, 1, 1, false], text());
+    } finally {
+      process.env.PATH = PATH;
+    }
+  }
 });
 
 // (0.13.10, the second look) A retest that takes every test went round as the full run did: a fixer with nothing to fix, then the card.

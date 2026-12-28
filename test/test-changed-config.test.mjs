@@ -136,6 +136,47 @@ function fakeRunner(t) {
   t.after(() => { process.env.PATH = PATH; });
   return { list: (files, code = 0) => { fs.writeFileSync(path.join(bin, 'list.json'), JSON.stringify(files.map((file) => ({ file, projectName: 'unit' })))); fs.writeFileSync(path.join(bin, 'listed'), String(code)); }, args: () => fs.readFileSync(path.join(bin, 'args'), 'utf8').trim().split('\n') };
 }
+// v0.13.11: `bail` ends a run at its first red test, which vitest's output need not show (lib/build-queue.mjs wholeRed reads the line)
+test('a red run of an entry with bail says so: from the command, its script or the runner\'s config; `CI ? 1 : 0` by CI; a green one says nothing', async (t) => {
+  const bin = tmpDir('bin');
+  for (const name of ['vitest', 'jest']) {
+    fs.writeFileSync(path.join(bin, name), '#!/bin/sh\nexit "$(cat "$(dirname "$0")/code")"\n');
+    fs.chmodSync(path.join(bin, name), 0o755);
+  }
+  const PATH = process.env.PATH;
+  const CI = process.env.CI;
+  process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+  delete process.env.CI;
+  t.after(() => { process.env.PATH = PATH; if (CI === undefined) delete process.env.CI; else process.env.CI = CI; });
+  const said = async (files, { full = 'vitest run', code = 1, ci = null } = {}) => {
+    fs.writeFileSync(path.join(bin, 'code'), String(code));
+    const repo = tmpGitRepo();
+    const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim();
+    for (const [f, s] of Object.entries({ ...files, '.planning/turbo/config.json': JSON.stringify({ test: { full } }) })) { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), s); }
+    git('add', '-A'); git('commit', '-q', '-m', 'c1');
+    if (ci) process.env.CI = ci; else delete process.env.CI;
+    const logs = [];
+    assert.equal(await runTestChanged({ root: repo, env: { TURBO_FULL: '1' }, stdio: 'ignore', log: (l) => logs.push(l) }), code);
+    return logs.filter((l) => /bail/.test(l));
+  };
+  const LINE = 'bail: the runner may end this run at its first red test';
+  const vitest = (value, more = '') => ({ 'vitest.config.ts': `${more}export default { test: { ${value} } };\n` });
+  assert.deepEqual(await said(vitest('bail: 1')), [LINE]);
+  assert.deepEqual(await said(vitest('bail: 1'), { code: 0 }), []);
+  for (const none of ['bail: 0', 'bail: false, isolate: true', "name: 'bails'", 'bail: process.env.CI ? 1 : 0', "bail: process.env.CI === 'true' ? 3 : undefined"]) assert.deepEqual(await said(vitest(none, '// bail: 1 would hide the rest\n')), [], none);
+  assert.deepEqual(await said(vitest('bail: process.env.CI ? 1 : 0'), { ci: '1' }), [LINE]);
+  assert.deepEqual(await said(vitest('bail: process.env.CI ? 0 : 1')), [LINE]);
+  assert.deepEqual(await said(vitest('bail', "import { bail } from './shared';\n")), [LINE], 'a value nobody can read here');
+  assert.deepEqual(await said({ 'package.json': JSON.stringify({ jest: { bail: true } }) }, { full: 'jest' }), [LINE]);
+  assert.deepEqual(await said({}, { full: 'vitest run --bail=1' }), [LINE]);
+  assert.deepEqual(await said({}, { full: 'vitest run --bail 0' }), []);
+  // the script behind the command, and which entry it is
+  assert.deepEqual(await said({ 'web/package.json': JSON.stringify({ scripts: { unit: 'vitest run --bail 1' } }), 'api/a.js': '' }, { full: [{ dir: 'web', command: 'npm run unit' }, { dir: 'api', command: 'vitest run' }] }), [`web: ${LINE}`]);
+  assert.deepEqual(await said({ 'package.json': JSON.stringify({ scripts: { build: 'exit 0', test: 'vitest run --bail=1' } }) }, { full: 'npm run build && npm test' }), [LINE]);
+  // another runner beside a config that is not its own
+  assert.deepEqual(await said({ ...vitest('bail: 1'), 'test/a.test.js': "require('node:test')('a', () => { throw new Error('x'); });\n" }, { full: 'node --test' }), []);
+});
+
 test('#58 end to end: test-changed asks the runner once, runs the chosen files, and says why when it cannot', async (t) => {
   const npx = fakeRunner(t);
   const repo = tmpGitRepo();

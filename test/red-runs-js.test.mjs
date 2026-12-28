@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { failingFiles, failingTests, failureSigns, passingTests, redLine, wholeRed } from '../lib/build-queue.mjs';
+import { failingFiles, failingTests, failureSigns, filePassed, passingTests, redLine, testFiles, wholeRed } from '../lib/build-queue.mjs';
 import { envSign } from '../lib/build.mjs';
 import * as runs from './fixtures/red-runs-js.mjs';
+import { PYTEST_Q, PYTEST_TWO_RUNS } from './fixtures/red-runs.mjs';
 
 // v0.13.2: the readers of a red run over recorded output of vitest 3 to 5 and node --test (test/fixtures/red-runs-js.mjs)
 const root = path.resolve('js-root');
@@ -115,6 +116,56 @@ test('H1-11 an error vitest caught outside its tests makes the run red as a whol
   const why = 'vitest caught 1 error outside its tests («Unhandled Errors»)';
   assert.equal(wholeRed(runs.VITEST5_ERRORS, 1), why);
   assert.equal(wholeRed(runs.VITEST5_ERRORS_COLOR, 1), why);
+});
+
+// v0.13.11: vitest's default reporter and pytest without -v name no test that passed. That the whole file of a red test was green in the
+// other run is said by the file's own line, and only a line that leaves no doubt counts: a real red called a flake would be merged
+test('filePassed: a red test was green in the other run when its whole file was, in vitest\'s default output and in pytest\'s', () => {
+  const passed = (id, red, green, labels) => filePassed(id, testFiles(red), testFiles(green), labels);
+  for (const [version, [one, two]] of Object.entries(runs.VITEST_TWO_RUNS)) {
+    assert.equal(passed('test/a.test.ts > suite > counts', one, two), true, version);
+    assert.equal(passed('test/b.test.ts > opens', two, one), true, version);
+    assert.equal(passed('test/self.test.ts > goes', one, two), false, `${version}: it skipped itself in the other run`);
+    assert.equal(passed('test/b.test.ts > opens', two, two), false, `${version}: red there too`);
+    assert.equal(passed('test/a.test.ts > suite > counts', two, two), false, `${version}: red in neither`);
+    assert.equal(passed('test/gone.test.ts > opens', one, two), false, version);
+    assert.equal(passed('test/a.test.ts > suite > counts', one, two.replaceAll('(3 tests) ', '(2 tests) ')), false, `${version}: a test fewer there`);
+    assert.equal(passed('opens', two, one), false, 'a test whose file is unknown');
+  }
+  const [one, two] = PYTEST_TWO_RUNS;
+  assert.deepEqual(testFiles(one).get('tests/test_a.py'), [{ tests: 92, failed: true, passed: false }], 'the line it goes on in counts too');
+  assert.equal(passed('tests/test_a.py::test_one', one, two), true);
+  assert.equal(passed('tests/test_b.py::test_b', two, one), true);
+  assert.equal(passed('tests/test_tear.py::test_t', one, two), false, 'a mark more: the test, and its teardown');
+  for (const under of ['words of its own', '..R.']) assert.equal(passed('tests/test_b.py::test_b', two, one.replace(/(test_b\.py \..*\r\n)/, `$1${under}\r\n`)), false, under);
+  assert.equal(passed('tests/test_b.py::test_b', PYTEST_Q, PYTEST_Q), false, '-q names no file');
+});
+
+test('filePassed: a file\'s line is told apart by its project, and two entries with a file of one name both have to be there', () => {
+  const passed = (id, red, green, labels) => filePassed(id, testFiles(red), testFiles(green), labels);
+  const id = 'unit/a.test.ts > suite > counts |unit|';
+  const green = runs.VITEST5_PROJECTS.replace('❯ |unit| unit/a.test.ts (1 test | 1 failed)', '✓ |unit| unit/a.test.ts (1 test)');
+  assert.equal(passed(id, runs.VITEST5_PROJECTS, green), true);
+  assert.equal(passed(id, runs.VITEST5_PROJECTS_COLOR, green), true);
+  assert.equal(passed(id, runs.VITEST5_PROJECTS, green.replace('|unit| unit/a', '|web| unit/a')), false, 'the same file in another project');
+  assert.deepEqual([...testFiles(runs.VITEST5_PROJECTS_COLOR)].sort(), [...testFiles(runs.VITEST5_PROJECTS)].sort());
+  // web and api each have a src/a.test.ts, and an entry's own output names it so
+  const run = (...rows) => rows.map((r) => ` ${r} 3ms`).join('\n');
+  const red = run('✓ src/a.test.ts (2 tests)', '❯ src/a.test.ts (2 tests | 1 failed)');
+  const web = 'web/src/a.test.ts > opens';
+  const ok = '✓ src/a.test.ts (2 tests)';
+  assert.equal(passed(web, red, run(ok, ok), ['api', 'web']), true);
+  assert.equal(passed(web, red, run(ok), ['api', 'web']), false, 'one of the two did not get so far');
+  assert.equal(passed(web, red, run(ok, '✓ src/a.test.ts (2 tests | 1 skipped)'), ['api', 'web']), false);
+  assert.equal(passed(web, red, run(ok, ok)), false, 'no entry of that name');
+  // an entry of the root runs web's file as well: both have to be green
+  const both = `${red}\n${run('❯ web/src/a.test.ts (2 tests | 1 failed)')}`;
+  assert.equal(passed(web, both, run(ok, ok, '✓ web/src/a.test.ts (2 tests)'), ['(root)', 'web']), true);
+  assert.equal(passed(web, both, run(ok, ok, '✓ web/src/a.test.ts (2 tests | 1 skipped)'), ['(root)', 'web']), false);
+  // a long line costs no time
+  const at = Date.now();
+  for (const line of [`✓ ${'a ('.repeat(70000)}`, `✓ ${' '.repeat(200000)}x`, `✓ a (1 test${' | 1 a'.repeat(40000)}`, `${'a.py'.repeat(50000)} .`, `tests/test_a.py ${'.'.repeat(200000)}!`]) testFiles(`${line}\n${line}\n`);
+  assert.ok(Date.now() - at < 2000, `${Date.now() - at} ms`);
 });
 
 test('#60 a run alone that was refused says why', () => {

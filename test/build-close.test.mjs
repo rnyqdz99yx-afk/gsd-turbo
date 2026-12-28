@@ -791,7 +791,7 @@ test('after a fixer, a full run again that is red in another test clears nothing
   const bad = await after({ 'src/a.js': 'module.exports = () => 3;\n' });
   assert.deepEqual([bad.out, bad.cards, bad.fixers], ['stopped', 1, 1], bad.text);
   assert.doesNotMatch(bad.text, /red in tests its fixer did not get/);
-  const UNPROVEN = 'one of the two runs does not name every one of them as passed';
+  const UNPROVEN = 'one of the two runs shows neither every one of them as passed nor its whole file, with as many tests and none skipped';
   stands(await rig({ passed: [] }), UNPROVEN);
   // cut off: no word that it held every test
   stands(await rig({ run: { ...dbRed([A_DB]), out: `✔ b (1.2ms)\n${dbRed([A_DB]).out}` } }), 'one of the two is no full run by its own output');

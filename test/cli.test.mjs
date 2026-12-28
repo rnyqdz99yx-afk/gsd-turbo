@@ -1689,7 +1689,7 @@ test('status in slots mode: the summary line and one block per lane, in the owne
   assert.match(text, /^lanes: 3 · questions: 0 · next: phase 6 waits for phase 4$/m);
   assert.ok(text.includes(`lane 4: phase 4 · slot 1 ${slot(1)} · session abc111 · restarts 0 · since `), text);
   assert.match(text, /^ {2}watch: claude attach abc111$/m);
-  assert.match(text, /^ {2}stopped \(failed\): try again with turbo-run resume 5$/m);
+  assert.match(text, /^ {2}stopped \(its session failed\): try again with turbo-run resume 5$/m);
   assert.ok(text.includes(`lane prep-6: prep of phase 6 · slot 3 ${slot(3)} · session abc333`), text);
   assert.ok(!/^lane: /m.test(text), 'no v0.3 lane line');
   assert.equal(JSON.parse(run(['status', '--json'], p.root, env)).lanes['4'].slot, 1);
@@ -1738,7 +1738,8 @@ test('#68: status names what a lane stopped on that lost the network for good', 
   sup.lanes[key].halted = { why: 'network', at: ago(1), error: 'API Error: Connection lost mid-response.' };
   writeSup(p.root, sup);
   const text = run(['status'], p.root, env);
-  assert.ok(text.includes(`  stopped (network: API Error: Connection lost mid-response.): check the connection, then try again with turbo-run resume ${key}\n`), text);
+  assert.ok(text.includes(`  stopped (Claude Code keeps losing its connection to the API: API Error: Connection lost mid-response.): check the connection, then try again with turbo-run resume ${key}\n`), text);
+  assert.equal(JSON.parse(run(['status', '--json'], p.root, env)).lanes[key].halted.why, 'network', 'a program reads the id');
 });
 
 // #55: status showed a prep lane whose helper stood at a permission prompt as any running lane

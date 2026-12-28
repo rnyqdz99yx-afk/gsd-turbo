@@ -17,6 +17,7 @@ import { appendInbox } from '../lib/inbox.mjs';
 import { writeOwnerStop } from '../lib/autostart.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 import { setStrictComplete } from './helpers/fake-gsd.mjs';
+import { VITEST5_BAIL_AT_WORK, VITEST5_BAIL_SERIAL } from './fixtures/red-runs-js.mjs';
 
 const H = claudeHome();
 after(() => H.restore());
@@ -337,28 +338,66 @@ test('after a fixer, two full runs of jest red in different tests clear nothing:
   assert.ok(r.lines.some((l) => l.endsWith(': jest may run these few files one after another, where tests that disturb each other at the same time are green; the fixer goes on')), r.lines.join('\n'));
 });
 
+// (0.13.11, the hostile read) With `bail` a full run ends at its first red test. «a» and «b» are red by turns, «z» in every run and reached in
+// none: the two cleared each other, and before a fixer one of them green alone was enough. The runs are vitest's own words.
+test('vitest with bail: a red test that no full run reached is never behind two flakes, after a fixer or before one (0.13.11)', { timeout: 200000 }, async (t) => {
+  for (const [what, full, set] of [['its file never began', VITEST5_BAIL_SERIAL, ''], ['its file was at work', VITEST5_BAIL_AT_WORK, 'bail: 1']]) for (const fixed of [true, false]) {
+    const bin = tmpDir('bin');
+    full.forEach((text, i) => fs.writeFileSync(path.join(bin, `full.${i + 1}`), text));
+    // the n-th full run prints its text; the named files alone are green
+    fs.writeFileSync(path.join(bin, 'vitest'), '#!/bin/sh\nd=$(dirname "$0")\nn=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 ))\necho "$n" > "$d/n"\ncat "$d/full.$n"\nexit 1\n');
+    fs.writeFileSync(path.join(bin, 'npx'), '#!/bin/sh\necho x >> "$(dirname "$0")/alone"\necho " Test Files  1 passed (1)"\nexit 0\n');
+    for (const f of ['vitest', 'npx']) fs.chmodSync(path.join(bin, f), 0o755);
+    const PATH = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+    try {
+      const r = await gatesRig(t, { setup: (x) => {
+        const config = path.join(x.root, '.planning/turbo/config.json');
+        fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config, 'utf8')), test: { full: 'vitest run' } }));
+        x.write('package.json', `${JSON.stringify({ name: 'demo', scripts: { test: 'vitest run' } })}\n`);
+        x.write('vitest.config.ts', `export default { test: { ${set} } };\n`);
+        for (const n of ['a', 'b', 'z']) x.write(`test/${n}.test.ts`, `${n}\n`);
+        x.commit('test: the suite');
+      } });
+      if (fixed) r.ctx.state.fullFixed = true;
+      const cards = answerCard(t, r.root, 'Stop here');
+      const text = () => `${what}, ${fixed ? 'after' : 'before'} a fixer\n${r.lines.join('\n')}`;
+      assert.equal(await runStep(r.ctx, 'tests'), 'stopped', text());
+      assert.deepEqual([r.ctx.state.flakes, fixers(r).length, cards.length, fs.existsSync(path.join(bin, 'alone'))], [undefined, 1, 1, false], text());
+    } finally {
+      process.env.PATH = PATH;
+    }
+  }
+});
+
 // (0.13.10, the second look) A retest that takes every test went round as the full run did: a fixer with nothing to fix, then the card.
-test('a retest after the review fixes that took every test: two runs red in different tests are flakes there too; what stands tells its card of the second run (0.13.10)', { timeout: 200000 }, async (t) => {
+for (const step of ['review', 'security']) test(`a retest after the ${step} fixes that took every test: two runs red in different tests are flakes there too; what stands tells its card of the second run (0.13.10)`, { timeout: 200000 }, async (t) => {
+  const looks = step === 'review'
+    ? { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean] }
+    : { audits: ['## OPEN_THREATS\n\n**threats_open:** 1\n\n### Open (blocking)\n\n| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| T-5-01 | Spoofing | high | session check |\n', '## SECURED\n\n**threats_open:** 0\n'] };
+  const id = step === 'review' ? 'CR-01' : 'T-5-01';
   const rig = async (a, b) => {
     const dir = tmpDir('runs');
-    const fix = { files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: 'fix(05): CR-01', result: 'CR-01 — fixed abc1234' };
+    const fix = { files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: `fix(05): ${id}`, result: `${id} — fixed abc1234` };
     const r = await gatesRig(t, {
-      script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [fix, { files: {}, result: 'nothing to fix' }] },
+      script: { ...looks, fixes: [fix, { files: {}, result: 'nothing to fix' }] },
       deps: { baseTests: async () => ({ green: true, code: 0, log: null, tests: [], whole: null, leftover: null }) },
       setup: (x) => { x.write('test/a.test.js', redInRuns(dir, 'a', a)); x.write('test/b.test.js', redInRuns(dir, 'b', b)); x.commit('test: a and b'); },
     });
     const cards = answerCard(t, r.root, 'Stop here');
-    return { r, cards, out: await runStep(r.ctx, 'review'), text: r.lines.join('\n') };
+    return { r, cards, out: await runStep(r.ctx, step), text: r.lines.join('\n') };
   };
   const clear = await rig([1], [2]);
   assert.deepEqual([clear.out, clear.cards.length, fixers(clear.r).length], ['done', 0, 1], clear.text);
-  assert.deepEqual(clear.r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['retest', 'review', ['test/a.test.js > a']], ['retest', 'review', ['test/b.test.js > b']]]);
+  assert.deepEqual(clear.r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['retest', step, ['test/a.test.js > a']], ['retest', step, ['test/b.test.js > b']]]);
   assert.match(clear.text, /: flake: no test is red in both full runs: .* the retest counts green$/m);
   // «b» is red in the run together as well, both times: one fixer on that red, then the card
   const stands = await rig([1, 5], [2, 3, 5, 6]);
   assert.deepEqual([stands.out, stands.cards.length, fixers(stands.r).length, stands.r.ctx.state.flakes], ['stopped', 1, 2, undefined], stands.text);
   assert.ok(stands.cards[0].context.includes('Alone it passes, and one more full run of the same code was red in other tests: 1.'), stands.cards[0].context);
   assert.ok(stands.cards[0].details.some((l) => /^one more full run was red in \(1\): test\/b\.test\.js > b; its log: /.test(l)), stands.cards[0].details.join('\n'));
+  // (0.13.11) that fixer got the test of the first run alone
+  assert.match(fixers(stands.r)[1].stdin, new RegExp(`The retest after the ${step} fixes is red in this test: test[\\\\/]a\\.test\\.js > a\\. Make the tests pass; the ${step} findings are not this pass's\\. The red tests of that log pass when run again alone, but one more full run of the same code was red in another test: test/b\\.test\\.js > b; its log: \\S+\\.log\\. The red tests of both runs, run together without the others, were red in test/b\\.test\\.js > b; its log: \\S+\\.log\\. The other test is yours too: the real cause may lie there\\.`));
 });
 
 // (0.13.10, the hostile read: the answer's own file under .planning/, or the pause itself, left the mark of a fixer that changed the code, and

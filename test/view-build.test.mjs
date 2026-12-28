@@ -392,6 +392,10 @@ test("#01122: a build step's session says its time as the session's, and a fixer
     assert.equal(v.lanes[0].build.slices[0].after, undefined);
     assert.ok(sliceRow(v).every((r) => r && !r.includes('anew')), sliceRow(v)[0]);
   }
+  // one only dispatched again may wait long for a seat: the last action and the age of the builder before it are not its own
+  const again = builder({ after: 'limit' }, { state: 'dispatched', at: { dispatched: ago(2) } });
+  assert.deepEqual([sliceRow(again), sliceRow(again, 'ru')], [Array(2).fill('  05-02 · starting'), Array(2).fill('  05-02 · запускается')]);
+  assert.deepEqual([again.lanes[0].build.slices[0].action, again.lanes[0].build.slices[0].elapsedMs, again.lanes[0].build.slices[0].lastAt], [null, null, null]);
   // the review's fixer (lib/build.mjs stepReview: role fixer, step review)
   const fixer = viewOf(buildLaneProject({ step: 'review', role: 'fixer', review: { phase: 'fix', rounds: 0 } }));
   assert.equal(fixer.lanes[0].build.session.fixing, 'review');

@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { failingFiles, failingTests, failureSigns, passingTests, redLine, wholeRed } from '../lib/build-queue.mjs';
+import { failingFiles, failingTests, failureSigns, filePassed, passingTests, redLine, testFiles, wholeRed } from '../lib/build-queue.mjs';
 import { envSign } from '../lib/build.mjs';
 import * as runs from './fixtures/red-runs-js.mjs';
+import { PYTEST_Q, PYTEST_TWO_RUNS } from './fixtures/red-runs.mjs';
 
 // v0.13.2: the readers of a red run over recorded output of vitest 3 to 5 and node --test (test/fixtures/red-runs-js.mjs)
 const root = path.resolve('js-root');
@@ -115,6 +116,75 @@ test('H1-11 an error vitest caught outside its tests makes the run red as a whol
   const why = 'vitest caught 1 error outside its tests («Unhandled Errors»)';
   assert.equal(wholeRed(runs.VITEST5_ERRORS, 1), why);
   assert.equal(wholeRed(runs.VITEST5_ERRORS_COLOR, 1), why);
+});
+
+// v0.13.11: vitest's default reporter and pytest without -v name no test that passed. That the whole file of a red test was green in the
+// other run is said by the file's own line, and only a line that leaves no doubt counts: a real red called a flake would be merged
+test('filePassed: a red test was green in the other run when its whole file was, in vitest\'s default output and in pytest\'s', () => {
+  const passed = (id, red, green, labels) => filePassed(id, testFiles(red), testFiles(green), labels);
+  for (const [version, [one, two]] of Object.entries(runs.VITEST_TWO_RUNS)) {
+    assert.equal(passed('test/a.test.ts > suite > counts', one, two), true, version);
+    assert.equal(passed('test/b.test.ts > opens', two, one), true, version);
+    assert.equal(passed('test/self.test.ts > goes', one, two), false, `${version}: it skipped itself in the other run`);
+    assert.equal(passed('test/b.test.ts > opens', two, two), false, `${version}: red there too`);
+    assert.equal(passed('test/a.test.ts > suite > counts', two, two), false, `${version}: red in neither`);
+    assert.equal(passed('test/gone.test.ts > opens', one, two), false, version);
+    assert.equal(passed('test/a.test.ts > suite > counts', one, two.replaceAll('(3 tests) ', '(2 tests) ')), false, `${version}: a test fewer there`);
+    assert.equal(passed('opens', two, one), false, 'a test whose file is unknown');
+  }
+  const [one, two] = PYTEST_TWO_RUNS;
+  assert.deepEqual(testFiles(one).get('tests/test_a.py'), [{ tests: 92, failed: true, passed: false }], 'the line it goes on in counts too');
+  assert.equal(passed('tests/test_a.py::test_one', one, two), true);
+  assert.equal(passed('tests/test_b.py::test_b', two, one), true);
+  assert.equal(passed('tests/test_tear.py::test_t', one, two), false, 'a mark more: the test, and its teardown');
+  for (const under of ['words of its own', '..R.']) assert.equal(passed('tests/test_b.py::test_b', two, one.replace(/(test_b\.py \..*\r\n)/, `$1${under}\r\n`)), false, under);
+  assert.equal(passed('tests/test_b.py::test_b', PYTEST_Q, PYTEST_Q), false, '-q names no file');
+});
+
+// v0.13.11 (the hostile read): with `bail` a run ends at its first red test, and a test that is red in every run after it was seen in none
+test('a run of vitest or jest that ended before all of its tests ran is red as a whole; a whole one with skipped files is not', () => {
+  const BAIL = '[turbo-test] bail: the runner may end this run at its first red test\n';
+  const HIDDEN = 'the runner may end a run at its first red test (bail), and this output does not show that every test ran';
+  for (const run of runs.VITEST5_BAIL_SERIAL) for (const more of ['', BAIL]) assert.equal(wholeRed(run + more, 1), 'vitest ended this run early: 1 of its 3 test files did not run');
+  assert.equal(wholeRed(runs.JEST_BAIL[0], 1), 'jest ended this run early: 5 of its 6 test files did not run');
+  assert.equal(wholeRed(runs.JEST_BAIL[1], 1), 'jest ended this run early: 3 of its 6 test files did not run');
+  // the red test was not the last of its file: the ones after it stand in no number
+  assert.equal(wholeRed(' ❯ a.test.ts (3 tests | 1 failed) 6ms\n FAIL  a.test.ts > one\n\n Test Files  1 failed (1)\n      Tests  1 failed (3)\n', 1), 'vitest ended this run early: 2 of its 3 tests did not run');
+  // what was at work then, and in vitest 1 what never began, counts as skipped: only the setting tells it from a test that is always skipped
+  for (const run of [...runs.VITEST5_BAIL_AT_WORK, runs.VITEST1_BAIL]) assert.deepEqual([wholeRed(run, 1), wholeRed(run + BAIL, 1)], [null, HIDDEN]);
+  assert.equal(wholeRed(` FAIL  test/a.test.ts > opens\nError: x\n[turbo-test] web: ${BAIL.slice(13)}`, 1), HIDDEN, 'a reporter that counts nothing');
+  // whole runs: every number adds up, and with the setting nothing in them was skipped
+  for (const run of [runs.VITEST5_PROJECTS, runs.VITEST4_PROJECTS_COLOR, runs.JEST_WHOLE]) for (const more of ['', BAIL]) assert.equal(wholeRed(run + more, 1), null);
+  for (const two of Object.values(runs.VITEST_TWO_RUNS)) for (const run of two) assert.equal(wholeRed(`${run}\n FAIL  test/a.test.ts > plain\n`, 1), null);
+  // the line is never the one that names a red run
+  assert.equal(redLine(`Error: no config\n${BAIL}`), 'Error: no config');
+});
+
+test('filePassed: a file\'s line is told apart by its project, and two entries with a file of one name both have to be there', () => {
+  const passed = (id, red, green, labels) => filePassed(id, testFiles(red), testFiles(green), labels);
+  const id = 'unit/a.test.ts > suite > counts |unit|';
+  const green = runs.VITEST5_PROJECTS.replace('❯ |unit| unit/a.test.ts (1 test | 1 failed)', '✓ |unit| unit/a.test.ts (1 test)');
+  assert.equal(passed(id, runs.VITEST5_PROJECTS, green), true);
+  assert.equal(passed(id, runs.VITEST5_PROJECTS_COLOR, green), true);
+  assert.equal(passed(id, runs.VITEST5_PROJECTS, green.replace('|unit| unit/a', '|web| unit/a')), false, 'the same file in another project');
+  assert.deepEqual([...testFiles(runs.VITEST5_PROJECTS_COLOR)].sort(), [...testFiles(runs.VITEST5_PROJECTS)].sort());
+  // web and api each have a src/a.test.ts, and an entry's own output names it so
+  const run = (...rows) => rows.map((r) => ` ${r} 3ms`).join('\n');
+  const red = run('✓ src/a.test.ts (2 tests)', '❯ src/a.test.ts (2 tests | 1 failed)');
+  const web = 'web/src/a.test.ts > opens';
+  const ok = '✓ src/a.test.ts (2 tests)';
+  assert.equal(passed(web, red, run(ok, ok), ['api', 'web']), true);
+  assert.equal(passed(web, red, run(ok), ['api', 'web']), false, 'one of the two did not get so far');
+  assert.equal(passed(web, red, run(ok, '✓ src/a.test.ts (2 tests | 1 skipped)'), ['api', 'web']), false);
+  assert.equal(passed(web, red, run(ok, ok)), false, 'no entry of that name');
+  // an entry of the root runs web's file as well: both have to be green
+  const both = `${red}\n${run('❯ web/src/a.test.ts (2 tests | 1 failed)')}`;
+  assert.equal(passed(web, both, run(ok, ok, '✓ web/src/a.test.ts (2 tests)'), ['(root)', 'web']), true);
+  assert.equal(passed(web, both, run(ok, ok, '✓ web/src/a.test.ts (2 tests | 1 skipped)'), ['(root)', 'web']), false);
+  // a long line costs no time
+  const at = Date.now();
+  for (const line of [`✓ ${'a ('.repeat(70000)}`, `✓ ${' '.repeat(200000)}x`, `✓ a (1 test${' | 1 a'.repeat(40000)}`, `${'a.py'.repeat(50000)} .`, `tests/test_a.py ${'.'.repeat(200000)}!`]) testFiles(`${line}\n${line}\n`);
+  assert.ok(Date.now() - at < 2000, `${Date.now() - at} ms`);
 });
 
 test('#60 a run alone that was refused says why', () => {

@@ -681,6 +681,12 @@ test('--once: one look now, with what is new, the lanes and no claim on the plac
   saveSup(root, running({ lanes: { 3: lane('3', { limit: { id: 's1', kind: 'network', outage: 2, goesOn: iso(START + 300000), from: iso(START - 60000), until: iso(START + 900000) } }) } }));
   await w.wait({ once: true });
   assert.match(w.said[3], /\n {2}phase 3: waits for the network, outage 2 of 8 with no progress between them, goes on at 2026-01-01T10:05:00\.000Z\n/);
+  // a lane stopped alone says why in the words of its notice, never by turbo's own id; a reason without words stays as it is
+  for (const [why, said] of [['network', 'Claude Code keeps losing its connection to the API'], ['usageLimit', "the account's usage limit did not reset in the waits turbo allows"], ['a reason of its own', 'a reason of its own']]) {
+    saveSup(root, running({ lanes: { 3: lane('3', { halted: { why, at: iso(START) } }) } }));
+    await w.wait({ once: true });
+    assert.ok(w.said.at(-1).includes(`\n  phase 3: halted (${said})\n`), w.said.at(-1));
+  }
   assert.equal(JSON.parse(fs.readFileSync(runFile(root, 'wait-pid.json'), 'utf8')).token, 'the running one');
   assert.equal(w.sleeps, 0);
 });

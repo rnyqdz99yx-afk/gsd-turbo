@@ -272,6 +272,38 @@ test('#38 round 3 (F1): the full run\'s pytest red that passes alone and in the 
   assert.match(text(r), /: flake: 1 red test passes when run again alone, and the full run again is green \(tests\/test_b\.py::test_reads_default\): that red was not the code's, the full run counts green$/m);
 });
 
+// (0.13.11) pytest without -v names no test that passed, so two full runs red in different tests cleared nothing, whatever the suite: a
+// fixer with nothing to fix, then the card. Its line for a file does tell: a file red in one run and all dots in the other, with as many of
+// them. Anything short of that proves nothing, as before. marks: each file's line as pytest prints it.
+const pyPlain = (marks, ids) => ({
+  code: 1,
+  out: ['============================= test session starts =============================', 'collected 4 items', '', ...Object.entries(marks).map(([f, m]) => `tests\\${f}.py ${m}                                                        [ 50%]`), '', SUMMARY, ...ids.map((id) => `FAILED ${id} - AssertionError: assert 1 == 2`), `========================= ${ids.length} failed, 3 passed in 0.06s =========================`, ''].join('\n'),
+});
+test('pytest without -v: two full runs red in different tests are flakes when each one\'s file is green as a whole in the other run (0.13.11)', LIMIT, async (t) => {
+  const { r, ctx, py } = await pyRig(t, { command: 'pytest', full: [pyPlain({ test_a: '.', test_b: '.F', test_c: '.' }, [B]), pyPlain({ test_a: '.', test_b: '..', test_c: 'F' }, [C])] });
+  answerAll(t, r.root, 2);
+  assert.equal(await runStep(ctx, 'tests'), 'done', text(r));
+  assert.deepEqual([py.count('full'), py.count('alone'), fixers(r).length], [2, 2, 0], 'two full runs; the first one\'s red file alone, then the red files of both together');
+  assert.deepEqual(py.args('alone', 2), ['--', 'tests/test_b.py', 'tests/test_c.py']);
+  assert.deepEqual(ctx.state.flakes.map((f) => f.tests), [[B], [C]]);
+  assert.match(text(r), /: flake: no test is red in both full runs: tests\/test_b\.py::test_reads_default in the first one only, tests\/test_c\.py::test_other in the second one only, each green in the other run, /);
+});
+test('pytest without -v: a file with a test skipped, with another number of tests or not shown proves nothing: the red stands (0.13.11)', LIMIT, async (t) => {
+  const first = pyPlain({ test_a: '.', test_b: '.F', test_c: '.' }, [B]);
+  for (const [what, one, two] of [
+    ['skipped in the second run', first, pyPlain({ test_a: '.', test_b: '.s', test_c: 'F' }, [C])],
+    ['one test fewer in the second run', first, pyPlain({ test_a: '.', test_b: '.', test_c: 'F' }, [C])],
+    ['skipped in the first run', pyPlain({ test_a: '.', test_b: '.F', test_c: 's' }, [B]), pyPlain({ test_a: '.', test_b: '..', test_c: 'F' }, [C])],
+    ['-q names no file', pyRed([B]), pyRed([C])],
+  ]) {
+    const { r, ctx, py } = await pyRig(t, { command: 'pytest', full: [one, two], fixes: IDLE });
+    const seen = answerAll(t, r.root, 2);
+    assert.equal(await runStep(ctx, 'tests'), 'stopped', `${what}\n${text(r)}`);
+    assert.deepEqual([py.count('full'), py.count('alone'), fixers(r).length, seen.length, ctx.state.flakes], [2, 1, 1, 1, undefined], what);
+    assert.match(text(r), /: one of the two runs shows neither every one of them as passed nor its whole file, with as many tests and none skipped; the fixer goes on$/m, what);
+  }
+});
+
 // --- round 4 (the read of round 3): healthy runs read as they are; the full run again's limit and judge --------------
 
 const SUB = 'tests/test_sub.py::test_sub';
@@ -454,6 +486,23 @@ test('#38 round 3, real pytest (F1): a red of the first run only passes alone an
   const [f] = ctx.state.flakes;
   assert.deepEqual([f.run, f.tests], ['full', [B]]);
   assert.match(f.full ?? '', /tests-full-\d+\.log$/);
+});
+
+test('real pytest without -v: two full runs red in different tests are flakes (0.13.11)', REAL, async (t) => {
+  const { r, ctx, dir } = await pyRig(t, { command: `${PYTHON} -m pytest`, files: realFiles(), fixes: IDLE });
+  const at = path.dirname(r.root).replace(/\\/g, '/');
+  // «test_b» is red in its first run (the first full one), «test_c» in its second (the second full one); 90 more tests, so that the
+  // line of a file goes on in the next
+  const redIn = (name, n) => `import pytest\n\n\ndef test_${name}():\n    f = ${JSON.stringify(`${at}/${name}`)}\n    open(f, "a").write("x")\n    assert len(open(f).read()) != ${n}\n\n\n@pytest.mark.parametrize("n", range(90))\ndef test_more(n):\n    pass\n`;
+  r.write('tests/test_b.py', redIn('b', 1));
+  r.write('tests/test_c.py', redIn('c', 2));
+  r.commit('test: two flaky tests');
+  answerAll(t, r.root, 2);
+  assert.equal(await runStep(ctx, 'tests'), 'done', text(r));
+  assert.deepEqual([fixers(r).length, readQuestions(r.root, '5').length], [0, 0], text(r));
+  assert.deepEqual(ctx.state.flakes.map((f) => f.tests), [['tests/test_b.py::test_b'], ['tests/test_c.py::test_c']]);
+  assert.match(fs.readFileSync(ctx.state.flakes[0].full, 'utf8'), /^tests[\\/]test_b\.py \.{20,}[^\n]*\n\.{10,}/m, 'a file over two lines');
+  assert.equal(logs(dir, /^tests-rerun-/).length, 2);
 });
 
 // the read's chain7: -x in the configuration's addopts, unseen in test.full; the first red stops the run, a red after it

@@ -1303,6 +1303,40 @@ export const NODE_QUOTES_MARK = `${[
   '  }',
 ].join('\n')}\n`;
 
+// v0.13.11: two runs of one project, python -m pytest, down to their failures: the first red in tests/test_a.py and, in a fixture's
+// teardown, in tests/test_tear.py, the second in tests/test_b.py; the line of a file with many tests goes on in the next
+export const PYTEST_TWO_RUNS = [crlf([
+  ...PYTEST_HEADER(),
+  'collected 248 items',
+  '',
+  'tests\\sub\\test_deep.py .                                                 [  0%]',
+  'tests\\test_a.py F....................................................... [ 22%]',
+  '....................................                                     [ 37%]',
+  'tests\\test_b.py .                                                        [ 37%]',
+  'tests\\test_long.py ..................................................... [ 59%]',
+  '........................................................................ [ 88%]',
+  '.........................                                                [ 98%]',
+  'tests\\test_skip.py .sx                                                   [ 99%]',
+  'tests\\test_tear.py .E                                                    [100%]',
+  '',
+  '=================================== ERRORS ====================================',
+]), crlf([
+  ...PYTEST_HEADER(),
+  'collected 248 items',
+  '',
+  'tests\\sub\\test_deep.py .                                                 [  0%]',
+  'tests\\test_a.py ........................................................ [ 22%]',
+  '....................................                                     [ 37%]',
+  'tests\\test_b.py F                                                        [ 37%]',
+  'tests\\test_long.py ..................................................... [ 59%]',
+  '........................................................................ [ 88%]',
+  '.........................                                                [ 98%]',
+  'tests\\test_skip.py .sx                                                   [ 99%]',
+  'tests\\test_tear.py .                                                     [100%]',
+  '',
+  '================================== FAILURES ===================================',
+])];
+
 // the same run, node --test --test-reporter=tap
 export const NODE_PY_NAMED_TAP = `${[
   'TAP version 13',

@@ -753,8 +753,8 @@ test('the full run of the close after a fixer of the tests step holds a red test
 test('after a fixer, a full run again that is red in another test clears nothing while that one is red beside the first, or the first run does not name it as passed; the card tells of that run (0.13.10)', { timeout: 200000 }, async (t) => {
   // what a complete first run prints: its plan line and the tests it passed
   const first = (passed) => ({ ...dbRed([A_DB]), out: `[turbo-test] full: TURBO_FULL=1\n${passed.map((n) => `✔ ${n} (1.2ms)\n`).join('')}${dbRed([A_DB]).out}` });
-  const rig = async ({ passed = ['b'], b = fullOnly('b'), run = first(passed) }) => {
-    const r = await closeRig(t, { turbo: { 'test-changed': [run] }, setup: (x) => { x.write('test/a.test.js', mended('a')); x.write('test/b.test.js', b); x.commit('test: a and b'); } });
+  const rig = async ({ passed = ['b'], a = mended('a'), b = fullOnly('b'), run = first(passed) }) => {
+    const r = await closeRig(t, { turbo: { 'test-changed': [run] }, setup: (x) => { x.write('test/a.test.js', a); x.write('test/b.test.js', b); x.commit('test: a and b'); } });
     r.ctx.state.fullFixed = true;
     const cards = answerInTurn(t, r.root, [2]);
     return { r, cards, out: await runStep(r.ctx, 'tests'), text: r.lines.join('\n') };
@@ -771,7 +771,36 @@ test('after a fixer, a full run again that is red in another test clears nothing
   };
   const real = await rig({ b: redSpec('b', 'expected 2, got 1') });
   stands(real, 'test/b.test.js > b is red when the red tests of both runs run together');
-  const UNPROVEN = 'one of the two runs does not name every one of them as passed';
+  // (0.13.11) its fixer got the first run's log alone, and only the card named the test that was the real red
+  const TOLD = /The red tests of that log pass when run again alone, but one more full run of the same code was red in another test: test\/b\.test\.js > b; its log: \S*tests-full-\d+\.log\. The red tests of both runs, run together without the others, were red in test\/b\.test\.js > b; its log: \S*tests-rerun-\d+\.log\. The other test is yours too: the real cause may lie there\./;
+  assert.match(fullFixers(real.r)[0].stdin, TOLD);
+  // the first run's own test red again in the second is what a fix breaks beside the others: green alone, it is told so, with another one or not
+  const AGAIN = 'The red tests of that log pass when run again alone, but one more full run of the same code was red in test/a.test.js > a again';
+  const REAL = 'Green alone proves nothing here: a test that is red in both full runs is red beside the other tests, so look for what they share.';
+  for (const [b, more, end] of [[mended('b'), '', ''], [fullOnly('b'), ', and in another test: test/b.test.js > b', ' The other test is yours too: the real cause may lie there.']]) {
+    const x = await rig({ a: fullOnly('a'), b });
+    assert.deepEqual([x.out, x.r.ctx.state.flakes], ['stopped', undefined], x.text);
+    const told = fullFixers(x.r)[0].stdin.replace(/its log: \S*tests-full-\d+\.log\./, 'its log: L.');
+    assert.ok(told.includes(`${AGAIN}${more}; its log: L. ${REAL}${end}`), told);
+  }
+  assert.match(fullFixers(real.r)[0].stdin, /tests-full-\d+\.log is the output of tests that failed/);
+  // so it can mend that one, and no card comes; red there again it had its turn: the card at once, as for any test its fixer got
+  const after = async (fix) => {
+    const r = await closeRig(t, {
+      turbo: { 'test-changed': [first(['b']), () => (fs.readFileSync(path.join(r.root, 'test/b.test.js'), 'utf8') === mended('b') ? { code: 0, out: '' } : dbRed([B_NEW]))] },
+      setup: (x) => { x.write('test/a.test.js', mended('a')); x.write('test/b.test.js', redSpec('b', 'expected 2, got 1')); x.commit('test: a and b'); },
+      script: { fixes: [{ files: fix, result: 'x' }] },
+    });
+    r.ctx.state.fullFixed = true;
+    const cards = answerInTurn(t, r.root, [2]);
+    return { out: await runStep(r.ctx, 'tests'), cards: cards.length, fixers: fullFixers(r).length, text: r.lines.join('\n') };
+  };
+  const good = await after({ 'test/b.test.js': mended('b') });
+  assert.deepEqual([good.out, good.cards, good.fixers], ['done', 0, 1], good.text);
+  const bad = await after({ 'src/a.js': 'module.exports = () => 3;\n' });
+  assert.deepEqual([bad.out, bad.cards, bad.fixers], ['stopped', 1, 1], bad.text);
+  assert.doesNotMatch(bad.text, /red in tests its fixer did not get/);
+  const UNPROVEN = 'one of the two runs shows neither every one of them as passed nor its whole file, with as many tests and none skipped';
   stands(await rig({ passed: [] }), UNPROVEN);
   // cut off: no word that it held every test
   stands(await rig({ run: { ...dbRed([A_DB]), out: `✔ b (1.2ms)\n${dbRed([A_DB]).out}` } }), 'one of the two is no full run by its own output');

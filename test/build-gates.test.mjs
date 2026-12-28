@@ -397,7 +397,7 @@ for (const step of ['review', 'security']) test(`a retest after the ${step} fixe
   assert.ok(stands.cards[0].context.includes('Alone it passes, and one more full run of the same code was red in other tests: 1.'), stands.cards[0].context);
   assert.ok(stands.cards[0].details.some((l) => /^one more full run was red in \(1\): test\/b\.test\.js > b; its log: /.test(l)), stands.cards[0].details.join('\n'));
   // (0.13.11) that fixer got the test of the first run alone
-  assert.match(fixers(stands.r)[1].stdin, new RegExp(`The retest after the ${step} fixes is red in this test: test[\\\\/]a\\.test\\.js > a\\. Make the tests pass; the ${step} findings are not this pass's\\. The red tests of that log pass when run again alone, but one more full run of the same code was red in another test: test/b\\.test\\.js > b; its log: \\S+\\.log\\. The red tests of both runs, run together without the others, were red in test/b\\.test\\.js > b; its log: \\S+\\.log\\. It is yours too: the real cause may lie there\\.`));
+  assert.match(fixers(stands.r)[1].stdin, new RegExp(`The retest after the ${step} fixes is red in this test: test[\\\\/]a\\.test\\.js > a\\. Make the tests pass; the ${step} findings are not this pass's\\. The red tests of that log pass when run again alone, but one more full run of the same code was red in another test: test/b\\.test\\.js > b; its log: \\S+\\.log\\. The red tests of both runs, run together without the others, were red in test/b\\.test\\.js > b; its log: \\S+\\.log\\. The other test is yours too: the real cause may lie there\\.`));
 });
 
 // (0.13.10, the hostile read: the answer's own file under .planning/, or the pause itself, left the mark of a fixer that changed the code, and

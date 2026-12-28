@@ -771,6 +771,26 @@ test('after a fixer, a full run again that is red in another test clears nothing
   };
   const real = await rig({ b: redSpec('b', 'expected 2, got 1') });
   stands(real, 'test/b.test.js > b is red when the red tests of both runs run together');
+  // (0.13.11) its fixer got the first run's log alone, and only the card named the test that was the real red
+  const TOLD = /The red tests of that log pass when run again alone, but one more full run of the same code was red in another test: test\/b\.test\.js > b; its log: \S*tests-full-\d+\.log\. The red tests of both runs, run together without the others, were red in test\/b\.test\.js > b; its log: \S*tests-rerun-\d+\.log\. It is yours too: the real cause may lie there\./;
+  assert.match(fullFixers(real.r)[0].stdin, TOLD);
+  assert.match(fullFixers(real.r)[0].stdin, /tests-full-\d+\.log is the output of tests that failed/);
+  // so it can mend that one, and no card comes; red there again it had its turn: the card at once, as for any test its fixer got
+  const after = async (fix) => {
+    const r = await closeRig(t, {
+      turbo: { 'test-changed': [first(['b']), () => (fs.readFileSync(path.join(r.root, 'test/b.test.js'), 'utf8') === mended('b') ? { code: 0, out: '' } : dbRed([B_NEW]))] },
+      setup: (x) => { x.write('test/a.test.js', mended('a')); x.write('test/b.test.js', redSpec('b', 'expected 2, got 1')); x.commit('test: a and b'); },
+      script: { fixes: [{ files: fix, result: 'x' }] },
+    });
+    r.ctx.state.fullFixed = true;
+    const cards = answerInTurn(t, r.root, [2]);
+    return { out: await runStep(r.ctx, 'tests'), cards: cards.length, fixers: fullFixers(r).length, text: r.lines.join('\n') };
+  };
+  const good = await after({ 'test/b.test.js': mended('b') });
+  assert.deepEqual([good.out, good.cards, good.fixers], ['done', 0, 1], good.text);
+  const bad = await after({ 'src/a.js': 'module.exports = () => 3;\n' });
+  assert.deepEqual([bad.out, bad.cards, bad.fixers], ['stopped', 1, 1], bad.text);
+  assert.doesNotMatch(bad.text, /red in tests its fixer did not get/);
   const UNPROVEN = 'one of the two runs does not name every one of them as passed';
   stands(await rig({ passed: [] }), UNPROVEN);
   // cut off: no word that it held every test

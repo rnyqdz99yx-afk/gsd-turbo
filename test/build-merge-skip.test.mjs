@@ -21,10 +21,10 @@ const REL = '.planning/phases/05-demo';
 const spec = (from, name, note, expect = 'number') => `const test = require('node:test');\nconst assert = require('node:assert');\nrequire('fs').appendFileSync(${JSON.stringify(note)}, '${name}\\n');\ntest('${name}', () => assert.equal(typeof require('${from}').price, '${expect}'));\n`;
 const plan = (id, files, o = {}) => compactPlan({ id, files, ...o });
 
-async function rig(t, { config = { merge_skip: ['e2e/**'] }, plans, slices, script = {}, before = {} }) {
+async function rig(t, { config = { merge_skip: ['e2e/**'] }, plans, slices = () => ({}), script = {}, before = {}, flakes = false }) {
   const note = path.join(tmpDir('ran'), 'ran.txt');
   fs.writeFileSync(note, '');
-  const r = await buildRig({ project: { config: { test: { full: 'node --test', ...config }, build: { flake_rerun: false } } }, script: { slices: slices(note), ...script } });
+  const r = await buildRig({ project: { config: { test: { full: 'node --test', ...config }, build: { flake_rerun: flakes } } }, script: { slices: slices(note), ...script } });
   r.write('src/shop.js', 'exports.price = 1;\n');
   r.write('test/shop.test.js', spec('../src/shop.js', 'shop', note));
   r.write('e2e/buy.test.js', spec('../src/shop.js', 'buy', note));
@@ -136,6 +136,36 @@ test('a long test red since a merge that ran everything, put off and still red a
   const dir = path.join(r.ctx.runDir, 'build-p5');
   const last = fs.readdirSync(dir).filter((f) => f.startsWith('tests-retest-')).sort().at(-1);
   assert.match(fs.readFileSync(path.join(dir, last), 'utf8'), /^\[turbo-test\] targeted: 3 related test file\(s\)/m, 'the retest after the last fixer');
+});
+
+// (0.13.11) the retest after the review fixes left the long tests out, and its red passed alone; the full run again was red in a long
+// one. Its fixer is told of that one, so the retest after it answers that run
+test('the red a fixer was told of from a full run made again lies in a long test: the retest after that fixer holds the long ones, and does not call it mended', { timeout: 60000 }, async (t) => {
+  const flag = path.join(tmpDir('flake'), 'ran-once');
+  const review = '---\nstatus: issues_found\n---\n\n# Code Review\n\n## Findings\n\n### CR-01: the price is wrong\n\n**File:** `src/shop.js:1`\n**Issue:** it breaks.\n';
+  const r = await rig(t, {
+    plans: { '05-01': TWO['05-01'] }, flakes: true,
+    before: {
+      'test/shop.test.js': `const test = require('node:test');\nconst fs = require('node:fs');\nrequire('../src/shop.js');\ntest('shop', () => {\n  if (fs.existsSync(${JSON.stringify(flag)})) return;\n  fs.writeFileSync(${JSON.stringify(flag)}, '');\n  throw new Error('timed out under load');\n});\n`,
+      'e2e/buy.test.js': (note) => spec('../src/shop.js', 'buy', note, 'string'),
+    },
+    script: { reviews: [{ path: `${REL}/05-REVIEW.md`, text: review }], fixes: [{ files: shop(2), message: 'fix(05): CR-01', result: 'CR-01 — fixed abc1234' }, { files: shop(3), result: 'shop — fixed def5678' }] },
+  });
+  r.ctx.deps.baseTests = async () => ({ green: true, code: 0, log: null, tests: [], whole: null, leftover: null });
+  r.greenAt(r.ctx.state.base);
+  r.write('src/shop.js', 'exports.price = 9;\n');
+  r.commit('feat: a price');
+  const stop = setInterval(() => {
+    const q = readQuestions(r.root, '5').find((x) => x.state === 'open');
+    if (q) answerQuestion({ root: r.root, phase: '5', id: q.id, option: q.options.findIndex((o) => String(o.label ?? o).startsWith('Stop here')) + 1, by: 'pane', laneRunning: true });
+  }, 15);
+  t.after(() => clearInterval(stop));
+  assert.equal(await runStep(r.ctx, 'review'), 'stopped', r.log());
+  const dir = path.join(r.ctx.runDir, 'build-p5');
+  const plans = fs.readdirSync(dir).filter((f) => f.startsWith('tests-retest-')).sort().map((f) => /^\[turbo-test\] (.*)$/m.exec(fs.readFileSync(path.join(dir, f), 'utf8'))[1]);
+  assert.match(plans[0], /^targeted: 1 related test file\(s\)/, plans.join('\n'));
+  assert.match(plans.at(-1), /^targeted: 3 related test file\(s\)/, plans.join('\n'));
+  assert.match(r.log(), /tests red after the review fixes: e2e\/buy\.test\.js > buy/);
 });
 
 test('a build that stops with tests left out says that they have not run yet, and keeps the account', async (t) => {

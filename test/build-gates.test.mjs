@@ -338,21 +338,25 @@ test('after a fixer, two full runs of jest red in different tests clear nothing:
 });
 
 // (0.13.10, the second look) A retest that takes every test went round as the full run did: a fixer with nothing to fix, then the card.
-test('a retest after the review fixes that took every test: two runs red in different tests are flakes there too; what stands tells its card of the second run (0.13.10)', { timeout: 200000 }, async (t) => {
+for (const step of ['review', 'security']) test(`a retest after the ${step} fixes that took every test: two runs red in different tests are flakes there too; what stands tells its card of the second run (0.13.10)`, { timeout: 200000 }, async (t) => {
+  const looks = step === 'review'
+    ? { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean] }
+    : { audits: ['## OPEN_THREATS\n\n**threats_open:** 1\n\n### Open (blocking)\n\n| Threat ID | Category | Severity | Mitigation |\n|---|---|---|---|\n| T-5-01 | Spoofing | high | session check |\n', '## SECURED\n\n**threats_open:** 0\n'] };
+  const id = step === 'review' ? 'CR-01' : 'T-5-01';
   const rig = async (a, b) => {
     const dir = tmpDir('runs');
-    const fix = { files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: 'fix(05): CR-01', result: 'CR-01 — fixed abc1234' };
+    const fix = { files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: `fix(05): ${id}`, result: `${id} — fixed abc1234` };
     const r = await gatesRig(t, {
-      script: { reviews: [reviewOf(finding('CR-01', 'greet crashes on null')), clean], fixes: [fix, { files: {}, result: 'nothing to fix' }] },
+      script: { ...looks, fixes: [fix, { files: {}, result: 'nothing to fix' }] },
       deps: { baseTests: async () => ({ green: true, code: 0, log: null, tests: [], whole: null, leftover: null }) },
       setup: (x) => { x.write('test/a.test.js', redInRuns(dir, 'a', a)); x.write('test/b.test.js', redInRuns(dir, 'b', b)); x.commit('test: a and b'); },
     });
     const cards = answerCard(t, r.root, 'Stop here');
-    return { r, cards, out: await runStep(r.ctx, 'review'), text: r.lines.join('\n') };
+    return { r, cards, out: await runStep(r.ctx, step), text: r.lines.join('\n') };
   };
   const clear = await rig([1], [2]);
   assert.deepEqual([clear.out, clear.cards.length, fixers(clear.r).length], ['done', 0, 1], clear.text);
-  assert.deepEqual(clear.r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['retest', 'review', ['test/a.test.js > a']], ['retest', 'review', ['test/b.test.js > b']]]);
+  assert.deepEqual(clear.r.ctx.state.flakes.map((f) => [f.run, f.step, f.tests]), [['retest', step, ['test/a.test.js > a']], ['retest', step, ['test/b.test.js > b']]]);
   assert.match(clear.text, /: flake: no test is red in both full runs: .* the retest counts green$/m);
   // «b» is red in the run together as well, both times: one fixer on that red, then the card
   const stands = await rig([1, 5], [2, 3, 5, 6]);

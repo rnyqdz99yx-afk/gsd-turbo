@@ -129,7 +129,7 @@ export function lanesHarness({ phases, slots = 3, maxLanes = 3, lanes = null, me
       } : null,
       mergeState: merge ? (root2, phase) => h.mergeStates[phase] ?? null : null,
       mergeHolds: merge ? () => h.holds : null,
-      // reconcile R7: pendingJobs({ root, config, lanes, range, mode, failed }, phases)
+      // reconcile R7: pendingJobs({ root, config, lanes, range, mode, failed, parked }, phases)
       pendingJobs: jobs ? async (options) => jobs(options, h) : null,
       jobPrompts: ({ lane, resume, wake }) => ({ prompt: `${wake ? `Wake ${wake.kind}` : resume ? 'Resume' : 'Run'} ${lane.job} ${lane.phase ?? ''}`.trim(), systemPrompt: `job ${lane.key}` }),
       finishJob: finish ? async (ctx, lane) => { h.finishes.push(lane.key); return finish(lane, h); } : null,

@@ -9,7 +9,7 @@ import { writeAnswers } from '../lib/questions.mjs';
 import { ownerAnswersFile, ownerNeededPreps, ownerQuestionsFile, readAnnotateAttempt, readJobStatus, takeOwnerAnswers, writeAnnotateAttempt, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
 import { roadmapFile, writeLanesFile } from '../lib/lanes-file.mjs';
 import { roadmapDigest } from '../lib/roadmap-lanes.mjs';
-import { ANNOTATE_PHASE, MARKUP_MIN_INDEPENDENT, annotateReason, finishJob, independentCount, jobName, jobPrompts, jobSystemPrompt, jobUserPrompt, ownerAnswersFor, pendingJobs } from '../lib/prep.mjs';
+import { ANNOTATE_PHASE, MARKUP_MIN_INDEPENDENT, annotateReason, finishJob, independentCount, jobName, jobPrompts, jobSystemPrompt, jobUserPrompt, notePrepFailure, ownerAnswersFor, pendingJobs } from '../lib/prep.mjs';
 import { WINDOW_RULE_LINE, ownerAnswersRule, tmpRule } from '../lib/lane-prompt.mjs';
 
 const MORE = [...PHASES, { number: '5', name: 'Ops', deps: ['4'], complete: false, closed: false }];
@@ -231,6 +231,66 @@ test('#14: the prep window: CONTEXT.md or an earlier run\'s prep record takes no
   assert.deepEqual(pendingJobs({ ...opts, runStartedAt: LATER() }, six), [{ kind: 'prep', phase: '3' }, { kind: 'prep', phase: '5' }]);
   // in the run that wrote them the two records keep their seats: no prep further ahead (P10), the markup may run
   assert.deepEqual(pendingJobs({ ...opts, runStartedAt: EARLIER }, six), [{ kind: 'annotate', phase: null }]);
+});
+
+// #73 (a live run): a phase whose work was done outside turbo was parked so that the next one did not wait for it. It had no
+// folder yet, so it got a prep lane, while status said that turbo never starts it.
+test('#73: a parked phase gets no prep and takes no place of the window, nor does a prep of it that still runs or ended in this run; without its mark it is due as before', () => {
+  const root = project();
+  const cfg = { lanes: { mode: 'slots' }, max_lanes: 4, max_prep: 4 };
+  const at = (over = {}, phases = MORE) => pendingJobs({ root, config: cfg, lanes: {}, range: null, mode: 'full', runStartedAt: EARLIER, ...over }, phases);
+  assert.deepEqual(at(), [{ kind: 'prep', phase: '2' }]);
+  assert.deepEqual(at({ parked: ['2'] }), [{ kind: 'prep', phase: '3' }]);
+  assert.deepEqual(at({ parked: ['2', '4'], config: { ...cfg, prep: { lookahead: 2 } } }), [{ kind: 'prep', phase: '3' }, { kind: 'prep', phase: '5' }]);
+  assert.deepEqual(at({ parked: [] }), at());
+  // parked while its prep runs: that session counts for max_prep, not for the window
+  const lanes = { 'prep-2': { job: 'prep', phase: '2' } };
+  assert.deepEqual([at({ lanes }), at({ lanes, parked: ['2'] })], [[], [{ kind: 'prep', phase: '3' }]]);
+  assert.deepEqual(at({ lanes, parked: ['2'], config: { ...cfg, max_prep: 1 } }), []);
+  for (const status of ['failed', 'owner-needed', 'prepped']) {
+    writeJobStatus(root, { kind: 'prep', phase: '2' }, status, { reason: 'x' });
+    assert.deepEqual([at(), at({ parked: ['2'] })], [[], [{ kind: 'prep', phase: '3' }]], status);
+  }
+  // every phase that needs a prep is parked: nothing is due, and the markup no longer waits for them
+  assert.deepEqual(at({ parked: ['2', '3', '4', '5'] }, WIDE), [{ kind: 'annotate', phase: null }]);
+});
+
+// #73: the next start launched a prep that had ended without a result anew, and so did every start after it.
+test('#73: a prep that failed is tried once more on the same commit, by a later run; after its second failure there it is not due and takes no place until the main checkout moves on', () => {
+  const root = tmpGitRepo();
+  fs.mkdirSync(path.join(root, '.planning'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.planning', 'ROADMAP.md'), ROADMAP5);
+  const git = (...a) => execFileSync('git', a, { cwd: root, stdio: 'pipe' });
+  git('add', '-A');
+  git('commit', '-q', '-m', 'roadmap');
+  const cfg = { lanes: { mode: 'slots' }, max_lanes: 3 };
+  const at = (runStartedAt) => pendingJobs({ root, config: cfg, lanes: {}, range: null, mode: 'full', runStartedAt }, MORE);
+  const fail = () => {
+    writeJobStatus(root, { kind: 'prep', phase: '2' }, 'failed', { reason: 'x' });
+    notePrepFailure(root, '2');
+  };
+  fail();
+  assert.deepEqual(at(EARLIER), [], 'never again in its own run');
+  assert.deepEqual(at(LATER()), [{ kind: 'prep', phase: '2' }], 'the next run tries it once more, as before');
+  fail();
+  assert.deepEqual(at(EARLIER), [], 'it keeps its place in its own run (P10)');
+  assert.deepEqual(at(LATER()), [{ kind: 'prep', phase: '3' }], 'a later run: not again, and no place');
+  git('commit', '-q', '--allow-empty', '-m', 'the main checkout moved on');
+  assert.deepEqual(at(LATER()), [{ kind: 'prep', phase: '2' }]);
+  fail();
+  assert.deepEqual(at(LATER()), [{ kind: 'prep', phase: '2' }], 'the count begins anew on another commit');
+  // a prep that got through since is prepped, whatever failed before it
+  writeJobStatus(root, { kind: 'prep', phase: '2' }, 'prepped');
+  assert.deepEqual(at(LATER()), [{ kind: 'prep', phase: '3' }]);
+});
+
+test('#73: where git names no commit a failed prep is tried by every run, as before', () => {
+  const root = project();
+  for (let i = 0; i < 3; i++) {
+    writeJobStatus(root, { kind: 'prep', phase: '2' }, 'failed', { reason: 'x' });
+    notePrepFailure(root, '2');
+  }
+  assert.deepEqual(pendingJobs(ctx(root, { config: { lanes: { mode: 'slots' }, max_lanes: 3 }, runStartedAt: LATER() }), MORE), [{ kind: 'prep', phase: '2' }]);
 });
 
 test('#14 pin: a phase checked off in the ROADMAP that GSD reports unfinished (verification stale) takes no prep seat', () => {

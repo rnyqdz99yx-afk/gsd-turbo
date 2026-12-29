@@ -146,6 +146,8 @@ const VIEW_WORDS = {
     slicesYours: (k) => `${k} ${k === 1 ? 'waits' : 'wait'} for you`,
     slicesRed: 'tests red, fixing',
     slicesRedNow: { alone: 'tests red, running them again alone', full: 'tests red but green alone, running all tests once more', waits: 'tests red, the fix waits for the slices being built' },
+    // #74 (v0.13.13): the phase base is asked whether the red tests were red before the phase (lib/build.mjs askBase)
+    slicesBase: (b) => `tests red, checking whether they were red before the phase (${b.whole ? 'all tests run on the code from before it' : `${b.done} of ${b.of} test files checked`})`,
     // v0.8.1: a red put off (tests a later part of the work updates): said, so a build that goes on with red tests is no surprise
     slicesRedOff: (n, loose = 0) => [n - loose ? `${n - loose} test${n - loose === 1 ? '' : 's'} red on purpose until a later part updates ${n - loose === 1 ? 'it' : 'them'}` : '', loose ? `${loose} red test${loose === 1 ? '' : 's'} put off until the later parts are built` : ''].filter(Boolean).join(', '),
     // #35: and the owner's command for a limit renewed before that time
@@ -288,6 +290,7 @@ const VIEW_WORDS = {
     slicesYours: (k) => `ждут вас ${k}`,
     slicesRed: 'тесты красные, чиню',
     slicesRedNow: { alone: 'тесты красные, прогоняю их ещё раз отдельно', full: 'тесты красные, а отдельно зелёные, прогоняю все тесты ещё раз', waits: 'тесты красные, починка ждёт, пока соберутся начатые куски' },
+    slicesBase: (b) => `тесты красные, проверяю, были ли они красными до фазы (${b.whole ? 'идут все тесты на коде до неё' : `проверено файлов с тестами: ${b.done} из ${b.of}`})`,
     slicesRedOff: (n, loose = 0) => [n - loose ? `красных по плану тестов: ${n - loose} (их обновит одна из следующих частей)` : '', loose ? `красных тестов отложено: ${loose} (до сборки следующих частей)` : ''].filter(Boolean).join(', '),
     slicesLimit: (at, blind, since, outage) => `${LIMIT_WAIT.ru(at, blind, since, outage)}: turbo-run limit-reset)`,
     permission: (what, d) => `команда ждёт разрешения, которого никто не видит${d ? `, уже ${d}` : ''}${what ? `: ${what}` : ''}`,
@@ -900,7 +903,7 @@ export function buildRows(build, lang, { lead = false } = {}) {
     count(build.waiting) ? t.slicesWaiting(build.waiting) : null,
     list(build.untested).length ? t.slicesUntested(build.untested.join(', ')) : null,
     yours ? t.slicesYours(yours) : null,
-    build.red ? t.slicesRedNow[build.redNow] ?? t.slicesRed : null,
+    build.base ? t.slicesBase(build.base) : build.red ? t.slicesRedNow[build.redNow] ?? t.slicesRed : null,
     !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff, build.redOffLoose) : null,
     typeof build.limitAt === 'string' && build.limitAt ? t.slicesLimit(build.limitAt, build.limitBlind, build.limitSince, build.limitOutage) : null,
     count(build.round) ? t.gapRound(build.round) : null,
@@ -965,7 +968,7 @@ export function buildBlock(build, lang, { columns = null, lead = false } = {}) {
       count(build.waiting) ? t.slicesWaiting(build.waiting) : null,
       list(build.untested).length ? t.slicesUntested(build.untested.join(', ')) : null,
       yours ? t.slicesYours(yours) : null,
-      build.red ? t.slicesRedNow[build.redNow] ?? t.slicesRed : null,
+      build.base ? t.slicesBase(build.base) : build.red ? t.slicesRedNow[build.redNow] ?? t.slicesRed : null,
       !build.red && count(build.redOff) ? t.slicesRedOff(build.redOff, build.redOffLoose) : null,
     ].filter(Boolean);
     const merged = count(build.merged);

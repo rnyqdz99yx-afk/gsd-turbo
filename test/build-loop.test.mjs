@@ -1320,7 +1320,7 @@ test('a test red at the phase base makes no merge red: no fixer, every slice mer
   assert.ok(!r.git('worktree', 'list').includes('base-p5'));
   // v0.11.10: the end of the build step lists what its green does not cover
   // (review of 0.11.10, F11: the merges' judgement did not cover them; the phase's full run excuses none)
-  assert.match(log, /the tests still excused as red before this phase \(1\), which the judgement of this build's merges and retests did not cover: test\/old\.test\.js > old is red \(each failed in a run of this build as at the phase base [0-9a-f]{7}; its log: .*tests-base-[0-9a-f]{7}\.log\); the phase's full test run \(the tests and close steps\) excuses none of them/);
+  assert.match(log, /the tests still excused as red before this phase \(1\), which the judgement of this build's merges and retests did not cover: test\/old\.test\.js > old is red \(each failed in a run of this build as at the phase base [0-9a-f]{7}; its log: .*tests-base-[0-9a-f]{7}-\d+\.log\); the phase's full test run \(the tests and close steps\) excuses none of them/);
   assert.equal(base.signs['test/old.test.js > old is red'].sig, 'AssertionError: # == #');
 });
 
@@ -1359,14 +1359,14 @@ test('v0.11.7: a phase base faulty twice with the same red tests keeps them as i
 test('v0.11.7: a phase base faulty twice with other red tests each time keeps no list yet; the next red run takes the base again', async (t) => {
   const counter = path.join(tmpDir('base-differ'), 'count').replace(/\\/g, '/');
   // in the base's worktree only: run 1 two red guards on «Cannot find module», run 2 one, then none
-  const guard = `const test = require('node:test');\nconst fs = require('node:fs');\nconst f = ${JSON.stringify(counter)};\nlet n = 0;\nif (__dirname.includes('base-p')) {\n  n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;\n  fs.writeFileSync(f, String(n));\n}\ntest('guard one', () => { if (n === 1 || n === 2) require('no-such-package-q7'); });\ntest('guard two', () => { if (n === 1) require('no-such-package-q7'); });\n`;
+  const guard = `const test = require('node:test');\nconst fs = require('node:fs');\nconst f = ${JSON.stringify(counter)};\nlet n = 0;\nif (__dirname.includes('base-p')) {\n  n = (fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0) + 1;\n  fs.writeFileSync(f, String(n));\n}\ntest('guard one', () => { if (n === 1 || n === 2) require('no-such-package-q7'); });\ntest('guard two', () => { if (n === 1) require('no-such-package-q7'); });\ntest('old is red', () => require('node:assert').equal(1, 2));\n`;
   const r = await loopRig(t, {
     plans: { '05-01': plan('05-01', 'a') },
     config: { build: { flake_rerun: false } },
     slices: { '05-01': { files: files('a') } },
     script: { fixes: [{ files: {}, result: 'nothing to change' }] },
     before: (x) => {
-      for (const [f, text] of Object.entries({ 'test/guard.test.js': guard, ...OLD_RED })) x.write(f, text);
+      x.write('test/old.test.js', guard);
       x.commit('test: guards, and a test red before the phase');
     },
   });
@@ -1374,7 +1374,7 @@ test('v0.11.7: a phase base faulty twice with other red tests each time keeps no
   assert.equal(await runStep(r.ctx, 'build'), 'done');
   assert.equal(fs.readFileSync(counter, 'utf8'), '3', 'two faulty base runs, then the base taken again at the retest');
   const log = read(r, '.planning/turbo/logs/supervisor.log');
-  assert.match(log, /the tests at the phase base failed on a fault of this machine again \(.*\), with other red tests than the run before: no list of tests red before this phase is kept yet, so this red run counts every red test as the phase's; the next red run takes the base again/);
+  assert.match(log, /the tests at the phase base failed on a fault of this machine again \(.*\), with other red tests than the run before: no list of tests red before this phase is kept yet, so this red run counts every red test of test\/old\.test\.js as the phase's; the next red run takes the base again/);
   assert.equal((log.match(/the tests at the phase base [0-9a-f]{7} run once/g) ?? []).length, 2);
   // the merge's red could not be told from the base: one fixer; at the retest the base is known and the old red excused
   assert.equal(fixerActs(r), 1);
@@ -1406,7 +1406,8 @@ for (const [what, full, dir] of [['several test.full entries', ['node --test', {
   assert.equal(await runStep(r.ctx, 'build'), 'done', r.lines.join('\n'));
   assert.deepEqual([cards, fixerActs(r)], [[], 0]);
   assert.deepEqual(distinctTests(r.ctx.state.baseRed.tests), ['web/test/config.test.js > reads the settings']);
-  assert.equal((logOf(r).match(/the tests at the phase base [0-9a-f]{7} run once/g) ?? []).length, 1);
+  // (no package.json in web: its command takes no single files)
+  assert.equal((logOf(r).match(/the tests at the phase base [0-9a-f]{7} run once, to tell what was red before this phase: every test(?: of web)?, since /g) ?? []).length, 1);
 });
 
 // v0.13.2: the base run is started by a red merge, on a machine its builders load; one ended by a limit was the record for
@@ -1448,13 +1449,15 @@ test('a phase base run that a limit ended runs once more; ended again it is fina
   const time = await go([late(), late()], [{ files: {}, result: 'nothing to change' }]);
   assert.deepEqual([time.out, time.runs, time.cards.length], ['stopped', 2, 1], time.log);
   assert.deepEqual([time.base.known, time.base.fault], [false, undefined]);
-  assert.match(time.log, /every red test counts as the phase's from now on \(build\.timeout_min changes that limit\)/);
+  assert.match(time.log, /every red test of test\/old\.test\.js counts as the phase's from now on \(build\.timeout_min changes that limit\)/);
 });
 
 test('v0.11.7: a phase base faulty once runs again and is taken from the second run; a base red that passes alone is not kept', async (t) => {
   const flag = path.join(tmpDir('base-fault'), 'once').replace(/\\/g, '/');
-  // red only in the base's worktree, only the first time: «Cannot find module» of a bare package
-  const once = `const test = require('node:test');\nconst fs = require('node:fs');\ntest('old guard', () => {\n  if (__dirname.includes('base-p') && !fs.existsSync(${JSON.stringify(flag)})) {\n    fs.writeFileSync(${JSON.stringify(flag)}, '');\n    require('no-such-package-q7');\n  }\n});\n`;
+  // the merge turns the old test red as well, so the base is asked for it
+  const red = "if (fs.existsSync(__dirname + '/../src/a.js')) require('node:assert').equal(require('../src/a.js')(), 2);";
+  // red in the base's worktree the first time only: «Cannot find module» of a bare package
+  const once = `const test = require('node:test');\nconst fs = require('node:fs');\ntest('old guard', () => {\n  if (__dirname.includes('base-p') && !fs.existsSync(${JSON.stringify(flag)})) {\n    fs.writeFileSync(${JSON.stringify(flag)}, '');\n    require('no-such-package-q7');\n  }\n  ${red}\n});\n`;
   const r = await loopRig(t, {
     plans: { '05-01': plan('05-01', 'a') },
     slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) } },
@@ -1475,7 +1478,7 @@ test('v0.11.7: a phase base faulty once runs again and is taken from the second 
   assert.deepEqual(readQuestions(r.root, '5'), []);
   // a base red with no machine fault that passes when its file runs alone: not kept
   const flag2 = path.join(tmpDir('base-flaky'), 'once').replace(/\\/g, '/');
-  const flaky = `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('old flaky', () => {\n  if (__dirname.includes('base-p') && !fs.existsSync(${JSON.stringify(flag2)})) {\n    fs.writeFileSync(${JSON.stringify(flag2)}, '');\n    assert.fail('busy');\n  }\n});\n`;
+  const flaky = `const test = require('node:test');\nconst assert = require('node:assert');\nconst fs = require('node:fs');\ntest('old flaky', () => {\n  if (__dirname.includes('base-p') && !fs.existsSync(${JSON.stringify(flag2)})) {\n    fs.writeFileSync(${JSON.stringify(flag2)}, '');\n    assert.fail('busy');\n  }\n  ${red}\n});\n`;
   const b = await loopRig(t, {
     plans: { '05-01': plan('05-01', 'a') },
     slices: { '05-01': { files: files('a', { value: 1, expect: 2 }) } },
@@ -1489,7 +1492,7 @@ test('v0.11.7: a phase base faulty once runs again and is taken from the second 
   const bb = b.ctx.state.baseRed;
   assert.deepEqual([bb.green, bb.known, bb.tests], [false, true, []]);
   assert.deepEqual(bb.alone.passed, ['old flaky', 'test/old.test.js > old flaky']);
-  assert.match(bb.alone.log, /tests-base-[0-9a-f]{7}-alone\.log$/);
+  assert.match(bb.alone.log, /tests-base-[0-9a-f]{7}-\d+-alone\.log$/);
   assert.match(read(b, '.planning/turbo/logs/supervisor.log'), /the phase base's red test passes when run again alone \(test\/old\.test\.js > old flaky\): not kept as red before this phase/);
 });
 

@@ -17,7 +17,7 @@ const SR = 'b4000000-0000-4000-8000-000000000009';
 
 // A checkout whose supervisor runs phase 5 on the build path: 05-01 merged, 05-02 building (its session edits
 // src/b.js, started 6 min ago), 05-03 waiting for the owner's card ask-1, 05-04 waiting. s2: fields of 05-02's record.
-function buildLaneProject({ step = 'build', red = null, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, limitUnread = undefined, limitSince = undefined, limitOutage = undefined, s1 = {}, s2 = {}, edges = [], settings = undefined, role = 'reviewer', at = 'review', steps = {} } = {}) {
+function buildLaneProject({ step = 'build', red = null, baseRun = undefined, pendingRed = null, path: lanePath = 'build', state = true, round = 0, review = {}, limitWaits = undefined, limitUnread = undefined, limitSince = undefined, limitOutage = undefined, s1 = {}, s2 = {}, edges = [], settings = undefined, role = 'reviewer', at = 'review', steps = {} } = {}) {
   const root = tmpDir('view-build');
   const run = path.join(root, '.planning', 'turbo', 'run');
   fs.mkdirSync(run, { recursive: true });
@@ -29,7 +29,7 @@ function buildLaneProject({ step = 'build', red = null, pendingRed = null, path:
   const slice = (st, fields = {}) => ({ state: st, plan: '', summary: '', base: null, sessions: [], pid: null, worktree: null, branch: null, links: [], merge: null, tests: null, question: null, ownerQuestion: null, reason: null, retries: 0, rebuilds: 0, salvage: [], leftover: null, at: {}, ...fields });
   if (state) {
     fs.writeFileSync(path.join(run, 'build-p5.json'), JSON.stringify({
-      v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, ...(settings ? { settings } : {}), edges, order: ['05-01', '05-02', '05-03', '05-04'], red, pendingRed, hold: null, ...(limitWaits ? { limitWaits } : {}), ...(limitUnread ? { limitUnread } : {}), ...(limitSince ? { limitSince } : {}), ...(limitOutage ? { limitOutage } : {}),
+      v: 1, phase: '5', round, startedAt: ago(20), head0: null, graphSha: null, maxBuilders: 4, ...(settings ? { settings } : {}), edges, order: ['05-01', '05-02', '05-03', '05-04'], red, baseRun, pendingRed, hold: null, ...(limitWaits ? { limitWaits } : {}), ...(limitUnread ? { limitUnread } : {}), ...(limitSince ? { limitSince } : {}), ...(limitOutage ? { limitOutage } : {}),
       slices: {
         '05-01': slice('merged', { tests: 'green', ...s1 }),
         '05-02': slice('running', { worktree: wt, pid: 777, sessions: [{ id: S2, role: 'builder', at: ago(6), transcript: t2 }], ...s2 }),
@@ -257,6 +257,29 @@ test('red tests say what is done about them now: run again alone, a fix that wai
   assert.deepEqual(words({ red: { ...red, aloneBeside: true } }), ['tests red, the fix waits for the slices being built', 'тесты красные, починка ждёт, пока соберутся начатые куски']);
   assert.deepEqual(words({ red: { ...red, tries: 1, fixing: true } }), ['tests red, fixing', 'тесты красные, чиню']);
   assert.deepEqual(words({ red, s2: { pid: null, built: ago(4) } }), ['tests red, fixing', 'тесты красные, чиню'], 'no slice is being built: the fixer is next');
+});
+
+// #74 (a base run of hours, of which the status said nothing but that no slice starts until the tests of the merge are done)
+test('red tests looked for at the phase base: status, its JSON and the pane say how far that is, before and after the merge counts red', async () => {
+  const pane = await import('../mod/hooks/view-model.mjs');
+  const line = (o, lang) => {
+    const v = viewOf(buildLaneProject(o));
+    const x = { ...v, ui: { ...v.ui, lang } };
+    assert.equal(formatView(x), pane.paneLines(pane.render(x)).join('\n'), lang);
+    assert.deepEqual(pane.buildRows(v.lanes[0].build, lang), buildRows(v.lanes[0].build, lang));
+    return buildRows(v.lanes[0].build, lang)[0];
+  };
+  const judged = { s1: { tests: null, merge: 'abc1234' }, baseRun: { done: 1, of: 3 } };
+  assert.match(line(judged, 'en'), / · no new one starts until the tests after 05-01 are done · 1 waits for you · tests red, checking whether they were red before the phase \(1 of 3 test files checked\)$/);
+  assert.match(line(judged, 'ru'), / · тесты красные, проверяю, были ли они красными до фазы \(проверено файлов с тестами: 1 из 3\)$/);
+  // the run alone of a red merge asks the base too, and so does the last full run
+  assert.match(line({ red: { after: '05-01', runsAlone: true }, baseRun: { whole: true } }, 'en'), / · tests red, checking whether they were red before the phase \(all tests run on the code from before it\)$/);
+  assert.match(line({ step: 'tests', baseRun: { whole: true } }, 'ru'), / · тесты красные, проверяю, были ли они красными до фазы \(идут все тесты на коде до неё\)/);
+  assert.deepEqual(viewOf(buildLaneProject(judged)).lanes[0].build.base, { done: 1, of: 3 });
+  assert.equal('base' in viewOf(buildLaneProject({ baseRun: { done: 'x' } })).lanes[0].build, false, 'a state of another shape says nothing');
+  const gone = buildLaneProject(judged);
+  writeLaneStatus(gone.root, '5', 'failed', { reason: 'x' });
+  assert.equal('base' in viewOf(gone).lanes[0].build, false, 'a build that no longer runs');
 });
 
 test('#34 (v0.11.9): a slice whose builder finished and whose merge waits reads as built, with the time since; red tests are its reason', async () => {

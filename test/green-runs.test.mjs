@@ -209,7 +209,8 @@ test('the phase base runs as before on any doubt: no such run, other code since,
     'a day old': [{ over: { at: new Date(Date.now() - GREEN_RUN_MAX_AGE_MS - 1000).toISOString() } }, /that run does not stand for it: it is more than a day old/],
   };
   for (const [name, [o, said]] of Object.entries(cases)) {
-    const b = await baseBuild(t, { ...o, stub: true });
+    // (GitHub #74: the red test's file is there before the phase, or the base has nothing to tell of it)
+    const b = await baseBuild(t, { files: sliceFiles('d'), ...o, stub: true });
     assert.equal(b.base(), 1, name);
     assert.equal(b.ctx.state.baseRed.from, undefined, name);
     assert.match(b.log, /the phase base is green/, name);

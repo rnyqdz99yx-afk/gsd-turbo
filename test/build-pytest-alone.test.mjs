@@ -114,7 +114,7 @@ function answerAll(t, root, option, seen = []) {
 
 // A build of phase 5 in a temp root of its own: one slice 05-01 (src/a.js), test.full `full` (by default the fake
 // pytest's `pytest -q`), the project's pytest files committed, the phase base recorded (green unless baseRed says
-// otherwise). turbo: deps.turbo recorded (the tests step's own full run) instead of turbo-run itself. fixes: the
+// otherwise; false: nothing is recorded). turbo: deps.turbo recorded (the tests step's own full run) instead of turbo-run itself. fixes: the
 // fixers' work (by default the slice's file changed). -> { r, ctx, py, dir: the build's run directory, sandbox }
 async function pyRig(t, { full = [], alone = [], command = 'pytest -q', files = PY_FILES, turbo = null, fixes = [{ files: { 'src/a.js': 'module.exports = () => 2;\n' }, message: 'fix(05): the red test', result: 'fixed' }], baseRed = null } = {}) {
   const sb = sandboxTmp();
@@ -142,7 +142,7 @@ async function pyRig(t, { full = [], alone = [], command = 'pytest -q', files = 
   r.commit('docs: plans and the pytest project');
   ctx = await openBuild(r.root, '5', { deps: r.deps });
   ctx.state.base = r.git('rev-parse', 'HEAD');
-  ctx.state.baseRed = { sha: ctx.state.base, green: true, tests: [], known: true, why: null, log: null, at: '2026-12-01T00:00:00.000Z', ...baseRed };
+  if (baseRed !== false) ctx.state.baseRed = { sha: ctx.state.base, green: true, tests: [], known: true, why: null, log: null, at: '2026-12-01T00:00:00.000Z', ...baseRed };
   adoptRound(ctx, { round: 0 });
   ctx.save();
   return { r, ctx, py, dir: path.join(ctx.runDir, 'build-p5'), turbo: rec, sandbox: sb.dir };
@@ -226,6 +226,37 @@ test('#38 round 3 (F3): a merge\'s pytest run that counts more red tests than it
   assert.deepEqual(logs(dir, /^tests-rerun-/), []);
   assert.equal(fixers(r).length, 1);
   assert.equal(ctx.state.flakes, undefined);
+});
+
+// #74: the phase base is asked for a red test's file alone. A pytest test red alone there may be green among the others, so the entry's
+// own command decides, once; green alone it is not kept as red before the phase, as before (build.flake_rerun), and nothing runs whole.
+test('#74: a pytest red whose file is green alone at the phase base has no whole run there', LIMIT, async (t) => {
+  const { r, ctx, py, dir } = await pyRig(t, { full: [pyRed([B]), pyRed([B])], baseRed: false });
+  assert.equal(await runStep(ctx, 'build'), 'done', text(r));
+  assert.deepEqual([py.count('full'), py.count('alone')], [3, 2], 'the merge, the full run again, the retest; the base and the red file, alone each');
+  assert.deepEqual([fixers(r).length, ctx.state.baseRed.green, Object.keys(ctx.state.baseRed.files), ctx.state.baseRed.entries], [1, true, ['tests/test_b.py'], {}]);
+  assert.deepEqual(logs(dir, /^tests-base-/).map((f) => /^tests-base-[0-9a-f]{7}-\d+\.log$/.test(f)), [true]);
+});
+
+test('#74: a pytest red that is red alone at the phase base: its whole run decides; green there it is the phase\'s, red there it is excused', LIMIT, async (t) => {
+  const red = pyRed([B], { passed: 0 });
+  const own = await pyRig(t, { full: [pyRed([B]), pyGreen()], alone: [red, red, red], baseRed: false });
+  assert.equal(await runStep(own.ctx, 'build'), 'done', text(own.r));
+  assert.deepEqual([own.py.count('full'), own.py.count('alone'), fixers(own.r).length], [3, 3, 1], text(own.r));
+  assert.deepEqual([own.ctx.state.baseRed.tests, own.ctx.state.baseRed.files, Object.keys(own.ctx.state.baseRed.entries)], [[], {}, ['']]);
+  assert.match(text(own.r), /run once, to tell what was red before this phase: every test, since pytest runs all its files in one process, where tests\/test_b\.py::test_reads_default may go another way than alone$/m);
+
+  const old = await pyRig(t, { full: [pyRed([B]), pyRed([B])], alone: [red, red, red], baseRed: false });
+  assert.equal(await runStep(old.ctx, 'build'), 'done', text(old.r));
+  assert.deepEqual([old.py.count('full'), old.py.count('alone'), fixers(old.r).length, old.ctx.state.slices['05-01'].tests], [2, 3, 0, 'green'], text(old.r));
+  assert.deepEqual(old.ctx.state.baseRed.tests, [B]);
+});
+
+test('#74: with build.flake_rerun off no run alone tells of a pytest red: the whole run at the phase base, at once', LIMIT, async (t) => {
+  const { r, ctx, py } = await pyRig(t, { full: [pyRed([B]), pyRed([B])], baseRed: false });
+  ctx.settings.flakeRerun = false;
+  assert.equal(await runStep(ctx, 'build'), 'done', text(r));
+  assert.deepEqual([py.count('full'), py.count('alone'), fixers(r).length, ctx.state.slices['05-01'].tests], [2, 0, 0, 'green'], text(r));
 });
 
 test('#38 round 3: a pytest red that stays red alone goes to its fixer as before, with no full run again', LIMIT, async (t) => {

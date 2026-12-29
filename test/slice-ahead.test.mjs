@@ -75,14 +75,15 @@ test('the supervisor\'s own child: a detached process that says its pid, writes 
   startAhead(h.root, { phase: '5', from: { phase: '4', root: h.lane } }, { log: (l) => h.lines.push(l) });
   assert.equal(aheadAlive(h.root, readAhead(h.root, '5')), true, 'before it says its pid too');
   const log = path.join(h.root, '.planning', 'turbo', 'logs', 'ahead-p5.log');
-  h.log = () => fs.readFileSync(log, 'utf8');
+  h.log = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
   await h.until(() => Boolean(readAhead(h.root, '5').pid));
   assert.notEqual(readAhead(h.root, '5').pid, process.pid);
   await h.until(() => !['running', 'asked'].includes(readAhead(h.root, '5').state));
   assert.equal(readAhead(h.root, '5').state, 'ready', h.log());
-  await h.until(() => !fs.existsSync(aheadRunner(h.root, '5')));
+  // the process gives its runner file back first and says its last line after that (runAheadCommand): the line is waited for
+  await h.until(() => /phase 5: slicing ahead: ready/.test(h.log()));
+  assert.equal(fs.existsSync(aheadRunner(h.root, '5')), false);
   assert.equal(fs.existsSync(aheadWorktree(h.root, '5')), false);
-  assert.match(h.log(), /phase 5: slicing ahead: ready/);
   assert.match(fs.readFileSync(path.join(path.dirname(log), 'supervisor.log'), 'utf8'), /phase 5 ahead: its work plan is ready \(3 plans, on phase 4's code at [0-9a-f]{7}\)/);
 });
 

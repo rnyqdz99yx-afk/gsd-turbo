@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { A, P, annotated, freshLanes, lanesHarness } from './helpers/lanes.mjs';
 import { resumableLanes, sweepLeftoverTmp, tick } from '../lib/supervisor.mjs';
 import { ownerAnswersFile, ownerQuestionsFile, readJobStatus, readLaneStatus, takeOwnerAnswers, writeJobStatus, writeLaneStatus } from '../lib/run-status.mjs';
@@ -11,7 +12,7 @@ import { acquireGate, heldGates } from '../lib/gate-locks.mjs';
 import { COMMANDS_ENDED, inboxWakePrompt, stallWakePrompt } from '../lib/wake.mjs';
 import { msg } from '../lib/messages.mjs';
 import { requestResume } from '../lib/attend.mjs';
-import { parkPhase } from '../lib/park.mjs';
+import { parkPhase, unparkPhase } from '../lib/park.mjs';
 import { writeLimitReset } from '../lib/limit-reset.mjs';
 import { LIMIT_NOTE_RESUME_TEXT, LIMIT_RESUME_TEXT } from '../lib/headless.mjs';
 
@@ -266,6 +267,116 @@ test('answers that came before the stopped prep\'s slot was released: the slot i
     assert.equal(s.lanes['prep-2'].sessionId, preps[1].id);
     assert.deepEqual(h.removed, [preps[0].id], 'the stopped session went first, never taken up by the new lane');
     assert.ok(h.logs.some((l) => l.startsWith('lane prep-2 stopped for the owner') && l.endsWith('the owner\'s answers are in, so its prep starts again from the main branch')), h.logs.join('\n'));
+  }
+});
+
+// #73 (a live run): a parked phase without a folder got a prep lane, at the start of the run and again at the next one.
+// The real job module and the real parked.json; h.start: what a starting supervisor does with the state of the last one.
+function prepHarness(phases, config = {}) {
+  const h = lanesHarness({ phases, jobs: (options, hh) => pendingJobs({ ...options, runStartedAt: hh.startedAt }, hh.phases) });
+  Object.assign(h.ctx.config, config);
+  h.start = (prev = null) => {
+    h.advance(1);
+    h.startedAt = h.at();
+    return tick({ ...freshLanes(), takeover: true, lanes: resumableLanes(prev, null, h.ctx) }, h.ctx);
+  };
+  h.preps = () => h.launched.filter((l) => l.name.includes('prep-')).map((l) => l.prompt);
+  return h;
+}
+
+test('#73: a parked phase gets no prep lane: the place in prep.lookahead goes to the next phase that needs one; park --undo brings it back', async () => {
+  const h = prepHarness([P('1'), P('2', ['1']), P('3', ['1'])]);
+  parkPhase(h.root, '2', { by: 'session', now: new Date(h.at()) });
+  let s = await h.start();
+  assert.deepEqual(Object.keys(s.lanes), ['1', 'prep-3'], h.logs.join('\n'));
+  s = await tick(s, h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1', 'prep-3']);
+  unparkPhase(h.root, '2');
+  s = await tick(s, h.ctx);
+  assert.deepEqual(Object.keys(s.lanes), ['1', 'prep-3', 'prep-2']);
+});
+
+test('#73: a phase parked while its prep runs: that session goes on, also under a new supervisor; one that has ended is not resumed by a new start, its slot is free again, and after park --undo the phase is prepared anew', async () => {
+  const h = prepHarness([P('1'), P('2', ['1'])]);
+  let s = await h.start();
+  const first = s.lanes['prep-2'];
+  assert.deepEqual(h.preps(), ['Run prep 2']);
+  h.advance(1);
+  parkPhase(h.root, '2', { by: 'session', now: new Date(h.at()) });
+  s = await tick(s, h.ctx);
+  assert.equal(s.lanes['prep-2'].sessionId, first.sessionId, 'the same run: it goes on');
+  // the supervisor crashed, the session did not
+  s = await h.start(s);
+  assert.deepEqual([s.lanes['prep-2'].sessionId, h.preps().length, h.released], [first.sessionId, 1, []], h.logs.join('\n'));
+  // turbo-run stop ends the session too
+  h.agentOf('prep-2').state = 'stopped';
+  s = await h.start(s);
+  assert.deepEqual([Object.keys(s.lanes), h.preps().length, h.released, h.removed], [['1'], 1, [[first.slot, 'failed']], [first.sessionId]], h.logs.join('\n'));
+  assert.ok(h.logs.includes(`lane prep-2: phase 2 is parked and no session prepares it any more: its prep is not taken up again; slot ${first.slot} released (take the phase back: turbo-run park 2 --undo)`), h.logs.join('\n'));
+  assert.equal(s.jobsFailed, undefined, 'no failure');
+  s = await tick(s, h.ctx);
+  assert.deepEqual([Object.keys(s.lanes), h.notes], [['1'], []]);
+  unparkPhase(h.root, '2');
+  s = await tick(s, h.ctx);
+  assert.deepEqual([Object.keys(s.lanes), h.preps()], [['1', 'prep-2'], ['Run prep 2', 'Run prep 2']]);
+});
+
+test('#73: what a parked phase\'s prep has recorded is taken in by a new start as ever: prepped is merged, failed is a failure', async () => {
+  for (const [status, released, failed] of [['prepped', 'merged', []], ['failed', 'failed', ['prep-2']]]) {
+    const h = prepHarness([P('1'), P('2', ['1'])]);
+    h.ctx.deps.finishJob = async (ctx, lane) => { h.release(lane.slot, 'merged'); return { outcome: 'merged' }; };
+    let s = await h.start();
+    const { slot } = s.lanes['prep-2'];
+    h.advance(1);
+    writeJobStatus(h.root, { kind: 'prep', phase: '2' }, status, { reason: 'x', at: h.at() });
+    parkPhase(h.root, '2', { by: 'session', now: new Date(h.at()) });
+    h.agentOf('prep-2').state = 'stopped';
+    s = await h.start(s);
+    assert.deepEqual([Object.keys(s.lanes), h.released, Object.keys(s.jobsFailed ?? {}), h.preps().length], [['1'], [[slot, released]], failed, 1], `${status}\n${h.logs.join('\n')}`);
+  }
+});
+
+test('#73: a prep whose launch failed gets no session once its phase is parked', async () => {
+  const h = prepHarness([P('1'), P('2', ['1'])]);
+  h.launchFail = (opts) => (opts.name.endsWith('prep-2') ? 'claude --bg failed' : null);
+  let s = await h.start();
+  assert.equal(s.lanes['prep-2'].sessionId, null);
+  h.launchFail = () => null;
+  parkPhase(h.root, '2', { by: 'session', now: new Date(h.at()) });
+  s = await tick(s, h.ctx);
+  assert.deepEqual([Object.keys(s.lanes), h.preps(), h.released], [['1'], [], [[2, 'failed']]], h.logs.join('\n'));
+});
+
+test('#73: a prep that ends without a result costs one more session at the next start, not one at every start, while the main checkout stays on its commit', async () => {
+  for (const how of ['its record says failed', 'the job module refuses its merge']) {
+    const h = prepHarness([P('1'), P('2', ['1'])]);
+    h.ctx.deps.finishJob = async (ctx, lane) => {
+      writeJobStatus(h.root, { kind: 'prep', phase: '2' }, 'failed', { reason: 'merge refused', at: h.at() });
+      h.release(lane.slot, 'failed');
+      return { outcome: 'failed', reason: 'merge refused' };
+    };
+    const git = (...a) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: h.root, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    git('commit', '-q', '--allow-empty', '-m', 'one');
+    let s = null;
+    const run = async () => {
+      s = await h.start(s);
+      if (!s.lanes['prep-2']) return;
+      h.advance(1);
+      writeJobStatus(h.root, { kind: 'prep', phase: '2' }, how === 'its record says failed' ? 'failed' : 'prepped', { reason: 'x', at: h.at() });
+      h.agentOf('prep-2').state = 'blocked';
+      s = await tick(s, h.ctx);
+      assert.deepEqual([Object.keys(s.lanes), Object.keys(s.jobsFailed)], [['1'], ['prep-2']], h.logs.join('\n'));
+    };
+    const counts = [];
+    for (let i = 0; i < 4; i++) {
+      await run();
+      counts.push(h.preps().length);
+    }
+    assert.deepEqual(counts, [1, 2, 2, 2], `${how}\n${h.logs.join('\n')}`);
+    git('commit', '-q', '--allow-empty', '-m', 'two');
+    await run();
+    assert.equal(h.preps().length, 3, 'another commit: tried again');
   }
 });
 
